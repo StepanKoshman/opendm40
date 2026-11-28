@@ -7,6 +7,8 @@ section named after the tag as the release notes; how to cut a release:
 
 ## Unreleased
 
+## v0.4.27-S2084 (2026-11-28)
+
 ### Added
 
 - **DMM: temperature correction** (owner, as for the DP100). DC mV / V
