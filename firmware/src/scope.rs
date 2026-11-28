@@ -2779,10 +2779,20 @@ impl Scope {
             self.st_idx = (wr % cap as u64) as usize;
         }
         let (pre, _) = self.hw_split();
+        // Oldest crossing whose pre-trigger part survives until the stop
+        // (64 samples of margin for the stop itself).
+        let floor = (wr + pre as u64 + 64).saturating_sub(cap as u64).max(self.rec_split().0 as u64);
+        // A crossing found while its post part was still to come, and the
+        // pass since took longer than the ring's slack (cap - screen: 17 ms
+        // at 10 ms/div with the phosphor's memory lent): its pre part is
+        // gone. Search on in the running ring instead of restarting the
+        // record, which needed the whole pre part again and lost the next
+        // one the same way until Auto showed an untriggered screen (owner
+        // 2026-11-28: CH1 + the DMM channel lost the sync).
+        if self.st_found.is_some_and(|t| t < floor) {
+            self.st_found = None;
+        }
         if self.st_found.is_none() {
-            // Oldest crossing whose pre-trigger part survives until the stop
-            // (64 samples of margin for the stop itself).
-            let floor = (wr + pre as u64 + 64).saturating_sub(cap as u64).max(self.rec_split().0 as u64);
             if self.st_scan < floor {
                 self.st_scan = floor;
                 self.st_idx = (floor % cap as u64) as usize;

@@ -24,6 +24,14 @@ section named after the tag as the release notes; how to cut a release:
 - **Scope: DPO / HOT at 0.1s on slow timebases** (owner): the trace did not
   show (the decay ran after the new frame's hits, and a frame interval
   longer than the decay erased them). The old counts decay first now.
+- **Scope: the trigger lost the sync with the DMM channel shown** (owner,
+  video: 100 Hz at 10 ms/div). With CH2 (or the GEN trace) the software
+  trigger is used; a crossing found before its post part was in waited one
+  main-loop pass, and a pass longer than the ring's slack (17 ms with the
+  phosphor's memory lent) overwrote its pre part: the record restarted,
+  the next crossing went the same way, and Auto showed untriggered screens.
+  Such a crossing is now dropped and the search goes on in the running
+  ring.
 - **Generator: the output stopped after a few seconds** with CH2 (DMM) and
   the GEN trace in the scope (owner, checked with another instrument). The
   DAC's DMA runs at the highest priority through its FIFO, and an output
@@ -32,7 +40,8 @@ section named after the tag as the release notes; how to cut a release:
 Кратко: DPO и HOT рисуют форму сигнала по строкам (тонкий луч без квадратиков и
 лесенки); затухание 0.2s; исправлено пропадание луча в DPO при 0.1s на медленных
 развёртках. Кнопки мультиметра показывают подрежим, в который они переключат
-(VAC, Прозвонка, Темп.). Генератор больше не выключается при CH2 и следе GEN.
+(VAC, Прозвонка, Темп.). Генератор больше не выключается при CH2 и следе GEN. Синхронизация
+осциллографа не срывается при включённом канале DMM.
 
 ## v0.4.26-S2084 (2026-11-22)
 
