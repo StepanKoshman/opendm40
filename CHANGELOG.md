@@ -32,6 +32,10 @@ section named after the tag as the release notes; how to cut a release:
   the next crossing went the same way, and Auto showed untriggered screens.
   Such a crossing is now dropped and the search goes on in the running
   ring.
+- **DMM: MIN / MAX / AVG / σ took the autorange's transitions** (owner, Ω
+  AUTO: MIN 0, MAX 36 MΩ with a short on the leads). The first reading
+  after a range step or OL (the leads touching or leaving the part, the
+  new range's first conversion) stays out of the statistics.
 - **Generator: the output stopped after a few seconds** with CH2 (DMM) and
   the GEN trace in the scope (owner, checked with another instrument). The
   DAC's DMA runs at the highest priority through its FIFO, and an output
@@ -41,7 +45,8 @@ section named after the tag as the release notes; how to cut a release:
 лесенки); затухание 0.2s; исправлено пропадание луча в DPO при 0.1s на медленных
 развёртках. Кнопки мультиметра показывают подрежим, в который они переключат
 (VAC, Прозвонка, Темп.). Генератор больше не выключается при CH2 и следе GEN. Синхронизация
-осциллографа не срывается при включённом канале DMM.
+осциллографа не срывается при включённом канале DMM. MIN / MAX / AVG
+мультиметра не ловят переходные показания автодиапазона.
 
 ## v0.4.26-S2084 (2026-11-22)
 
