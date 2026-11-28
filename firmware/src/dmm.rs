@@ -729,6 +729,11 @@ pub fn tc_idx(mode: u8, range: i8) -> Option<usize> {
     }
 }
 
+/// `x` rounded half away from zero (no f32::round in no_std).
+fn rnd16(x: f32) -> i16 {
+    (if x < 0.0 { x - 0.5 } else { x + 0.5 }) as i16
+}
+
 /// The correction's factor: 1 - ppm x 10 `k` 1e-7 (T - T0).
 fn tc_factor(k: i16, t: f32, t0: f32) -> f32 {
     1.0 - k as f32 * 1e-7 * (t - t0)
@@ -5192,7 +5197,7 @@ impl Dmm {
 
     /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
-        self.tc_coef[i.min(TC_N - 1)] = (ppm.clamp(-3000.0, 3000.0) * 10.0).round() as i16;
+        self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
     }
 
     /// T0 in C: the temperature the correction is 0 at.
@@ -5201,7 +5206,7 @@ impl Dmm {
     }
 
     pub fn set_tc_t0(&mut self, c: f32) {
-        self.tc_t0 = ((c.clamp(-40.0, 85.0) - 25.0) * 100.0).round() as i16;
+        self.tc_t0 = rnd16((c.clamp(-40.0, 85.0) - 25.0) * 100.0);
     }
 
     /// The settings record's words (app.rs W_TCOR): the 14 slots, T0 and
