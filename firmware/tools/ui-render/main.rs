@@ -3365,6 +3365,20 @@ fn main() {
             ui::status_right(&status(0));
             save(&out, file);
         }
+        // The buttons' last sub-modes (owner 2026-11-28): in ohms, V shows
+        // AC, A AUTO, continuity / diode and temperature / Hz first.
+        {
+            host::reset(0);
+            let (r, l) = find("ohm_k");
+            dv.label = l;
+            ui::set_sub_mem(1 | 3 << 2 | 0x10 | 0x20);
+            dv.draw_static(Button::Ohm, r.mode, false, false);
+            ui::set_sub_mem(0);
+            ui::history(&[(r.main.v, r.main.dec, r.main.unit); 5], 5, 4);
+            dv.reading(&r, 0, meter::V_NONE);
+            ui::status_right(&status(0));
+            save(&out, "d02e-dmm-submem");
+        }
         dv.bar_on = true;
         // A function switch (switch-latency.md proposals 1 / 6): the page
         // as it was before (blank readout until the first reading), the

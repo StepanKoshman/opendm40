@@ -473,7 +473,9 @@ sub-mode:
 
 A function always starts in autorange. Each button returns to the sub-mode
 it was last in, also after a power-off (new meter: DC, diode, frequency,
-0.90 mA); SCPI `CONF` sets it too. The coupling can
+0.90 mA); SCPI `CONF` sets it too. The button shows that sub-mode: V and A
+their coupling's glyph, the diode / continuity and Hz / °C buttons the
+glyph of the one a tap enters first. The coupling can
 also be chosen on the [range page](#ranges-the-range-page-mf).
 
 Right after a change, the new unit appears at once and the value shows grey
@@ -1618,7 +1620,7 @@ the count on a log scale, so a single hit shows next to a trace hit in every
 frame. **DPO** uses CH1's colour in 15 brightness steps, **HOT** blue
 (rare) through green, yellow and orange to white (always). The **- / +**
 next to **Persist:** (shown with DPO / HOT) sets how fast a trace that is
-gone fades: **0.1s**, **0.3s**, **1s** (default), **3s**, **10s** or **INF** (never).
+gone fades: **0.1s**, **0.2s**, **0.3s**, **1s** (default), **3s**, **10s** or **INF** (never).
 On the fast timebases every
 triggered screen of a record is added, not only the shown one, so a rare
 event appears at once. A drag, a pinch, a settings change, roll and STOP

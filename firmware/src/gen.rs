@@ -208,6 +208,20 @@ impl Gen {
         Gen { s: Settings::DEFAULT, out_hz: out.hz() as f32, out, real_hz: 0.0 }
     }
 
+    /// The DAC output stalled (a DMA underrun, DAC_SR DMAUDR1, or the
+    /// stream stopped on an error) while it should run: start it again
+    /// (main loop, every pass: two register reads).
+    #[inline(always)]
+    pub fn watch(&mut self) {
+        // SAFETY: plain register reads.
+        let stalled = self.s.on
+            && self.out.timing.path == Path::Dac
+            && unsafe { r32(DAC_SR) & (1 << 13) != 0 || r32(S5) & 1 == 0 };
+        if stalled {
+            self.apply(self.s);
+        }
+    }
+
     /// Actual (quantised) output frequency, Hz, also while off (UF-15).
     pub fn actual_hz(&self) -> f32 {
         self.out_hz
@@ -289,12 +303,21 @@ impl Gen {
             w32(TIM6 + 0x04, 0x20);
             w32(TIM6 + 0x14, 1);
 
-            // DMA0 stream 5, request 7: M->P, 16 bit, MINC, circular, high prio.
+            // DMA0 stream 5, request 7: M->P, 16 bit, MINC, circular, very
+            // high priority, through the FIFO (full threshold): the samples
+            // wait in the FIFO, so a late memory read does not miss a DAC
+            // trigger. Owner 2026-11-28: with CH1 + the DMM channel (the
+            // HY3131 SPI DMA on streams 0 / 7 of this controller, also high,
+            // and stream 0 wins a tie) and the GEN trace the output stopped
+            // after a few seconds: a DAC DMA underrun (DMAUDR1) blocks the
+            // DAC's requests for good (`watch` restarts it if it still
+            // happens).
             w32(DMA_HIFCR, 0x3D << 6);
             w32(S5 + 0x08, DAC_DHR12R1);
             w32(S5 + 0x0C, core::ptr::addr_of!(WAVE) as u32);
             w32(S5 + 0x04, n as u32);
-            w32(S5, (7 << 25) | (2 << 16) | (1 << 13) | (1 << 11) | (1 << 10) | (1 << 8) | (1 << 6) | 1);
+            w32(S5 + 0x14, 0b111);
+            w32(S5, (7 << 25) | (3 << 16) | (1 << 13) | (1 << 11) | (1 << 10) | (1 << 8) | (1 << 6) | 1);
 
             // DAC ch1: trigger TIM6 (TSEL 000), DMA, buffer off except square.
             let boff = if s.wave == Wave::Square { 0 } else { 1 << 1 };

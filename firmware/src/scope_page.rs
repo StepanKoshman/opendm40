@@ -790,6 +790,8 @@ impl App {
             self.sp_strip();
             if self.band_until != 0 {
                 self.pw_btn_glyph();
+                ui::set_cpl_auto(self.dmm.cpl_auto());
+                ui::set_sub_mem(self.dmm.sub_mem());
                 ui::func_band(self.dmm.button(), self.dmm.shown_mode(), self.dmm.sub() == 2, self.dmm.ohm_var() == 1);
             }
         }
@@ -3459,9 +3461,16 @@ impl App {
         // cyan, so 0 = cyan in older records).
         p[5] |= ((su::gen_colour_idx() ^ su::GEN_COLOUR_DEFAULT) as u32 & 0xF) << 20;
         // [5] bits 24..26: Display > Decay as the 0.4.25 index (0.3 s .. INF,
-        // XOR its default 1 s, so 0 = 1 s in older records); 7 = 0.1 s (the
-        // new first entry, 0.4.26), so older records keep their value.
-        p[5] |= (if self.sp.decay == 0 { 7 } else { (self.sp.decay - 1) ^ 1 } as u32 & 7) << 24;
+        // XOR its default 1 s, so 0 = 1 s in older records); 7 = 0.1 s, 6 =
+        // 0.2 s (the entries added since, 0.4.26 / 0.4.27), so older records
+        // keep their value.
+        p[5] |= (match self.sp.decay {
+            0 => 7,
+            1 => 6,
+            d => (d - 2) ^ 1,
+        } as u32
+            & 7)
+            << 24;
         // [5] bit 27: Trigger > Counter.
         p[5] |= (self.scope.fcnt.want as u32) << 27;
     }
@@ -3496,7 +3505,8 @@ impl App {
         self.sp.hires = p[0] >> 21 & 1 != 0;
         self.sp.decay = match (p[5] >> 24 & 7) as u8 {
             7 => 0,
-            s => ((s ^ 1) + 1).min(crate::scope_dpo::DECAY_MS.len() as u8 - 1),
+            6 => 1,
+            s => ((s ^ 1) + 2).min(crate::scope_dpo::DECAY_MS.len() as u8 - 1),
         };
         if p[3] >> 15 & 1 != 0 && crate::scope_dpo::ENABLED {
             self.sp.persist = 4 + (self.sp.persist & 1);

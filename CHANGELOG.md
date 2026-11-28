@@ -5,6 +5,35 @@ User-facing changes of opendm40 per release. The release workflow
 section named after the tag as the release notes; how to cut a release:
 [firmware/README.md, Releasing](firmware/README.md#releasing).
 
+## Unreleased
+
+### Changed
+
+- **Scope: DPO / HOT draw the trace's own shape** (owner: "квадратики,
+  лесенка"). A cell is 8 rows with a "lit" bit per row: a thin trace stays
+  one pixel thin instead of a 4-row block, and the brightness still
+  blends between cells. Same memory.
+- **Scope: Display > Decay 0.2s** (owner), between 0.1s and 0.3s.
+- **DMM: the buttons show the sub-mode a tap enters** (owner). V / A show
+  the coupling they return to (AC, AC+DC, AUTO), continuity / diode and
+  Hz / temperature the glyph of the last used one first. The memory itself
+  was already there (0.4.0).
+
+### Fixed
+
+- **Scope: DPO / HOT at 0.1s on slow timebases** (owner): the trace did not
+  show (the decay ran after the new frame's hits, and a frame interval
+  longer than the decay erased them). The old counts decay first now.
+- **Generator: the output stopped after a few seconds** with CH2 (DMM) and
+  the GEN trace in the scope (owner, checked with another instrument). The
+  DAC's DMA runs at the highest priority through its FIFO, and an output
+  stalled by a DMA underrun is restarted.
+
+Кратко: DPO и HOT рисуют форму сигнала по строкам (тонкий луч без квадратиков и
+лесенки); затухание 0.2s; исправлено пропадание луча в DPO при 0.1s на медленных
+развёртках. Кнопки мультиметра показывают подрежим, в который они переключат
+(VAC, Прозвонка, Темп.). Генератор больше не выключается при CH2 и следе GEN.
+
 ## v0.4.26-S2084 (2026-11-22)
 
 On v0.4.25-S2084. A release of

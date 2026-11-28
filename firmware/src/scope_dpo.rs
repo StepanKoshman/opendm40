@@ -15,14 +15,21 @@
 //! the saturated core does not flicker with its decay), as a real DPO's
 //! intensity.
 //!
-//! Pixels between cells (owner 2026-11-21, "убрать ступеньки", option 2):
-//! a pixel row's count is interpolated between the two nearest cells'
-//! centres (`get_px`), so a slope shows no 4-row steps. (2-row cells with a
-//! 4-bit level each were tried first: the levels' random rounding showed as
-//! a ripple in the trace.) A cell whose level changed repaints its rows and
-//! half a cell beyond them (`take`).
+//! The trace's shape is per row (owner 2026-11-28: a thin trace was drawn
+//! 4 rows thick, in steps): a cell is CELL = 8 rows, and each row has a
+//! "lit" bit, set when a trace passes over it and cleared as the cell's
+//! count decays (`decay`: the same dithered share of the lit rows each
+//! frame, all of them when the count reaches 0). A pixel shows only on a
+//! lit row, at the level of the count between the two nearest cells'
+//! centres (`get_px`), so the brightness grades smoothly and the shape is
+//! the trace's own. (2-row cells with a 4-bit level each were tried first:
+//! the levels' random rounding showed as a ripple; 4-row cells with the
+//! blend alone still drew a thin trace as 4-row steps.) A cell whose
+//! pixels may change repaints its rows and half a cell beyond them
+//! (`take`).
 //!
-//! Memory: NCOL x NB bytes (27 230 B) and the count -> level table (`LVL`,
+//! Memory: NCOL x NB count bytes, NCOL x NB row-bit bytes (one byte = a
+//! cell's 8 rows; 27 230 B together) and the count -> level table (`LVL`,
 //! 256 B, built at each claim) in the tail of the scope's record buffer,
 //! lent only while the phosphor is shown (scope::dpo_tail: the rings are
 //! 14 K samples shorter then; roll and Persist other than DPO / HOT keep the
@@ -34,24 +41,28 @@ use crate::scope_ui as su;
 pub const ENABLED: bool = cfg!(feature = "dpo") || cfg!(not(target_os = "none"));
 /// Frame rows per cell and cells per column (the full page frame's rows
 /// 1..280; the combined view uses the first ones).
-pub const CELL: i16 = 4;
-pub const NB: usize = 70;
+pub const CELL: i16 = 8;
+pub const NB: usize = 35;
 const BYTES: usize = if ENABLED { su::NCOL * NB } else { 0 };
-/// Count -> level table after the levels (256 B of the loan's slack,
+/// The rows' lit bits after the counts: byte i * NB + c = cell c's rows,
+/// bit k = row 8 c + k (frame row 8 c + k + 1).
+const ROWB: usize = BYTES;
+/// Count -> level table after the row bits (256 B of the loan's slack,
 /// built at each claim): one load instead of up to 15 compares a cell.
-const LVL: usize = BYTES;
-const TOTAL: usize = if ENABLED { BYTES + 256 } else { 0 };
+const LVL: usize = 2 * BYTES;
+const TOTAL: usize = if ENABLED { 2 * BYTES + 256 } else { 0 };
 /// A shown frame's hit.
 const HIT: u8 = 16;
 /// Count -> level: the level is the number of these a count reaches
 /// (round(200^(k/14)), k = 0..14).
 const LEVEL: [u8; 15] = [1, 2, 3, 4, 5, 7, 10, 14, 21, 30, 44, 64, 93, 136, 200];
 /// Display > Decay: the counts' time constant (ms; 0 = INF, no decay) and
-/// its names; index 2 (1 s) is the default (0.1 s: owner 2026-11-22).
-pub const DECAY_MS: [u32; 6] = [100, 300, 1000, 3000, 10_000, 0];
-pub const DECAY_NAMES: [&str; 6] = ["0.1s", "0.3s", "1s", "3s", "10s", "INF"];
+/// its names; index 3 (1 s) is the default (0.1 s: owner 2026-11-22, 0.2 s:
+/// 2026-11-28).
+pub const DECAY_MS: [u32; 7] = [100, 200, 300, 1000, 3000, 10_000, 0];
+pub const DECAY_NAMES: [&str; 7] = ["0.1s", "0.2s", "0.3s", "1s", "3s", "10s", "INF"];
 /// The default's index (1 s).
-pub const DECAY_DEF: u8 = 2;
+pub const DECAY_DEF: u8 = 3;
 
 fn level_of(c: u8) -> u8 {
     // (a plain loop: the iterator chain stays calls at opt-level "z")
@@ -75,12 +86,11 @@ fn level(c: u8) -> u8 {
     level_of(c)
 }
 
-/// A cell's own dither start (0..255): a hash, so the cells' decay steps
-/// fall on different frames with no column or row pattern.
+/// A cell's (or a row's) own dither start: a hash (top bits used), so the
+/// decay steps fall on different frames with no column or row pattern.
 #[inline(always)]
 fn hash(i: usize, j: usize) -> u32 {
-    let h = (i as u32).wrapping_mul(0x9E37_79B1) ^ (j as u32).wrapping_mul(0x85EB_CA77);
-    h >> 24
+    (i as u32).wrapping_mul(0x9E37_79B1) ^ (j as u32).wrapping_mul(0x85EB_CA77)
 }
 
 pub struct Dpo {
@@ -141,10 +151,12 @@ fn cntp() -> *mut u8 {
     }
 }
 
-fn cnt() -> Option<&'static mut [u8]> {
+/// The counts and the rows' lit bits (each NCOL x NB), while lent.
+fn cnt() -> Option<(&'static mut [u8], &'static mut [u8])> {
     let p = cntp();
-    // SAFETY: BYTES at scope::dpo_tail while lent (main loop only).
-    (!p.is_null() && ENABLED).then(|| unsafe { core::slice::from_raw_parts_mut(p, BYTES) })
+    // SAFETY: 2 x BYTES at scope::dpo_tail while lent (main loop only),
+    // two disjoint halves.
+    (!p.is_null() && ENABLED).then(|| unsafe { (core::slice::from_raw_parts_mut(p, BYTES), core::slice::from_raw_parts_mut(p.add(ROWB), BYTES)) })
 }
 
 /// The scope's loan (scope::dpo_tail, each render): none: no counts; a
@@ -158,7 +170,7 @@ pub fn attach(mem: Option<(*mut u8, u32)>) {
                 s.cnt = p;
                 s.gen = g;
                 // SAFETY: as `cnt`.
-                unsafe { core::ptr::write_bytes(p, 0, BYTES) };
+                unsafe { core::ptr::write_bytes(p, 0, 2 * BYTES) };
                 for c in 0..256 {
                     // SAFETY: as `cnt` (TOTAL lent).
                     unsafe { *p.add(LVL + c) = level_of(c as u8) };
@@ -171,31 +183,46 @@ pub fn attach(mem: Option<(*mut u8, u32)>) {
     }
 }
 
-/// Colour level (0..15) of frame row `fy` in column `i` (0: none): the
-/// count between the two nearest cells' centres (row 2.5 + CELL c),
-/// interpolated linearly, then its level (`LEVEL`), so a saturated core
-/// keeps the top level and a slope fades over 4 rows instead of a step.
+/// Colour level (0..15) of frame row `fy` in column `i` (0: none): 0 on a
+/// row not lit, else the count between the two nearest cells' centres (row
+/// 4.5 + CELL c), interpolated linearly (`blend`), then its level (`LEVEL`), so a
+/// saturated core keeps the top level and the brightness grades over a
+/// cell instead of a step.
 #[inline]
 pub fn get_px(i: usize, fy: i16) -> u8 {
     let p = cntp();
-    if !ENABLED || p.is_null() || i >= su::NCOL {
+    let r = fy as i32 - 1;
+    if !ENABLED || p.is_null() || i >= su::NCOL || !(0..NB as i32 * 8).contains(&r) {
         return 0;
     }
-    // In half rows from the first centre: cells are 8 apart, a row's
-    // position is odd (weights 1, 3, 5, 7 of 8).
-    let pos = 2 * fy as i32 - 5;
-    let c0 = pos.div_euclid(8);
-    let w = pos.rem_euclid(8) as u32;
+    // SAFETY: i * NB + r / 8 < BYTES (i < NCOL, r < 8 NB).
+    if unsafe { *p.add(ROWB + i * NB + r as usize / 8) } >> (r & 7) & 1 == 0 {
+        return 0;
+    }
+    // In half rows from the first centre: cells are 16 apart, a row's
+    // position is odd (weights 1, 3, .. 15 of 16).
+    let pos = 2 * r - 7;
+    let c0 = pos.div_euclid(16);
+    let w = pos.rem_euclid(16) as u32;
     let at = |c: i32| -> u32 {
         let c = c.clamp(0, NB as i32 - 1) as usize;
         // SAFETY: i * NB + c < BYTES (i < NCOL, c < NB).
         unsafe { *p.add(i * NB + c) as u32 }
     };
-    level(((at(c0) * (8 - w) + at(c0 + 1) * w + 4) / 8) as u8)
+    level(blend(at(c0), at(c0 + 1), w))
+}
+
+/// The count `w` / 16 of the way from `a` to `b`; a cell with no count
+/// (its rows all dark) takes the other's, so a thin trace near a cell's
+/// edge is not drawn dimmer than at its centre.
+#[inline(always)]
+fn blend(a: u32, b: u32, w: u32) -> u8 {
+    let (a, b) = (if a == 0 { b } else { a }, if b == 0 { a } else { b });
+    ((a * (16 - w) + b * w + 8) / 16) as u8
 }
 
 /// Cell `c` of column `i` went from count `n` to `m` (stored): does a pixel
-/// row blended with it (`get_px`: its 4 rows' halves and its neighbours')
+/// row blended with it (`get_px`: its 8 rows' halves and its neighbours')
 /// change level? Only then it is repainted (owner 2026-11-21: repainting
 /// every changed count made DPO / HOT visibly slower). Each check is
 /// against the counts as they are now, so a chain of changes that each
@@ -210,21 +237,15 @@ fn shows(cnt: &[u8], i: usize, c: usize, n: u8, m: u8) -> bool {
     // SAFETY: i < NCOL, c < NB (the callers' loops), the neighbours checked.
     let (p0, p1) = if c > 0 { let v = unsafe { *cnt.get_unchecked(i * NB + c - 1) }; (v, v) } else { (n, m) };
     let (q0, q1) = if c + 1 < NB { let v = unsafe { *cnt.get_unchecked(i * NB + c + 1) }; (v, v) } else { (n, m) };
-    let bl = |a: u8, b: u8, w: u32| level(((a as u32 * (8 - w) + b as u32 * w + 4) / 8) as u8);
+    let bl = |a: u8, b: u8, w: u32| level(blend(a as u32, b as u32, w));
     let mut w = 1;
-    while w < 8 {
+    while w < 16 {
         if bl(p0, n, w) != bl(p1, m, w) || bl(n, q0, w) != bl(m, q1, w) {
             return true;
         }
         w += 2;
     }
     false
-}
-
-/// Cell of frame row `fy` (rows from 1).
-#[inline]
-pub fn cell_of(fy: i16) -> usize {
-    ((fy - 1).max(0) / CELL) as usize
 }
 
 /// Forget every count (settings changed, mode off); the columns that had
@@ -234,18 +255,19 @@ pub fn clear() {
     if !ENABLED {
         return;
     }
-    let Some(cnt) = cnt() else {
+    let Some((cnt, rows)) = cnt() else {
         return;
     };
     let s = d();
     for i in 0..su::NCOL {
-        let col = &mut cnt[i * NB..(i + 1) * NB];
         let (mut lo, mut hi) = (u8::MAX, 0u8);
-        for (j, v) in col.iter_mut().enumerate() {
-            if *v != 0 {
+        for j in 0..NB {
+            let k = i * NB + j;
+            if cnt[k] | rows[k] != 0 {
                 lo = lo.min(j as u8);
                 hi = j as u8;
-                *v = 0;
+                cnt[k] = 0;
+                rows[k] = 0;
             }
         }
         if lo <= hi {
@@ -261,23 +283,32 @@ pub fn clear() {
 /// shown frame's (`main`) adds HIT to its cells, a further screen of the
 /// record only lights the dark ones (HIT / 2).
 pub fn hit(i: usize, a: i16, b: i16, h: i16, main: bool) {
-    let (a, b) = (a.max(1), b.min(h - 2));
-    let Some(cnt) = cnt() else {
+    let (a, b) = (a.max(1), b.min(h - 2).min(NB as i16 * CELL));
+    let Some((cnt, rows)) = cnt() else {
         return;
     };
     if a > b || i >= su::NCOL {
         return;
     }
     let s = d();
-    for c in cell_of(a)..=cell_of(b).min(NB - 1) {
-        let n = cnt[i * NB + c];
+    // Rows a - 1 ..= b - 1 (0-based) lit; the cells' counts.
+    let (r0, r1) = ((a - 1) as usize, (b - 1) as usize);
+    for c in r0 / 8..=r1 / 8 {
+        let k = i * NB + c;
+        let lo = r0.max(8 * c) - 8 * c;
+        let hi = r1.min(8 * c + 7) - 8 * c;
+        let lit = rows[k] | ((2u32 << hi) - (1u32 << lo)) as u8;
+        let n = cnt[k];
         let m = if main { n.saturating_add(HIT) } else if n == 0 { HIT / 2 } else { n };
+        let mut show = lit != rows[k];
+        rows[k] = lit;
         if m != n {
-            cnt[i * NB + c] = m;
-            if shows(cnt, i, c, n, m) {
-                mark(&mut s.dirty[i], c);
-                s.any = true;
-            }
+            cnt[k] = m;
+            show |= shows(cnt, i, c, n, m);
+        }
+        if show {
+            mark(&mut s.dirty[i], c);
+            s.any = true;
         }
     }
 }
@@ -286,7 +317,7 @@ pub fn hit(i: usize, a: i16, b: i16, h: i16, main: bool) {
 /// frame height `h`, the time `now` (ms) and the decay `tau` (ms, 0: INF);
 /// then every cell decays by the time since the last frame.
 pub fn frame(tr: &[(i16, i16); su::NCOL], h: i16, now: u32, tau: u32) {
-    let Some(cnt) = cnt() else {
+    let Some((cnt, rows)) = cnt() else {
         return;
     };
     NCH.store(0, core::sync::atomic::Ordering::Relaxed);
@@ -294,19 +325,28 @@ pub fn frame(tr: &[(i16, i16); su::NCOL], h: i16, now: u32, tau: u32) {
         clear();
         d().h = h;
     }
-    for (i, &(a, b)) in tr.iter().enumerate() {
-        hit(i, a, b, h, true);
-    }
     let s = d();
     s.frames = s.frames.wrapping_add(1);
     let f = s.frames as u32;
     let dt = now.wrapping_sub(s.t_fade[0]);
     s.t_fade[0] = now;
-    if tau == 0 {
-        #[cfg(all(target_os = "none", feature = "dbg-prof"))]
-        crate::prof::add(crate::prof::NCELL, NCH.load(core::sync::atomic::Ordering::Relaxed).saturating_mul(200));
-        return;
+    // The old counts decay first, then this frame's trace adds to them
+    // (owner 2026-11-28: with 0.1 s and a frame every second or more, the
+    // decay after the hits cleared the new trace too, an empty screen as
+    // if nothing triggered).
+    if tau != 0 {
+        decay(cnt, rows, s, f, dt, tau);
     }
+    for (i, &(a, b)) in tr.iter().enumerate() {
+        hit(i, a, b, h, true);
+    }
+    #[cfg(all(target_os = "none", feature = "dbg-prof"))]
+    crate::prof::add(crate::prof::NCELL, NCH.load(core::sync::atomic::Ordering::Relaxed).saturating_mul(200));
+}
+
+/// `frame`'s decay of every count by the time `dt` (ms) since the last
+/// frame, time constant `tau` (ms), frame number `f` (the dither).
+fn decay(cnt: &mut [u8], rows: &mut [u8], s: &mut Dpo, f: u32, dt: u32, tau: u32) {
     // c -= c x k / 65536 (k = 65536 x dt / tau, at most 65536: a frame is
     // ~25 ms, so k / 256 would lose most of 10 s's decay to rounding).
     let k = ((dt as u64 * 65536 / tau as u64).min(65536)) as u32;
@@ -316,27 +356,42 @@ pub fn frame(tr: &[(i16, i16); su::NCOL], h: i16, now: u32, tau: u32) {
     // when they were a scatter): `dith` runs through 0..255 over 256
     // frames for each cell, from its own start (`group`'s hash), so the
     // decay is c x k / 256 on average with no minimum of 1 and no cycle.
+    // A lit row goes dark with the same share (k / 65536 a frame, dithered
+    // per row over 256 frames in steps of 256, so a long decay's small k
+    // still clears rows): the trace's old places fade out of the shape as
+    // its count falls, the rows hit again are lit again by this frame's `hit`.
+    let fr = f.wrapping_mul(157) << 8;
     for i in 0..su::NCOL {
         for j in 0..NB {
-            let v = &mut cnt[i * NB + j];
-            let n = *v;
-            if n == 0 {
+            let x = i * NB + j;
+            let n = cnt[x];
+            if n == 0 && rows[x] == 0 {
                 continue;
             }
-            let dith = hash(i, j).wrapping_add(f.wrapping_mul(157)) & 255;
+            let dith = (hash(i, j) >> 24).wrapping_add(f.wrapping_mul(157)) & 255;
             let dn = ((n as u32 * k + (dith << 8)) >> 16).min(n as u32) as u8;
-            if dn == 0 {
-                continue;
+            let mut lit = rows[x];
+            if n == dn {
+                lit = 0;
+            } else {
+                for b in 0..8 {
+                    if lit >> b & 1 != 0 && (hash(i, 64 + 8 * j + b) >> 16).wrapping_add(fr) & 0xFFFF < k {
+                        lit &= !(1 << b);
+                    }
+                }
             }
-            *v = n - dn;
-            if shows(cnt, i, j, n, n - dn) {
+            let mut show = lit != rows[x];
+            rows[x] = lit;
+            if dn != 0 {
+                cnt[x] = n - dn;
+                show |= shows(cnt, i, j, n, n - dn);
+            }
+            if show {
                 mark(&mut s.dirty[i], j);
                 s.any = true;
             }
         }
     }
-    #[cfg(all(target_os = "none", feature = "dbg-prof"))]
-    crate::prof::add(crate::prof::NCELL, NCH.load(core::sync::atomic::Ordering::Relaxed).saturating_mul(200));
 }
 
 /// Any column to repaint.
