@@ -1785,18 +1785,16 @@ pub fn tc_slot(volt: bool, fs: f32) -> Option<usize> {
 fn tcor_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Option<Cmd> {
     let a = trim(arg);
     let sub = parts.get(1).copied().unwrap_or(&[]);
+    // The numbers: <range>[,<ppm>] / <C> (one parse_num site each).
+    let mut it = a.splitn(2, |&b| b == b',');
+    let (n0, n1) = (it.next().and_then(parse_num), it.next().and_then(parse_num));
     if parts.len() == 1 || kw(sub, "STATe") {
         if query { Some(Cmd::Tcor(None)) } else { on_off(a).map(|b| Cmd::Tcor(Some(b))) }
     } else if kw(sub, "VOLTage") || kw(sub, "RESistance") {
-        let mut it = a.split(|&b| b == b',');
-        let slot = it.next().and_then(parse_num).and_then(|r| tc_slot(kw(sub, "VOLTage"), r));
-        match (slot, it.next().and_then(parse_num)) {
-            (Some(i), _) if query => Some(Cmd::TcorCoef(i as u8, None)),
-            (Some(i), Some(p)) => Some(Cmd::TcorCoef(i as u8, Some(p))),
-            _ => None,
-        }
+        let i = tc_slot(kw(sub, "VOLTage"), n0?)? as u8;
+        if query { Some(Cmd::TcorCoef(i, None)) } else { n1.map(|p| Cmd::TcorCoef(i, Some(p))) }
     } else if kw(sub, "T0") {
-        if query { Some(Cmd::TcorT0(None)) } else { parse_num(a).map(|v| Cmd::TcorT0(Some(v))) }
+        if query { Some(Cmd::TcorT0(None)) } else { n0.map(|v| Cmd::TcorT0(Some(v))) }
     } else if kw(sub, "TEMPerature") && query {
         Some(Cmd::TcorTemp)
     } else if kw(sub, "ALL") && query {

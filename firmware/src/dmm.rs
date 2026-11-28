@@ -5183,7 +5183,9 @@ impl Dmm {
     }
 
     /// The temperature correction of a settled reading (`tc_idx` slot with
-    /// a coefficient, a sensor value at most TS_MAX_AGE_MS old).
+    /// a coefficient, a sensor value at most TS_MAX_AGE_MS old). Not
+    /// inlined: poll grew by 1.3 KB with it.
+    #[inline(never)]
     fn tc_apply(&self, r: &mut Reading, now: u64) {
         let Some(i) = tc_idx(r.mode, r.range).filter(|_| !r.main.ol && !r.acdc && !r.cpl_auto) else { return };
         let k = self.tc_coef[i];
