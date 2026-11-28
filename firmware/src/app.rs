@@ -4907,6 +4907,61 @@ impl App {
         }
     }
 
+    /// The TCORrection commands (scpi_dmm; region C, rarely run): true =
+    /// a reply was put.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn scpi_tcor(&mut self, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi, now: u64) -> bool {
+        use crate::scpi::Cmd as C;
+        match cmd {
+            C::Tcor(Some(on)) => {
+                self.dmm.tc_on = on;
+                false
+            }
+            C::Tcor(None) => {
+                out.put_bytes(if self.dmm.tc_on { b"1" } else { b"0" });
+                true
+            }
+            C::TcorCoef(i, Some(p)) => {
+                self.dmm.set_tc_coef(i as usize, p);
+                false
+            }
+            C::TcorCoef(i, None) => {
+                out.put_f32(self.dmm.tc_coef(i as usize));
+                true
+            }
+            C::TcorT0(Some(c)) => {
+                self.dmm.set_tc_t0(c);
+                false
+            }
+            C::TcorT0(None) => {
+                out.put_f32(self.dmm.tc_t0());
+                true
+            }
+            C::TcorTemp => {
+                match self.dmm.t_cj(now) {
+                    Some((t, age)) => {
+                        out.put_f32(t);
+                        out.put_bytes(b",");
+                        out.put_f32(age as f32 / 1000.0);
+                    }
+                    None => out.put_bytes(b"+9.90000000E+37"),
+                }
+                true
+            }
+            C::TcorAll => {
+                out.put_bytes(if self.dmm.tc_on { b"1," } else { b"0," });
+                out.put_f32(self.dmm.tc_t0());
+                for i in 0..crate::dmm::TC_N {
+                    out.put_bytes(b",");
+                    out.put_f32(self.dmm.tc_coef(i));
+                }
+                true
+            }
+            _ => false,
+        }
+    }
+
     fn scpi_dmm(&mut self, clk: &mut Clock, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> Option<bool> {
         use crate::scpi::Cmd as C;
         let k = self.dmm.t_sensor();
@@ -4958,50 +5013,7 @@ impl App {
                     false
                 }
             },
-            C::Tcor(Some(on)) => {
-                self.dmm.tc_on = on;
-                false
-            }
-            C::Tcor(None) => {
-                out.put_bytes(if self.dmm.tc_on { b"1" } else { b"0" });
-                true
-            }
-            C::TcorCoef(i, Some(p)) => {
-                self.dmm.set_tc_coef(i as usize, p);
-                false
-            }
-            C::TcorCoef(i, None) => {
-                out.put_f32(self.dmm.tc_coef(i as usize));
-                true
-            }
-            C::TcorT0(Some(c)) => {
-                self.dmm.set_tc_t0(c);
-                false
-            }
-            C::TcorT0(None) => {
-                out.put_f32(self.dmm.tc_t0());
-                true
-            }
-            C::TcorTemp => {
-                match self.dmm.t_cj(now) {
-                    Some((t, age)) => {
-                        out.put_f32(t);
-                        out.put_bytes(b",");
-                        out.put_f32(age as f32 / 1000.0);
-                    }
-                    None => out.put_bytes(b"+9.90000000E+37"),
-                }
-                true
-            }
-            C::TcorAll => {
-                out.put_bytes(if self.dmm.tc_on { b"1," } else { b"0," });
-                out.put_f32(self.dmm.tc_t0());
-                for i in 0..crate::dmm::TC_N {
-                    out.put_bytes(b",");
-                    out.put_f32(self.dmm.tc_coef(i));
-                }
-                true
-            }
+            c @ (C::Tcor(_) | C::TcorCoef(..) | C::TcorT0(_) | C::TcorTemp | C::TcorAll) => self.scpi_tcor(c, out, now),
             C::TempUnit(Some(f)) => {
                 self.set_temp_f(f);
                 false

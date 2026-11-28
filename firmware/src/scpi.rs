@@ -1760,6 +1760,7 @@ fn gen_scope_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Result<Cmd, &'stat
 
 /// The slot of a range given as its full scale (SCPI TCOR:VOLT / :RES):
 /// V 0.06 .. 600 by decade, 1000; ohm 60 .. 600 M by decade.
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 pub fn tc_slot(volt: bool, fs: f32) -> Option<usize> {
     if !(fs > 0.0) {
         return None;
@@ -1775,6 +1776,34 @@ pub fn tc_slot(volt: bool, fs: f32) -> Option<usize> {
     }
     let top = if volt { 4 } else { 7 };
     (d > 0.3 && i <= top).then_some(i + if volt { 0 } else { 6 })
+}
+
+/// TCORrection commands (dmm.rs temperature correction); None: a bad
+/// header or parameter. Region C (rarely run).
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+fn tcor_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Option<Cmd> {
+    let a = trim(arg);
+    let sub = parts.get(1).copied().unwrap_or(&[]);
+    if parts.len() == 1 || kw(sub, "STATe") {
+        if query { Some(Cmd::Tcor(None)) } else { on_off(a).map(|b| Cmd::Tcor(Some(b))) }
+    } else if kw(sub, "VOLTage") || kw(sub, "RESistance") {
+        let mut it = a.split(|&b| b == b',');
+        let slot = it.next().and_then(parse_num).and_then(|r| tc_slot(kw(sub, "VOLTage"), r));
+        match (slot, it.next().and_then(parse_num)) {
+            (Some(i), _) if query => Some(Cmd::TcorCoef(i as u8, None)),
+            (Some(i), Some(p)) => Some(Cmd::TcorCoef(i as u8, Some(p))),
+            _ => None,
+        }
+    } else if kw(sub, "T0") {
+        if query { Some(Cmd::TcorT0(None)) } else { parse_num(a).map(|v| Cmd::TcorT0(Some(v))) }
+    } else if kw(sub, "TEMPerature") && query {
+        Some(Cmd::TcorTemp)
+    } else if kw(sub, "ALL") && query {
+        Some(Cmd::TcorAll)
+    } else {
+        None
+    }
 }
 
 fn on_off(a: &[u8]) -> Option<bool> {
@@ -2319,36 +2348,13 @@ impl Scpi {
                         continue;
                     });
                 }
-                _ if kw(p0, "TCORrection") => {
-                    let a = trim(arg);
-                    let sub = parts.get(1).copied().unwrap_or(&[]);
-                    let c = if parts.len() == 1 || kw(sub, "STATe") {
-                        if query { Some(Cmd::Tcor(None)) } else { on_off(a).map(|b| Cmd::Tcor(Some(b))) }
-                    } else if kw(sub, "VOLTage") || kw(sub, "RESistance") {
-                        let mut it = a.split(|&b| b == b',');
-                        let slot = it.next().and_then(parse_num).and_then(|r| tc_slot(kw(sub, "VOLTage"), r));
-                        match (slot, it.next().and_then(parse_num)) {
-                            (Some(i), _) if query => Some(Cmd::TcorCoef(i as u8, None)),
-                            (Some(i), Some(p)) => Some(Cmd::TcorCoef(i as u8, Some(p))),
-                            _ => None,
-                        }
-                    } else if kw(sub, "T0") {
-                        if query { Some(Cmd::TcorT0(None)) } else { parse_num(a).map(|v| Cmd::TcorT0(Some(v))) }
-                    } else if kw(sub, "TEMPerature") && query {
-                        Some(Cmd::TcorTemp)
-                    } else if kw(sub, "ALL") && query {
-                        Some(Cmd::TcorAll)
-                    } else {
-                        None
-                    };
-                    match c {
-                        Some(c) => out = Out::Instr(c),
-                        None => {
-                            self.err_arg(no_arg, "Illegal parameter value");
-                            continue;
-                        }
+                _ if kw(p0, "TCORrection") => match tcor_cmd(parts, arg, query) {
+                    Some(c) => out = Out::Instr(c),
+                    None => {
+                        self.err_arg(no_arg, "Illegal parameter value");
+                        continue;
                     }
-                }
+                },
                 _ if kw(p0, "UNIT") && parts.len() > 1 && kw(parts[1], "TEMPerature") => {
                     let a = trim(arg);
                     out = Out::Instr(if query {

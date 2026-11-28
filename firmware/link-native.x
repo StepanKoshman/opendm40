@@ -175,6 +175,10 @@ SECTIONS
          * log_on_check), and every other stream start (Wave view, inrush,
          * the fast logger's page) leaves View::Decode first. */
         *(.text.log_cold*);
+        /* The DMM temperature correction's setup and SCPI (dmm.rs tc_*,
+         * scpi.rs tcor_cmd, app.rs scpi_tcor) and its sensor read
+         * (ts_step: never with the AD2 stream, ts_ok). */
+        *(.text.tcor_cold*);
         *(.text.*8opendm408scope_ui3log12panel_button*);
         *(.text.*8opendm408scope_ui3log9panel_hit*);
         /* The keypad's digit font: read only by ui::keypad_key (above, in
