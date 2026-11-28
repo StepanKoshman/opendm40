@@ -704,9 +704,10 @@ impl Avg {
 // Multimeter "Temp correction" turns it on. The sensor is the cold
 // junction's (poll_temp): read inside these functions by pointing AD1's
 // input (R33) at it for two conversions and back (`ts_step`, every
-// TS_EVERY_MS: ~2 s without a reading, the shown one stays). The row's
-// other AD1 settings differ from the thermocouple row's; the scale is the
-// thermocouple formula's (to be checked against MEAS:TEMP:CJ? in TC).
+// TS_EVERY_MS: ~2.5 s without a reading, the shown one stays), with the
+// thermocouple row's AGND (R31 SAGND) so the thermocouple formula's scale
+// holds; the AD1 gain (R25 AD1IG) and reference (R28) of the DC V and ohm
+// rows are the thermocouple row's.
 // reading x (1 - ppm 1e-6 (T - T0)).
 
 /// Coefficient slots: 0..1 DC mV 60 / 600 mV, 2..5 DC V 6 / 60 / 600 /
@@ -2104,6 +2105,7 @@ pub struct Dmm {
     ts_ph: u8,
     ts_due: u64,
     ts_r33: u8,
+    ts_r31: u8,
     freq: Freq,
     seq: u32,
     pa_now: Option<u8>,
@@ -2822,6 +2824,7 @@ impl Dmm {
             ts_ph: 0,
             ts_due: 0,
             ts_r33: 0,
+            ts_r31: 0,
             freq: Freq { next: 0, src_alt: false, fresh: false, seen: [false; 2], zc: [0; 2], shown: false, last: [0.0; 2], lastd: [0.0; 2], change: [0.0; 2], f_khz: 0.0, duty: 0.0, range: 0, t0: 0, lastn: [0; 2], n: 0, prev: f32::NAN, conf: [false; 2], prov: false, hf_ok: false, hf_t: 0 },
             seq: 0,
             pa_now: None,
@@ -5139,10 +5142,15 @@ impl Dmm {
             && !hy::streaming()
     }
 
-    /// One poll of the sensor read: true while it runs (no reading). R33
-    /// 0xAF / 0xAE: AD1 on the sensor's two nodes as poll_temp's phases 0
-    /// / 1; the conversion after each R33 write is dropped (it straddles
-    /// the switch). 600 Mohm (its phases write R32) keeps the last value.
+    /// One poll of the sensor read: true while it runs (no reading). As
+    /// poll_temp's phases 0 / 1 (datasheet 33H SAD1I: 11 = TS1N / TS2P,
+    /// 10 = TS1P / TS2N; the code difference cancels the sensor's offset),
+    /// with the thermocouple row's AGND (31H SAGND bits 5:4 = 01; the DC V
+    /// rows have 00, the reference is PB6 - AGND, 28H): without it the
+    /// sensor read on another scale (owner 2026-11-28: wrong until the
+    /// temperature function was entered). 700 ms after each switch, as
+    /// poll_temp; R31 / R33 back, one conversion dropped. 600 Mohm (its
+    /// phases write R32) keeps the last value.
     #[inline(never)]
     fn ts_step(&mut self, now: u64) -> bool {
         if self.ts_ph == 0 {
@@ -5150,28 +5158,33 @@ impl Dmm {
                 return false;
             }
             self.ts_r33 = hy::read1(0x33);
+            self.ts_r31 = hy::read1(0x31);
+            hy::write(0x31, &[(self.ts_r31 & !0x30) | 0x10]);
             hy::write(0x33, &[0xAF]);
+            self.deadline = now + 700;
             self.ts_ph = 1;
             return true;
         }
         let Some(c) = self.ad1() else { return true };
         self.wd_t = now;
         match self.ts_ph {
-            2 => {
+            1 => {
                 self.t_code_a = c;
                 hy::write(0x33, &[0xAE]);
+                self.deadline = now + 700;
             }
-            4 => {
+            2 => {
                 self.t_cj = (self.t_code_a - c) as f32 / 640_000.0 * 314.15 - 289.15 + cal(0x194, 0.0) + self.t_offs(0);
                 self.t_cj_at = now.max(1);
+                hy::write(0x31, &[self.ts_r31]);
                 hy::write(0x33, &[self.ts_r33]);
+                self.deadline = now + 700;
             }
-            5 => {
+            _ => {
                 self.ts_ph = 0;
                 self.ts_due = now + TS_EVERY_MS;
                 return true;
             }
-            _ => {}
         }
         self.ts_ph += 1;
         true

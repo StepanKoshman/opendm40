@@ -970,7 +970,7 @@ lists them, `TCOR:TEMP?` gives the sensor's temperature
 not corrected. **Settings > Multimeter > Temp correction** turns it on.
 
 While it is on, the meter reads the sensor once a minute in these
-functions: about 2 s without a new reading (the shown one stays). Not in
+functions: about 2.5 s without a new reading (the shown one stays). Not in
 AC+DC, AUTO coupling, the power meter, during recording of the AD2 stream
 or on the 600 MΩ range (it keeps the last temperature).
 

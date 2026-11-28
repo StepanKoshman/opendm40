@@ -170,7 +170,7 @@
 //!   TCORrection[:STATe] ON|OFF / ?   DMM temperature correction (dmm.rs;
 //!     also Settings > Multimeter "Temp correction"): DC mV / V and ohm
 //!     readings x (1 - ppm 1e-6 (T - T0)), T = the HY3131 internal sensor,
-//!     read once a minute inside those functions (~2 s without a reading)
+//!     read once a minute inside those functions (~2.5 s without a reading)
 //!   TCORrection:VOLTage <range_V>,<ppm/C> / ? <range_V>   coefficient of a
 //!     DC range (0.06, 0.6, 6, 60, 600, 1000), signed, 0.1 steps, +-3000
 //!   TCORrection:RESistance <range_ohm>,<ppm/C> / ? <range_ohm>   ohm range

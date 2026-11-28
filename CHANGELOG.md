@@ -12,7 +12,7 @@ section named after the tag as the release notes; how to cut a release:
 - **DMM: temperature correction** (owner, as for the DP100). DC mV / V
   and Ω readings × (1 − k × 10⁻⁶ × (T − T0)), T the HY3131 internal
   sensor (the cold junction's), read once a minute inside those functions
-  (about 2 s without a new reading); k per range, measured by the owner
+  (about 2.5 s without a new reading); k per range, measured by the owner
   (DC 6 V: about −45 ppm/°C) and set over SCPI: `TCORrection[:STATe]`,
   `:VOLTage`, `:RESistance`, `:T0`, `:TEMPerature?`, `:ALL?`. Settings >
   Multimeter > **Temp correction** ON / OFF (default OFF; **Accuracy**
