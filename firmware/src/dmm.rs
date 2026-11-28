@@ -749,7 +749,6 @@ fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool) -> [u32; 8] {
     w
 }
 
-#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool) {
     let mut c = [0i16; TC_N];
     for (i, k) in c.iter_mut().enumerate() {
@@ -5127,7 +5126,6 @@ impl Dmm {
     }
 
     /// The HY3131 sensor read (`ts_step`) can run in this function now.
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     fn ts_ok(&self) -> bool {
         tc_idx(self.mode, self.range).is_some()
             && !is_ohm600(self.mode, self.range)
@@ -5145,10 +5143,7 @@ impl Dmm {
     /// 0xAF / 0xAE: AD1 on the sensor's two nodes as poll_temp's phases 0
     /// / 1; the conversion after each R33 write is dropped (it straddles
     /// the switch). 600 Mohm (its phases write R32) keeps the last value.
-    /// Region C: runs only without the AD2 stream (`ts_ok`), a few polls a
-    /// minute.
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     fn ts_step(&mut self, now: u64) -> bool {
         if self.ts_ph == 0 {
             if now < self.ts_due || !self.ts_ok() {
@@ -5199,14 +5194,12 @@ impl Dmm {
 
     /// Coefficient of slot `i` in ppm / C.
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn tc_coef(&self, i: usize) -> f32 {
         self.tc_coef[i.min(TC_N - 1)] as f32 / 10.0
     }
 
     /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
         self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
     }
@@ -5217,7 +5210,6 @@ impl Dmm {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_t0(&mut self, c: f32) {
         self.tc_t0 = rnd16((c.clamp(-40.0, 85.0) - 25.0) * 100.0);
     }
@@ -5230,7 +5222,6 @@ impl Dmm {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_words(&mut self, w: &[u32]) {
         (self.tc_coef, self.tc_t0, self.tc_on) = tc_unpack(w);
     }
