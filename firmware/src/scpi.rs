@@ -167,6 +167,18 @@
 //!     last value with its age (and "Data stale" in SYST:ERR?); never measured:
 //!     +9.9E37 and an error.
 //!   SYSTem:TEMPerature?   MCU (GD32) internal sensor, C (typical constants)
+//!   TCORrection[:STATe] ON|OFF / ?   DMM temperature correction (dmm.rs;
+//!     also Settings > Multimeter "Temp correction"): DC mV / V and ohm
+//!     readings x (1 - ppm 1e-6 (T - T0)), T = the HY3131 internal sensor,
+//!     read once a minute inside those functions (~2 s without a reading)
+//!   TCORrection:VOLTage <range_V>,<ppm/C> / ? <range_V>   coefficient of a
+//!     DC range (0.06, 0.6, 6, 60, 600, 1000), signed, 0.1 steps, +-3000
+//!   TCORrection:RESistance <range_ohm>,<ppm/C> / ? <range_ohm>   ohm range
+//!     (60 .. 60E6, 600E6)
+//!   TCORrection:T0 <C> / ?   the temperature the correction is 0 at (25)
+//!   TCORrection:TEMPerature?   the sensor: C,age_s (+9.9E37 never read)
+//!   TCORrection:ALL?   state,T0, then the 14 coefficients (60 mV, 600 mV,
+//!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm)
 //!   SYSTem:RAIL AUTO|BOTH / ?   analog rail policy (default AUTO, persisted)
 //!   SYSTem:RAIL:STATe?   dmm_rail,scope_rail (1/0),wakes,lost_row,silent (DMM
 //!                        rail wakes and stall-watchdog restarts, dmm.rs)
@@ -1007,6 +1019,16 @@ pub enum Cmd {
     TempCj,
     /// UNIT:TEMPerature C|F (true = F) / ?
     TempUnit(Option<bool>),
+    /// TCORrection[:STATe] ON|OFF / ? (dmm.rs temperature correction)
+    Tcor(Option<bool>),
+    /// TCORrection:VOLTage|RESistance <range>,<ppm> / ? <range> (slot, ppm)
+    TcorCoef(u8, Option<f32>),
+    /// TCORrection:T0 <C> / ?
+    TcorT0(Option<f32>),
+    /// TCORrection:TEMPerature? (the HY3131 sensor: C, age s)
+    TcorTemp,
+    /// TCORrection:ALL? (state, T0, the 14 slots)
+    TcorAll,
     SysTemp,
     /// CONFigure?: "<func> <range>,<resolution>" as the Agilent / HP meters
     /// (App::scpi_dmm; "CONT" / "DIOD" bare).
@@ -1736,6 +1758,25 @@ fn gen_scope_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Result<Cmd, &'stat
     }
 }
 
+/// The slot of a range given as its full scale (SCPI TCOR:VOLT / :RES):
+/// V 0.06 .. 600 by decade, 1000; ohm 60 .. 600 M by decade.
+pub fn tc_slot(volt: bool, fs: f32) -> Option<usize> {
+    if !(fs > 0.0) {
+        return None;
+    }
+    if volt && fs >= 800.0 {
+        return Some(5);
+    }
+    let mut d = fs / if volt { 0.06 } else { 60.0 };
+    let mut i = 0;
+    while d > 3.0 {
+        d /= 10.0;
+        i += 1;
+    }
+    let top = if volt { 4 } else { 7 };
+    (d > 0.3 && i <= top).then_some(i + if volt { 0 } else { 6 })
+}
+
 fn on_off(a: &[u8]) -> Option<bool> {
     match a {
         b"ON" | b"1" => Some(true),
@@ -2277,6 +2318,36 @@ impl Scpi {
                         self.err_arg(no_arg, "Undefined header");
                         continue;
                     });
+                }
+                _ if kw(p0, "TCORrection") => {
+                    let a = trim(arg);
+                    let sub = parts.get(1).copied().unwrap_or(&[]);
+                    let c = if parts.len() == 1 || kw(sub, "STATe") {
+                        if query { Some(Cmd::Tcor(None)) } else { on_off(a).map(|b| Cmd::Tcor(Some(b))) }
+                    } else if kw(sub, "VOLTage") || kw(sub, "RESistance") {
+                        let mut it = a.split(|&b| b == b',');
+                        let slot = it.next().and_then(parse_num).and_then(|r| tc_slot(kw(sub, "VOLTage"), r));
+                        match (slot, it.next().and_then(parse_num)) {
+                            (Some(i), _) if query => Some(Cmd::TcorCoef(i as u8, None)),
+                            (Some(i), Some(p)) => Some(Cmd::TcorCoef(i as u8, Some(p))),
+                            _ => None,
+                        }
+                    } else if kw(sub, "T0") {
+                        if query { Some(Cmd::TcorT0(None)) } else { parse_num(a).map(|v| Cmd::TcorT0(Some(v))) }
+                    } else if kw(sub, "TEMPerature") && query {
+                        Some(Cmd::TcorTemp)
+                    } else if kw(sub, "ALL") && query {
+                        Some(Cmd::TcorAll)
+                    } else {
+                        None
+                    };
+                    match c {
+                        Some(c) => out = Out::Instr(c),
+                        None => {
+                            self.err_arg(no_arg, "Illegal parameter value");
+                            continue;
+                        }
+                    }
                 }
                 _ if kw(p0, "UNIT") && parts.len() > 1 && kw(parts[1], "TEMPerature") => {
                     let a = trim(arg);

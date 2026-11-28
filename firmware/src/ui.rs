@@ -3395,10 +3395,9 @@ pub const S_TEMP_UNIT: u8 = 10;
 pub const S_SWIPE: u8 = 11;
 pub const S_PRESS: u8 = 12;
 pub const S_TAP_STEP: u8 = 13;
-/// Id 14: the on-device help's row until 0.4.26 (removed, owner
-/// 2026-11-21); kept free so the ids after it stay.
-#[allow(dead_code)]
-pub const S_FREE_14: u8 = 14;
+/// The DMM temperature correction (dmm.rs tc_apply; default OFF). Id 14
+/// was the on-device help's row until 0.4.26.
+pub const S_TCOR: u8 = 14;
 /// The wrong-connection alerts (sentinel.rs; ON = all, A-JACK only, OFF).
 pub const S_JACK: u8 = 15;
 /// The danger alarm (danger.rs, doc 4.10: Loud / Volume / Off).
@@ -3432,7 +3431,7 @@ pub const SET_N: usize = 25;
 /// Row labels by id. In the Scope section without the "Scope" prefix.
 pub const SET_NAMES: [&str; SET_N] = [
     "Dim screen", "Shutdown", "Backlight", "Key/alert volume", "Bluetooth", "Start page", "Analog power",
-    "DMM rate", "Smoothing", "DMM row", "Temp unit", "Swipe", "Press effect", "Tap step", "", "Jack alerts",
+    "DMM rate", "Smoothing", "DMM row", "Temp unit", "Swipe", "Press effect", "Tap step", "Temp correction", "Jack alerts",
     "Danger alarm", "USB disk", "Burden voltage", "Device info", "", "Accuracy", "Negative ohm",
     "Mode Remember", "Continuity beep",
 ];
@@ -3441,10 +3440,10 @@ pub const SET_NAMES: [&str; SET_N] = [
 /// "Other" as the stock's Other Settings (USB, Bluetooth, Mode Remember
 /// there) with its Device section.
 pub const SET_TABS: [(&str, &[u8]); 6] = [
-    ("Display", &[S_BACKLIGHT, S_DIM, S_START, S_DMM_ROW]),
+    ("Display", &[S_BACKLIGHT, S_DIM, S_START, S_DMM_ROW, S_ACC]),
     ("Alerts", &[S_VOLUME, S_CONT, S_ALARM, S_JACK]),
     ("Power", &[S_SHUTDOWN, S_RAILS, S_REMEMBER]),
-    ("Multimeter", &[S_RATE, S_SMOOTH, S_TEMP_UNIT, S_BURDEN, S_ACC, S_OHM_NEG]),
+    ("Multimeter", &[S_RATE, S_SMOOTH, S_TEMP_UNIT, S_BURDEN, S_OHM_NEG, S_TCOR]),
     ("Scope", &[S_SWIPE, S_PRESS, S_TAP_STEP]),
     ("Other", &[S_BT, S_USB, S_DEVICE]),
 ];

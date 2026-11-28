@@ -948,8 +948,31 @@ chart's plot switches between them too (not with the power meter).
 Under the unit: the specified accuracy of this reading for the meter's
 model ([details](../../firmware/docs/dmm-accuracy.md)). Digits finer than
 it are grey. Not shown with the History row, in AC+DC, the 60 mV and 60 Ω
-ranges, PT / NTC, the power meter or under REL. **Settings > Multimeter >
+ranges, PT / NTC, the power meter or under REL. **Settings > Display >
 Accuracy** turns it off.
+
+### Temperature correction
+
+The readings of DC mV / V and Ω can be corrected for the meter's own
+temperature, measured by the sensor inside the measuring chip (the
+thermocouple's cold-junction sensor):
+
+reading × (1 − k × 10⁻⁶ × (T − T0))
+
+with a coefficient k in ppm/°C for each range. You measure the
+coefficients yourself (for example: a stable source at room temperature,
+the meter cooled in a refrigerator and warming up, the reading against
+the sensor's temperature) and set them over SCPI, e.g. from Pult:
+`TCOR:VOLT 6,-45` (the 6 V range, −45 ppm/°C), `TCOR:RES 6E3,12`,
+`TCOR:T0 25` (the temperature where the correction is 0); `TCOR:ALL?`
+lists them, `TCOR:TEMP?` gives the sensor's temperature
+([SCPI reference](scpi-reference.md)). A range without a coefficient is
+not corrected. **Settings > Multimeter > Temp correction** turns it on.
+
+While it is on, the meter reads the sensor once a minute in these
+functions: about 2 s without a new reading (the shown one stays). Not in
+AC+DC, AUTO coupling, the power meter, during recording of the AD2 stream
+or on the 600 MΩ range (it keeps the last temperature).
 
 ### The trend chart
 
@@ -2524,6 +2547,7 @@ goes back to the main menu.
 | **Dim screen** | 5 min, 10 min, 30 min, Never | 5 min | Dims the backlight after this time without input ([Power, battery and sleep](#power-battery-and-sleep)). |
 | **Start page** | Multimeter, Oscilloscope, Signal, Main menu | Multimeter | The view after power-on. |
 | **DMM row** | Bargraph, History | Bargraph | [The bargraph and the history row](#the-bargraph-and-the-history-row). |
+| **Accuracy** | ON, OFF | ON | Shows the reading's [accuracy](#accuracy). |
 
 ### Alerts tab
 
@@ -2562,8 +2586,8 @@ goes back to the main menu.
 | **Smoothing** | OFF, LOW, HIGH | OFF | [Smoothing](#smoothing). |
 | **Temp unit** | ℃ (Celsius), ℉ (Fahrenheit) | ℃ | Temperature unit everywhere. |
 | **Burden voltage** | OFF (stock), ON (A, mA, uA) | OFF | Shows the [burden voltage](#burden-voltage). |
-| **Accuracy** | ON, OFF | ON | Shows the reading's [accuracy](#accuracy). |
 | **Negative ohm** | OFF (stock), ON | OFF | ON: readings below 0 Ω are shown (e.g. -0.028 Ω with the leads shorted); OFF: 0. |
+| **Temp correction** | OFF, ON | OFF | The [temperature correction](#temperature-correction) of DC mV / V and Ω with the coefficients set over SCPI. |
 
 ### Scope tab
 

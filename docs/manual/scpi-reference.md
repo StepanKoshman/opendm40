@@ -432,8 +432,35 @@ Functions:
   resistance, current and dissipated power; with the thermocouple, and on
   the 60 MΩ range (no measured test current), it is a `Settings conflict`.
 - `MEASure:TEMPerature:CJ?` is fresh only while the thermocouple is
-  measured; otherwise it gives the last value with its age and queues
-  `Data stale` (`+9.9E37` if it was never measured).
+  measured (or the temperature correction reads the sensor, below);
+  otherwise it gives the last value with its age and queues `Data stale`
+  (`+9.9E37` if it was never measured).
+
+### Temperature correction
+
+The [temperature correction](README.md#temperature-correction) of DC mV /
+V and Ω: reading × (1 − k × 10⁻⁶ × (T − T0)), T the measuring chip's
+internal sensor (the cold junction's), k per range.
+
+| Command | Parameters | Reply | Link |
+|---|---|---|---|
+| `TCORrection[:STATe][?]` | `ON`, `OFF`, `1`, `0` | `1` or `0` | both |
+| `TCORrection:VOLTage[?]` | `<range V>,<ppm/C>`; the query `<range V>` | `-4.500000E+01` | both |
+| `TCORrection:RESistance[?]` | `<range ohm>,<ppm/C>`; the query `<range ohm>` | `+1.200000E+01` | both |
+| `TCORrection:T0[?]` | T0 in C, -40 .. 85 | `+2.500000E+01` | both |
+| `TCORrection:TEMPerature?` | | `<sensor C>,<age s>` (`+9.9E37` never read) | both |
+| `TCORrection:ALL?` | | `<state>,<T0>,` then 14 coefficients | both |
+
+- Ranges: DC `0.06`, `0.6`, `6`, `60`, `600`, `1000` V; Ω `60` .. `60E6`
+  by decade and `600E6`. The coefficient is signed, in 0.1 ppm/°C steps,
+  ±3000; 0 = no correction on that range. `ALL?` lists 60 mV, 600 mV,
+  6 .. 1000 V, 60 Ω .. 60 MΩ, 600 MΩ.
+- Kept over a power-off (a preference). `ON` also in Settings >
+  Multimeter > Temp correction.
+- While on, the sensor is read once a minute in those functions (about
+  2 s without a new reading; not in AC+DC, AUTO coupling, the power meter,
+  with the AD2 stream running or on 600 MΩ). Temperatures are always in
+  C.
 
 ## Burden voltage
 

@@ -7,6 +7,17 @@ section named after the tag as the release notes; how to cut a release:
 
 ## Unreleased
 
+### Added
+
+- **DMM: temperature correction** (owner, as for the DP100). DC mV / V
+  and Ω readings × (1 − k × 10⁻⁶ × (T − T0)), T the HY3131 internal
+  sensor (the cold junction's), read once a minute inside those functions
+  (about 2 s without a new reading); k per range, measured by the owner
+  (DC 6 V: about −45 ppm/°C) and set over SCPI: `TCORrection[:STATe]`,
+  `:VOLTage`, `:RESistance`, `:T0`, `:TEMPerature?`, `:ALL?`. Settings >
+  Multimeter > **Temp correction** ON / OFF (default OFF; **Accuracy**
+  moved to Settings > Display). Settings record v13 (8 words).
+
 ### Changed
 
 - **Scope: DPO / HOT draw the trace's own shape** (owner: "квадратики,
@@ -24,6 +35,8 @@ section named after the tag as the release notes; how to cut a release:
 - **Scope: DPO / HOT at 0.1s on slow timebases** (owner): the trace did not
   show (the decay ran after the new frame's hits, and a frame interval
   longer than the decay erased them). The old counts decay first now.
+- Memory reserves: region B 6 KiB (was 8), region C 3 KiB (was 4), by
+  the owner's decision, for the changes above.
 - **Scope: the trigger lost the sync with the DMM channel shown** (owner,
   video: 100 Hz at 10 ms/div). With CH2 (or the GEN trace) the software
   trigger is used; a crossing found before its post part was in waited one
@@ -46,7 +59,9 @@ section named after the tag as the release notes; how to cut a release:
 развёртках. Кнопки мультиметра показывают подрежим, в который они переключат
 (VAC, Прозвонка, Темп.). Генератор больше не выключается при CH2 и следе GEN. Синхронизация
 осциллографа не срывается при включённом канале DMM. MIN / MAX / AVG
-мультиметра не ловят переходные показания автодиапазона.
+мультиметра не ловят переходные показания автодиапазона. Новое:
+температурная коррекция DC mV / V и Ω по датчику HY3131 с коэффициентами
+из Пульта (SCPI TCOR), включается в Settings > Multimeter > Temp correction.
 
 ## v0.4.26-S2084 (2026-11-22)
 

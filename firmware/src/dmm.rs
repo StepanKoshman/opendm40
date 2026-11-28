@@ -695,6 +695,63 @@ impl Avg {
 // 0.39 C per 0.1 ohm on a PT100 (0.039 C on a PT1000, negligible for NTCs);
 // trim it with the per-sensor offset (or REL).
 
+// ---------------------------------------------------- temperature correction
+//
+// Owner 2026-11-28 (as for the DP100): the readings of DC mV / V and ohm
+// corrected by the HY3131 internal sensor, with coefficients the owner
+// measures per range (fridge / warm-up against a stable source; DC 6 V:
+// -45 ppm / C) and sets over SCPI (TCORrection, scpi.rs); Settings >
+// Multimeter "Temp correction" turns it on. The sensor is the cold
+// junction's (poll_temp): read inside these functions by pointing AD1's
+// input (R33) at it for two conversions and back (`ts_step`, every
+// TS_EVERY_MS: ~2 s without a reading, the shown one stays). The row's
+// other AD1 settings differ from the thermocouple row's; the scale is the
+// thermocouple formula's (to be checked against MEAS:TEMP:CJ? in TC).
+// reading x (1 - ppm 1e-6 (T - T0)).
+
+/// Coefficient slots: 0..1 DC mV 60 / 600 mV, 2..5 DC V 6 / 60 / 600 /
+/// 1000 V, 6..12 ohm 60 ohm .. 60 Mohm, 13 the 600 Mohm range.
+pub const TC_N: usize = 14;
+/// The sensor read's interval (owner: once a minute).
+const TS_EVERY_MS: u64 = 60_000;
+/// The correction uses a sensor value at most this old.
+const TS_MAX_AGE_MS: u64 = 5 * 60_000;
+
+/// The coefficient slot of HY3131 `mode` / `range` (DC mV 3, DC V 1, ohm
+/// 10; not nS).
+pub fn tc_idx(mode: u8, range: i8) -> Option<usize> {
+    let r = range.max(0) as usize;
+    match mode {
+        3 => Some(r.min(1)),
+        1 => Some(2 + r.min(3)),
+        10 if range <= OHM600 => Some(6 + r),
+        _ => None,
+    }
+}
+
+/// The correction's factor: 1 - ppm x 10 `k` 1e-7 (T - T0).
+fn tc_factor(k: i16, t: f32, t0: f32) -> f32 {
+    1.0 - k as f32 * 1e-7 * (t - t0)
+}
+
+/// The record words (8): slots two a word, T0 (C x 100 from 25) | on << 16.
+fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool) -> [u32; 8] {
+    let mut w = [0u32; 8];
+    for (i, k) in c.iter().enumerate() {
+        w[i / 2] |= (*k as u16 as u32) << (16 * (i % 2));
+    }
+    w[7] = t0 as u16 as u32 | (on as u32) << 16;
+    w
+}
+
+fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool) {
+    let mut c = [0i16; TC_N];
+    for (i, k) in c.iter_mut().enumerate() {
+        *k = (w[i / 2] >> (16 * (i % 2))) as u16 as i16;
+    }
+    (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0)
+}
+
 /// The largest ohm null (ohm): a lead pair, not a resistor (Resistor
 /// Settings "Null" takes the reading only up to this).
 pub const OHM_NULL_MAX: f32 = 10.0;
@@ -2031,6 +2088,17 @@ pub struct Dmm {
     t_phase: u8,
     t_code_a: i32,
     t_cj: f32,
+    /// Temperature correction (owner 2026-11-28, `tc_apply`): on / off
+    /// (Settings > Multimeter), ppm / C x 10 per range (`tc_idx`: DC mV 60 m,
+    /// 600 m, DC V 6..1000, ohm 60 .. 60 M, 600 M), T0 (C x 100 from 25 C).
+    pub tc_on: bool,
+    tc_coef: [i16; TC_N],
+    tc_t0: i16,
+    /// The HY3131 sensor read inside DC V / mV / ohm (`ts_step`): phase
+    /// (0 = idle), next due, the row's R33 to put back.
+    ts_ph: u8,
+    ts_due: u64,
+    ts_r33: u8,
     freq: Freq,
     seq: u32,
     pa_now: Option<u8>,
@@ -2743,6 +2811,12 @@ impl Dmm {
             t_phase: 0,
             t_code_a: 0,
             t_cj: 0.0,
+            tc_on: false,
+            tc_coef: [0; TC_N],
+            tc_t0: 0,
+            ts_ph: 0,
+            ts_due: 0,
+            ts_r33: 0,
             freq: Freq { next: 0, src_alt: false, fresh: false, seen: [false; 2], zc: [0; 2], shown: false, last: [0.0; 2], lastd: [0.0; 2], change: [0.0; 2], f_khz: 0.0, duty: 0.0, range: 0, t0: 0, lastn: [0; 2], n: 0, prev: f32::NAN, conf: [false; 2], prov: false, hf_ok: false, hf_t: 0 },
             seq: 0,
             pa_now: None,
@@ -3114,6 +3188,8 @@ impl Dmm {
         self.t_rd = None;
         self.t_conv = None;
         self.ac_over_until = 0;
+        // A sensor read in progress ends: the new row puts R33 back.
+        self.ts_ph = 0;
         let pa = if matches!(m, 0 | 1 | 4..=9) { 0 } else { 1 };
         let pre = self.precond_ms != 0
             && self.a_blind
@@ -4904,6 +4980,9 @@ impl Dmm {
         }
         self.t_poll = now;
         self.avg_n = 0;
+        if self.tc_on && self.ts_step(now) {
+            return None;
+        }
         if cmp {
             // One byte (CTSTA): CMPHO / CMPLO of the comparator on PB1 /
             // the V tap, on every poll so an AC current is caught whatever
@@ -5034,8 +5113,105 @@ impl Dmm {
             r.avg_n = self.avg_n;
             // OVERLOAD: red for its first seconds, then amber "10A".
             r.alert = self.sent.shown(clk.now_ms());
+            if self.tc_on {
+                self.tc_apply(&mut r, now);
+            }
             r
         })
+    }
+
+    /// The HY3131 sensor read (`ts_step`) can run in this function now.
+    fn ts_ok(&self) -> bool {
+        tc_idx(self.mode, self.range).is_some()
+            && !is_ohm600(self.mode, self.range)
+            && !self.pw.on
+            && !self.acdc
+            && !self.cpl_auto
+            && !self.am_on()
+            && !self.probe
+            && self.fuse_job.is_none()
+            && !src::active()
+            && !hy::streaming()
+    }
+
+    /// One poll of the sensor read: true while it runs (no reading). R33
+    /// 0xAF / 0xAE: AD1 on the sensor's two nodes as poll_temp's phases 0
+    /// / 1; the conversion after each R33 write is dropped (it straddles
+    /// the switch). 600 Mohm (its phases write R32) keeps the last value.
+    #[inline(never)]
+    fn ts_step(&mut self, now: u64) -> bool {
+        if self.ts_ph == 0 {
+            if now < self.ts_due || !self.ts_ok() {
+                return false;
+            }
+            self.ts_r33 = hy::read1(0x33);
+            hy::write(0x33, &[0xAF]);
+            self.ts_ph = 1;
+            return true;
+        }
+        let Some(c) = self.ad1() else { return true };
+        self.wd_t = now;
+        match self.ts_ph {
+            2 => {
+                self.t_code_a = c;
+                hy::write(0x33, &[0xAE]);
+            }
+            4 => {
+                self.t_cj = (self.t_code_a - c) as f32 / 640_000.0 * 314.15 - 289.15 + cal(0x194, 0.0) + self.t_offs(0);
+                self.t_cj_at = now.max(1);
+                hy::write(0x33, &[self.ts_r33]);
+            }
+            5 => {
+                self.ts_ph = 0;
+                self.ts_due = now + TS_EVERY_MS;
+                return true;
+            }
+            _ => {}
+        }
+        self.ts_ph += 1;
+        true
+    }
+
+    /// The temperature correction of a settled reading (`tc_idx` slot with
+    /// a coefficient, a sensor value at most TS_MAX_AGE_MS old).
+    fn tc_apply(&self, r: &mut Reading, now: u64) {
+        let Some(i) = tc_idx(r.mode, r.range).filter(|_| !r.main.ol && !r.acdc && !r.cpl_auto) else { return };
+        let k = self.tc_coef[i];
+        if k == 0 || self.t_cj_at == 0 || now - self.t_cj_at > TS_MAX_AGE_MS {
+            return;
+        }
+        let f = tc_factor(k, self.t_cj, self.tc_t0());
+        r.main.v *= f;
+        r.si *= f;
+    }
+
+    /// Coefficient of slot `i` in ppm / C.
+    pub fn tc_coef(&self, i: usize) -> f32 {
+        self.tc_coef[i.min(TC_N - 1)] as f32 / 10.0
+    }
+
+    /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
+    pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
+        self.tc_coef[i.min(TC_N - 1)] = (ppm.clamp(-3000.0, 3000.0) * 10.0).round() as i16;
+    }
+
+    /// T0 in C: the temperature the correction is 0 at.
+    pub fn tc_t0(&self) -> f32 {
+        25.0 + self.tc_t0 as f32 / 100.0
+    }
+
+    pub fn set_tc_t0(&mut self, c: f32) {
+        self.tc_t0 = ((c.clamp(-40.0, 85.0) - 25.0) * 100.0).round() as i16;
+    }
+
+    /// The settings record's words (app.rs W_TCOR): the 14 slots, T0 and
+    /// on / off.
+    pub fn tc_words(&self) -> [u32; 8] {
+        tc_pack(&self.tc_coef, self.tc_t0, self.tc_on)
+    }
+
+    pub fn set_tc_words(&mut self, w: &[u32]) {
+        (self.tc_coef, self.tc_t0, self.tc_on) = tc_unpack(w);
     }
 
     /// A provisional reading (`Reading::prov`) as `poll` hands it out: the
@@ -8199,6 +8375,22 @@ fn sort_f32(v: &mut [f32]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Temperature correction (owner 2026-11-28): the slots by mode / range
+    /// (scpi-test: by full scale), the record words, and reading x (1 - ppm 1e-6 (T - T0)).
+    #[test]
+    fn tcor_slots_words_apply() {
+        assert_eq!((tc_idx(3, 1), tc_idx(1, 0), tc_idx(1, 3), tc_idx(10, 0), tc_idx(10, OHM600), tc_idx(10, OHMNS), tc_idx(0, 0)), (Some(1), Some(2), Some(5), Some(6), Some(13), None, None));
+        let mut c = [0i16; TC_N];
+        c[2] = -450;
+        c[9] = 123;
+        let w = tc_pack(&c, -150, true);
+        assert_eq!(tc_unpack(&w), (c, -150, true));
+        assert_eq!(tc_pack(&[0; TC_N], 0, false), [0; 8]);
+        // 6 V range, T = T0 + 10: -45 ppm / C -> x (1 + 450e-6).
+        assert!((tc_factor(-450, 33.5, 23.5) - 1.00045).abs() < 2e-6);
+        assert!((tc_factor(123, 15.0, 25.0) - (1.0 + 123e-6)).abs() < 2e-6);
+    }
 
     /// The buttons' last sub-modes: each button keeps its own, the default
     /// (0, an older record) is the stock's entries.

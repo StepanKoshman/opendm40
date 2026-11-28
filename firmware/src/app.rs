@@ -1058,6 +1058,7 @@ impl App {
                 vals[ui::S_BURDEN as usize] = if self.dmm.burden_show { "ON (A, mA, uA)" } else { "OFF (stock)" };
                 vals[ui::S_ACC as usize] = if self.dmm_view.acc_on { "ON" } else { "OFF" };
                 vals[ui::S_OHM_NEG as usize] = if self.dmm.ohm_neg { "ON" } else { "OFF (stock)" };
+                vals[ui::S_TCOR as usize] = if self.dmm.tc_on { "ON" } else { "OFF" };
                 vals[ui::S_REMEMBER as usize] = if self.mode_remember { "ON" } else { "OFF" };
                 vals[ui::S_CONT as usize] = if self.cont_always { "Always" } else { "With volume" };
                 ui::settings(self.set_tab, &vals);
@@ -2393,6 +2394,8 @@ impl App {
         for (i, t) in scope::zero_trim().iter().enumerate() {
             p[crate::persist::W_SCOPE_ZERO + i / 4] |= (*t as u8 as u32) << (8 * (i % 4));
         }
+        // v13: the DMM temperature correction (a preference).
+        p[crate::persist::W_TCOR..crate::persist::W_TCOR + 8].copy_from_slice(&self.dmm.tc_words());
         p
     }
 
@@ -2554,6 +2557,8 @@ impl App {
             *t = (p[crate::persist::W_SCOPE_ZERO + i / 4] >> (8 * (i % 4))) as u8 as i8;
         }
         scope::set_zero_trim(zt);
+        // v13: the DMM temperature correction, a preference (0 = off).
+        self.dmm.set_tc_words(&p[crate::persist::W_TCOR..crate::persist::W_TCOR + 8]);
         // The probe factor: a preference (the probe stays on the jack),
         // kept also without Mode Remember (owner 2026-11-03).
         let pr = f32::from_bits(p[8]);
@@ -4381,6 +4386,11 @@ impl App {
                         // Negative ohm: from the next reading on.
                         self.dmm.ohm_neg = !self.dmm.ohm_neg;
                     }
+                    ui::S_TCOR => {
+                        // Temperature correction: from the next reading on
+                        // (the sensor read starts at the next poll).
+                        self.dmm.tc_on = !self.dmm.tc_on;
+                    }
                     ui::S_REMEMBER => {
                         // Mode Remember: applies at the next power-on.
                         self.mode_remember = !self.mode_remember;
@@ -4948,6 +4958,50 @@ impl App {
                     false
                 }
             },
+            C::Tcor(Some(on)) => {
+                self.dmm.tc_on = on;
+                false
+            }
+            C::Tcor(None) => {
+                out.put_bytes(if self.dmm.tc_on { b"1" } else { b"0" });
+                true
+            }
+            C::TcorCoef(i, Some(p)) => {
+                self.dmm.set_tc_coef(i as usize, p);
+                false
+            }
+            C::TcorCoef(i, None) => {
+                out.put_f32(self.dmm.tc_coef(i as usize));
+                true
+            }
+            C::TcorT0(Some(c)) => {
+                self.dmm.set_tc_t0(c);
+                false
+            }
+            C::TcorT0(None) => {
+                out.put_f32(self.dmm.tc_t0());
+                true
+            }
+            C::TcorTemp => {
+                match self.dmm.t_cj(now) {
+                    Some((t, age)) => {
+                        out.put_f32(t);
+                        out.put_bytes(b",");
+                        out.put_f32(age as f32 / 1000.0);
+                    }
+                    None => out.put_bytes(b"+9.90000000E+37"),
+                }
+                true
+            }
+            C::TcorAll => {
+                out.put_bytes(if self.dmm.tc_on { b"1," } else { b"0," });
+                out.put_f32(self.dmm.tc_t0());
+                for i in 0..crate::dmm::TC_N {
+                    out.put_bytes(b",");
+                    out.put_f32(self.dmm.tc_coef(i));
+                }
+                true
+            }
             C::TempUnit(Some(f)) => {
                 self.set_temp_f(f);
                 false

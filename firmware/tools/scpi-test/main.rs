@@ -215,6 +215,22 @@ fn set_commands() {
     check(matches!(s.handle(b"TRIG:EDGE:SLOP POS", 1), Out::Instr(Cmd::TrigSlope(Some(true)))), "TRIG:EDGE:SLOP POS");
     check(matches!(s.handle(b"TRIG:EDGE:LEV 1.5", 1), Out::Instr(Cmd::TrigLevel(Some(v))) if v == 1.5), "TRIG:EDGE:LEV 1.5");
     check(matches!(s.handle(b"TRIG:SWE NORM", 1), Out::Instr(Cmd::TrigSweep(Some(1)))), "TRIG:SWE NORM");
+    // DMM temperature correction (owner 2026-11-28).
+    check(matches!(s.handle(b"TCOR ON", 1), Out::Instr(Cmd::Tcor(Some(true)))), "TCOR ON");
+    check(matches!(s.handle(b"tcor:stat off", 1), Out::Instr(Cmd::Tcor(Some(false)))), "tcor:stat off");
+    check(matches!(s.handle(b"TCOR?", 1), Out::Instr(Cmd::Tcor(None))), "TCOR?");
+    check(matches!(s.handle(b"TCOR:VOLT 6,-45", 1), Out::Instr(Cmd::TcorCoef(2, Some(v))) if v == -45.0), "TCOR:VOLT 6,-45");
+    check(matches!(s.handle(b"TCORrection:VOLTage 1000,+3.5", 1), Out::Instr(Cmd::TcorCoef(5, Some(v))) if v == 3.5), "TCOR:VOLT 1000");
+    check(matches!(s.handle(b"TCOR:VOLT? 0.06", 1), Out::Instr(Cmd::TcorCoef(0, None))), "TCOR:VOLT? 0.06");
+    check(matches!(s.handle(b"TCOR:RES 6E6,12", 1), Out::Instr(Cmd::TcorCoef(11, Some(v))) if v == 12.0), "TCOR:RES 6E6");
+    check(matches!(s.handle(b"TCOR:RES? 600E6", 1), Out::Instr(Cmd::TcorCoef(13, None))), "TCOR:RES? 600E6");
+    check(matches!(s.handle(b"TCOR:RES? 60", 1), Out::Instr(Cmd::TcorCoef(6, None))), "TCOR:RES? 60");
+    check(!matches!(s.handle(b"TCOR:VOLT 6", 1), Out::Instr(_)), "TCOR:VOLT without ppm");
+    check(!matches!(s.handle(b"TCOR:RES 6E9,1", 1), Out::Instr(_)), "TCOR:RES out of range");
+    check(matches!(s.handle(b"TCOR:T0 23.5", 1), Out::Instr(Cmd::TcorT0(Some(v))) if v == 23.5), "TCOR:T0 23.5");
+    check(matches!(s.handle(b"TCOR:TEMP?", 1), Out::Instr(Cmd::TcorTemp)), "TCOR:TEMP?");
+    check(matches!(s.handle(b"TCOR:ALL?", 1), Out::Instr(Cmd::TcorAll)), "TCOR:ALL?");
+    let _ = s.handle(b"*CLS", 1);
     check(matches!(s.handle(b"TRIG:SOUR CHAN1", 1), Out::Instr(Cmd::TrigSource(Some(0)))), "TRIG:SOUR CHAN1 (short form with its suffix)");
     check(matches!(s.handle(b"TRIG:SOUR chan", 1), Out::Instr(Cmd::TrigSource(Some(0)))), "TRIG:SOUR chan");
     check(matches!(s.handle(b"TRIG:EDGE:SOUR CHANnel1", 1), Out::Instr(Cmd::TrigSource(Some(0)))), "TRIG:EDGE:SOUR CHANnel1");

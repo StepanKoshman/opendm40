@@ -49,8 +49,13 @@ const MAGIC: u32 = 0x4446_5753; // "SWFD"
 /// reserved), so the layout and VERSION stay.
 /// v12: 73 words; p[70..73] W_SCOPE_ZERO, the scope's zero calibration
 /// (scope::zero_trim, ten i8 half codes; 0 = none, v11 loads zero-extended).
-pub const VERSION: u32 = 12;
-pub const WORDS: usize = 73;
+/// v13: 81 words; p[73..81] W_TCOR, the DMM temperature correction
+/// (dmm.rs tc_words: 14 ppm / C x 10 slots, T0, on; 0 = off, none, 25 C).
+pub const VERSION: u32 = 13;
+pub const WORDS: usize = 81;
+/// The DMM temperature correction (8 words).
+pub const W_TCOR: usize = 73;
+const V12_WORDS: usize = 73;
 const V11_WORDS: usize = 70;
 /// The scope's zero calibration (3 words; a preference).
 pub const W_SCOPE_ZERO: usize = 70;
@@ -119,6 +124,7 @@ const V2_WORDS: usize = 16;
 pub fn words_of(version: u32) -> Option<usize> {
     Some(match version {
         VERSION => WORDS,
+        12 => V12_WORDS,
         11 => V11_WORDS,
         10 => V10_WORDS,
         9 => V9_WORDS,

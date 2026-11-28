@@ -638,7 +638,7 @@ ASSERT(__image_end <= 0x080A0000, "image reaches the FS-loader at 0x080A0000");
 /* Region C budget: >= 4 KiB free below 0x080A0000 (build.sh warns below
  * 8 KiB). C grows by whole moved functions (0.3..5 KB each);
  * 4 KiB still takes one more small move after the warning. */
-ASSERT(0x080A0000 - __image_end >= 4K, "less than 4 KiB of region C (.cold) free below 0x080A0000: cut code or move .cold code back to region B");
+ASSERT(0x080A0000 - __image_end >= 3K, "less than 3 KiB of region C (.cold) free below 0x080A0000: cut code or move .cold code back to region B");
 /* Memory budgets (2026-10-22 memory rework; the numbers then, ad2-isr (the
  * default) / without it: static worst stack path 21 760 / 21 396 B, stack
  * 46 620 / 46 688 B, SRAM free 12 856 / 13 040 B, region B free 24 508 /
@@ -651,11 +651,13 @@ ASSERT(0x080A0000 - __image_end >= 4K, "less than 4 KiB of region C (.cold) free
  *   emulator 2026-10-21, + 16 KiB.)
  *   SRAM: >= 8 KiB free above .sram_bss (the last SRAM section) for DMA
  *   descriptors / buffers still to come.
- *   Region C: >= 4 KiB free below 0x080A0000 (build.sh warns below 8 KiB;
+ *   Region C: >= 3 KiB free below 0x080A0000 (4 KiB until 2026-11-28, the
+ *   owner gave 1 KiB to the DMM temperature correction; build.sh warns below 8 KiB;
  *   nothing above 0x080A0000 is within the update file's reach).
- *   Region B: >= 7 KiB free below 0x08080000 (8 KiB until 2026-11-28: the
+ *   Region B: >= 6 KiB free below 0x08080000 (8 KiB until 2026-11-28: the
  *   owner gave 1 KiB of the reserve to the phosphor's per-row shape, the
- *   generator watch and the buttons' sub-modes; build.sh ends with a warning
+ *   generator watch and the buttons' sub-modes, then 1 KiB more to the
+ *   DMM temperature correction; build.sh ends with a warning
  *   banner below 16 KiB; hot code / fonts only, rarely run code goes to
  *   .cold above). After the fast logger 9 304 / 16 568 B were left; the
  *   region B audit #2 (2026-10-22: cold-module code that had been inlined
@@ -677,4 +679,4 @@ ASSERT(__bkp_bss_end <= 0x40024FE8, ".bkp_bss reaches the settings sequence word
 ASSERT(__usbhs_bss_start >= 0x40060000 && __usbhs_bss_end <= 0x40061000, ".usbhs_bss outside the 4 KiB USBHS FIFO RAM");
 ASSERT(_stack_top - __bss_end >= 42K, "TCM stack below 42 KiB (worst path ~21.5 KiB + 20 KiB headroom): move CPU-only statics to .sram_bss");
 ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 8K, "less than 8 KiB of SRAM free: overlay or shrink a buffer (docs/native-boot.md memory map)");
-ASSERT(0x08080000 - __b_end >= 7K, "less than 7 KiB of zero-wait flash (region B) free: move rarely run code to .cold");
+ASSERT(0x08080000 - __b_end >= 6K, "less than 6 KiB of zero-wait flash (region B) free: move rarely run code to .cold");
