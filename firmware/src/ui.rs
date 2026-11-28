@@ -289,7 +289,7 @@ pub struct DmmView {
     last_top: Option<(u8, u8, bool, crate::sentinel::Alert, bool)>,
     /// The status bar's temperature as drawn (`set_bar_temp` code) and
     /// whether an alert holds the slot over its box.
-    last_t: Option<i32>,
+    last_t: Option<u64>,
     alert_slot: bool,
     last_aux: [bool; 2],
     /// Alternation phase (the app's 1 s `strip_alt`): with HOLD / A-HOLD
@@ -1277,7 +1277,7 @@ impl DmmView {
         }
         // The HY3131 temperature between the range and RUN (not under an
         // alert, which takes the stock slot over its box).
-        let tv = BAR_T.load(core::sync::atomic::Ordering::Relaxed);
+        let tv = bar_temp_key();
         if !self.alert_slot && self.last_t != Some(tv) {
             self.last_t = Some(tv);
             bar_temp(tv);
@@ -1566,37 +1566,40 @@ const T_W: i16 = 37;
 const HOLD_X: i16 = 133;
 const HOLD_W: i16 = 69;
 
-/// The HY3131 sensor's temperature for the DMM status bar (App: dmm
-/// t_cj in the display unit): tenths << 2 | F << 1 | stale, i32::MIN =
-/// none yet.
-static BAR_T: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(i32::MIN);
+/// The HY3131 sensor's temperature for the DMM status bar (App::tick:
+/// dmm t_cj, C; NaN = none yet) as f32 bits, and its flags (bit 0 stale,
+/// bit 1 deg F): plain stores, the formatting is `bar_temp`'s (region B is
+/// tight; tick runs every pass).
+static BAR_T: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7FC0_0000);
+static BAR_TF: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
-pub fn set_bar_temp(t: Option<f32>, f: bool, stale: bool) {
-    let v = match t {
-        Some(t) if t.is_finite() => {
-            let d = (t * 10.0 + if t < 0.0 { -0.5 } else { 0.5 }) as i32;
-            d.clamp(-99_999, 99_999) << 2 | (f as i32) << 1 | stale as i32
-        }
-        _ => i32::MIN,
-    };
-    BAR_T.store(v, core::sync::atomic::Ordering::Relaxed);
+pub fn set_bar_temp(c: f32, f: bool, stale: bool) {
+    BAR_T.store(c.to_bits(), core::sync::atomic::Ordering::Relaxed);
+    BAR_TF.store(stale as u8 | (f as u8) << 1, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// The temperature box of the DMM status bar (`set_bar_temp` code `v`):
+/// The status bar temperature's key (`set_bar_temp`'s value and flags).
+fn bar_temp_key() -> u64 {
+    (BAR_T.load(core::sync::atomic::Ordering::Relaxed) as u64) << 8 | BAR_TF.load(core::sync::atomic::Ordering::Relaxed) as u64
+}
+
+/// The temperature box of the DMM status bar (`bar_temp_key`):
 /// "27.3\u{2103}" (37 px letter-spaced 1: the box), whole degrees below 0
 /// and from 100, dim when stale.
 #[inline(never)]
-fn bar_temp(v: i32) {
+fn bar_temp(key: u64) {
     let mut t = crate::scope_ui::Txt::EMPTY;
-    if v != i32::MIN {
-        let d = v >> 2;
+    let c = f32::from_bits((key >> 8) as u32);
+    if c.is_finite() {
+        let v = if key & 2 != 0 { c * 1.8 + 32.0 } else { c };
+        let d = (v * 10.0 + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
         let mut b = [0u8; 16];
         // 0.1 degree from 0 to 99.9, else whole degrees (a minus sign or a
         // third digit leaves no room for the tenths).
         t.push(if (0..1000).contains(&d) { crate::dmm::format(&mut b, d as f32 / 10.0, 1) } else { crate::dmm::format(&mut b, (d / 10) as f32, 0) });
-        t.push(if v & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
+        t.push(if key & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
     }
-    sf::label(sf::F14, rect(T_X, 1, T_W, 32), t.as_str(), if v & 1 != 0 { DIM } else { STATUS_FG }, BAR, 4, 1);
+    sf::label(sf::F14, rect(T_X, 1, T_W, 32), t.as_str(), if key & 1 != 0 { DIM } else { STATUS_FG }, BAR, 4, 1);
 }
 
 /// FR-06 verdict badge (meter::V_*): a pill between the digits and the

@@ -728,12 +728,12 @@ pub fn run(out: &str) -> usize {
         save1(out, "status-all");
         // The status-bar picture: the same with a USB host attached and the
         // HY3131 temperature.
-        ui::set_bar_temp(Some(27.3), false, false);
+        ui::set_bar_temp(27.3, false, false);
         dmm_page(&Dp { csv: true, ..dp(dcv) });
         ui::status_right(&ui::Status { bt: true, csv: true, usb: true, ..status_real() });
         ck.check("manual/status-usb", &DMM_REGIONS);
         save1(out, "status-usb");
-        ui::set_bar_temp(None, false, false);
+        ui::set_bar_temp(f32::NAN, false, false);
         dmm_page(&dp(dcv));
         ui::status_right(&ui::Status { locked: true, bt: true, ..status_real() });
         ck.check("manual/status-locked", &DMM_REGIONS);
