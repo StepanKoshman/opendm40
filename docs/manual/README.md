@@ -206,15 +206,18 @@ The top line of the multimeter page shows, from left to right:
 1. the range: **AUTO** or **AUTO+** while the meter picks the range, or
    the fixed range itself, e.g. **6V**, **600mV**, **60mA**, **6kΩ**
    (as the stock firmware shows it);
-2. **RUN**, **HOLD** or **A-HOLD**, or in that place a wrong-connection
-   [alert](#safety-and-alerts);
-3. the time since the meter was switched on (hours:minutes:seconds);
-4. a lock symbol: open, or closed while the touch lock is on;
-5. a red dot and **REC** while a recording to the disk runs; the dot blinks;
-6. the Bluetooth symbol while a phone or a computer is connected over
+2. the temperature inside the measuring chip (its sensor, read once a
+   minute in DC V, mV and Ω; grey after 5 minutes without a new value), as
+   the [temperature correction](#temperature-correction) uses it;
+3. **RUN**, **HOLD** or **A-HOLD**, or a wrong-connection
+   [alert](#safety-and-alerts), which then also covers the temperature;
+4. the time since the meter was switched on (hours:minutes:seconds);
+5. a lock symbol: open, or closed while the touch lock is on;
+6. a red dot and **REC** while a recording to the disk runs; the dot blinks;
+7. the Bluetooth symbol while a phone or a computer is connected over
    Bluetooth;
-7. the USB symbol while a computer has the meter connected (not with a charger);
-8. the battery level; green on the charger: the top segment blinks while
+8. the USB symbol while a computer has the meter connected (not with a charger);
+9. the battery level; green on the charger: the top segment blinks while
    the battery charges and stays when it is full.
 
 ### Touch lock
@@ -969,10 +972,11 @@ lists them, `TCOR:TEMP?` gives the sensor's temperature
 ([SCPI reference](scpi-reference.md)). A range without a coefficient is
 not corrected. **Settings > Multimeter > Temp correction** turns it on.
 
-While it is on, the meter reads the sensor once a minute in these
-functions: about 2.5 s without a new reading (the shown one stays). Not in
-AC+DC, AUTO coupling, the power meter, during recording of the AD2 stream
-or on the 600 MΩ range (it keeps the last temperature).
+The meter reads the sensor once a minute in these functions, also with
+the correction off (the [status bar](#the-status-bar) shows the
+temperature): about 2.5 s without a new reading (the shown one stays). Not
+in AC+DC, AUTO coupling, the power meter, during recording of the AD2
+stream or on the 600 MΩ range (it keeps the last temperature).
 
 ### The trend chart
 

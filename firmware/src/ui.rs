@@ -287,6 +287,10 @@ pub struct DmmView {
     last_unit: &'static str,
     last_mode: u8,
     last_top: Option<(u8, u8, bool, crate::sentinel::Alert, bool)>,
+    /// The status bar's temperature as drawn (`set_bar_temp` code) and
+    /// whether an alert holds the slot over its box.
+    last_t: Option<i32>,
+    alert_slot: bool,
     last_aux: [bool; 2],
     /// Alternation phase (the app's 1 s `strip_alt`): with HOLD / A-HOLD
     /// and an A-JACK / LIVE? alert the status slot shows the alert while it
@@ -661,6 +665,8 @@ impl DmmView {
             last_unit: "",
             last_mode: 255,
             last_top: None,
+            last_t: None,
+            alert_slot: false,
             last_aux: [false; 2],
             alt: false,
             label: None,
@@ -911,6 +917,7 @@ impl DmmView {
         self.last_unit = "";
         self.last_mode = 255;
         self.last_top = None;
+        self.last_t = None;
         self.last_lim = 255;
         self.last_chip = None;
         self.aux_val = [None; 2];
@@ -1256,12 +1263,24 @@ impl DmmView {
             self.last_top = Some(top);
             self.last_label = self.label;
             let s = range_text(r);
-            if let (Some(l), false) = (self.label, temp) {
-                sf::label(sf::F14, rect(BAR_X, 1, 105, 32), l, STATUS_FG, BAR, 1, 1);
+            // The slot first: an alert clears the temperature's box, then
+            // the range text is drawn (a wide one over that box).
+            let alert = hold_label(hold, r.alert, self.alt);
+            let wide = if let (Some(l), false) = (self.label, temp) {
+                sf::label(sf::F14, rect(BAR_X, 1, RANGE_W, 32), l, STATUS_FG, BAR, 1, 1);
+                false
             } else {
-                range_status(s);
-            }
-            hold_label(hold, r.alert, self.alt);
+                range_status(s)
+            };
+            self.alert_slot = alert || wide;
+            self.last_t = None;
+        }
+        // The HY3131 temperature between the range and RUN (not under an
+        // alert, which takes the stock slot over its box).
+        let tv = BAR_T.load(core::sync::atomic::Ordering::Relaxed);
+        if !self.alert_slot && self.last_t != Some(tv) {
+            self.last_t = Some(tv);
+            bar_temp(tv);
         }
         // Power meter: the badge shares its slot with the AUTO coupling
         // label (ui::pw `coupling` draws whichever applies).
@@ -1509,26 +1528,75 @@ pub fn slot_alert(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
 /// (3 px before the uptime at 205) and the other states clear 190..201.
 /// With HOLD / A-HOLD, A-JACK and LIVE? take the slot every other second
 /// (`slot_alert`); each phase repaints the whole 119..201 box.
-fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) {
+fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
     use crate::sentinel::Alert;
-    let r = rect(119, 1, 71, 32);
+    let r = rect(HOLD_X, 1, HOLD_W, 32);
     if (hold == 0 && alert != Alert::None) || slot_alert(hold, alert, alt) {
+        // The alert keeps the stock slot (x 119, 83 px: the uptime from
+        // 205), over the temperature's box, which is cleared.
         let (fg, bg) = if alert.red() { (0xFFFF, alert.color()) } else { (alert.color(), BAR) };
+        lcd::fill_rect(T_X as u16, 1, (119 - T_X) as u16, 32, BAR);
         lcd::fill_rect(119, 1, 83, 4, BAR);
         lcd::fill_rect(119, 29, 83, 4, BAR);
+        lcd::fill_rect(202, 1, 3, 32, BAR);
         sf::label(sf::TEXT22, rect(119, 5, 83, 24), alert.badge(), fg, bg, 8, 1);
-        return;
+        return true;
     }
-    lcd::fill_rect(190, 1, 12, 32, BAR);
+    // (an alert's box before: 119..202)
+    lcd::fill_rect((HOLD_X + HOLD_W) as u16, 1, (205 - HOLD_X - HOLD_W) as u16, 32, BAR);
     match hold {
         2 | 3 => {
             let (fg, bg) = if hold == 3 { (BG, VALUE) } else { (0x04FC, BAR) };
-            lcd::fill_rect(119, 1, 71, 4, BAR);
-            lcd::fill_rect(119, 29, 71, 4, BAR);
-            sf::label(sf::TEXT22, rect(119, 5, 71, 24), "A-HOLD", fg, bg, 8, 0);
+            lcd::fill_rect(HOLD_X as u16, 1, HOLD_W as u16, 4, BAR);
+            lcd::fill_rect(HOLD_X as u16, 29, HOLD_W as u16, 4, BAR);
+            sf::label(sf::TEXT22, rect(HOLD_X, 5, HOLD_W, 24), "A-HOLD", fg, bg, 8, 0);
         }
         _ => sf::label(sf::F21, r, if hold == 1 { "HOLD" } else { "RUN" }, STATUS_FG, BAR, 8, 0),
     }
+    false
+}
+
+/// The range box's width (x 4..96), the HY3131 temperature's box (x
+/// 96..133, F14 right-aligned: "27.3\u{2103}" is 33 px) and the HOLD / RUN
+/// slot after it (x 133..202, "HOLD" is 69 px; 3 px to the uptime at 205). Owner 2026-11-28: the
+/// temperature between the range and RUN, RUN moved right for it.
+const RANGE_W: i16 = 92;
+const T_X: i16 = 96;
+const T_W: i16 = 37;
+const HOLD_X: i16 = 133;
+const HOLD_W: i16 = 69;
+
+/// The HY3131 sensor's temperature for the DMM status bar (App: dmm
+/// t_cj in the display unit): tenths << 2 | F << 1 | stale, i32::MIN =
+/// none yet.
+static BAR_T: core::sync::atomic::AtomicI32 = core::sync::atomic::AtomicI32::new(i32::MIN);
+
+pub fn set_bar_temp(t: Option<f32>, f: bool, stale: bool) {
+    let v = match t {
+        Some(t) if t.is_finite() => {
+            let d = (t * 10.0 + if t < 0.0 { -0.5 } else { 0.5 }) as i32;
+            d.clamp(-99_999, 99_999) << 2 | (f as i32) << 1 | stale as i32
+        }
+        _ => i32::MIN,
+    };
+    BAR_T.store(v, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// The temperature box of the DMM status bar (`set_bar_temp` code `v`):
+/// "27.3\u{2103}" (37 px letter-spaced 1: the box), whole degrees below 0
+/// and from 100, dim when stale.
+#[inline(never)]
+fn bar_temp(v: i32) {
+    let mut t = crate::scope_ui::Txt::EMPTY;
+    if v != i32::MIN {
+        let d = v >> 2;
+        let mut b = [0u8; 16];
+        // 0.1 degree from 0 to 99.9, else whole degrees (a minus sign or a
+        // third digit leaves no room for the tenths).
+        t.push(if (0..1000).contains(&d) { crate::dmm::format(&mut b, d as f32 / 10.0, 1) } else { crate::dmm::format(&mut b, (d / 10) as f32, 0) });
+        t.push(if v & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
+    }
+    sf::label(sf::F14, rect(T_X, 1, T_W, 32), t.as_str(), if v & 1 != 0 { DIM } else { STATUS_FG }, BAR, 4, 1);
 }
 
 /// FR-06 verdict badge (meter::V_*): a pill between the digits and the
@@ -1642,13 +1710,21 @@ pub fn range_text(r: &Reading) -> &'static str {
     }
 }
 
-/// The status bar's range text in the stock F21, left in the stock's 105 px
-/// box (x 4..109) before the HOLD / alert slot (x 119). The stock
-/// letter-spaces it -1; ours closes up only the ranges that need it.
+/// The status bar's range text in the stock F21, left in a 92 px box (x
+/// 4..96; the stock's was 105 px, the ranges' widest text "600mV" is 91;
+/// a wider one, "60 000uF", takes the 105 px over the temperature) before
+/// the HY3131 temperature (`bar_temp`, x 96..133) and the HOLD slot (x
+/// 133). The stock letter-spaces it -1; ours closes up only the ranges
+/// that need it.
 #[inline(never)] // .cold (link-native.x): drawn on a change only
-fn range_status(s: &str) {
-    let sp = if sf::text_width(sf::F21, s, 0) <= 104 { 0 } else if sf::text_width(sf::F21, s, -1) <= 104 { -1 } else { -2 };
-    sf::label(sf::F21, rect(BAR_X, 1, 105, 32), s, STATUS_FG, BAR, 1, sp);
+fn range_status(s: &str) -> bool {
+    // A text wider than the box ("60 000uF") takes the stock 105 px box
+    // over the temperature's (true: the temperature stays hidden).
+    let wide = sf::text_width(sf::F21, s, 0) > RANGE_W - 1;
+    let w = if wide { 104 } else { RANGE_W - 1 };
+    let sp = if sf::text_width(sf::F21, s, 0) <= w { 0 } else if sf::text_width(sf::F21, s, -1) <= w { -1 } else { -2 };
+    sf::label(sf::F21, rect(BAR_X, 1, w + 1, 32), s, STATUS_FG, BAR, 1, sp);
+    wide
 }
 
 fn range_rect(i: usize) -> sf::Rect {

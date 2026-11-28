@@ -17,6 +17,10 @@ section named after the tag as the release notes; how to cut a release:
   `:VOLTage`, `:RESistance`, `:T0`, `:TEMPerature?`, `:ALL?`. Settings >
   Multimeter > **Temp correction** ON / OFF (default OFF; **Accuracy**
   moved to Settings > Display). Settings record v13 (8 words).
+- **DMM: the measuring chip's temperature in the status bar** (owner),
+  between the range and RUN (RUN moved right for it; an alert in that slot
+  covers it). The sensor is read once a minute in DC V / mV / Ω whether
+  the correction is on or not.
 
 ### Changed
 
@@ -61,7 +65,8 @@ section named after the tag as the release notes; how to cut a release:
 осциллографа не срывается при включённом канале DMM. MIN / MAX / AVG
 мультиметра не ловят переходные показания автодиапазона. Новое:
 температурная коррекция DC mV / V и Ω по датчику HY3131 с коэффициентами
-из Пульта (SCPI TCOR), включается в Settings > Multimeter > Temp correction.
+из Пульта (SCPI TCOR), включается в Settings > Multimeter > Temp correction. Температура
+измерительной микросхемы в строке состояния между диапазоном и RUN.
 
 ## v0.4.26-S2084 (2026-11-22)
 

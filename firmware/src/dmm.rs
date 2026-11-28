@@ -702,7 +702,8 @@ impl Avg {
 // measures per range (fridge / warm-up against a stable source; DC 6 V:
 // -45 ppm / C) and sets over SCPI (TCORrection, scpi.rs); Settings >
 // Multimeter "Temp correction" turns it on. The sensor is the cold
-// junction's (poll_temp): read inside these functions by pointing AD1's
+// junction's (poll_temp): read inside these functions (always, the
+// status bar shows it: owner 2026-11-28) by pointing AD1's
 // input (R33) at it for two conversions and back (`ts_step`, every
 // TS_EVERY_MS: ~2.5 s without a reading, the shown one stays), with the
 // thermocouple row's AGND (R31 SAGND) so the thermocouple formula's scale
@@ -4993,7 +4994,7 @@ impl Dmm {
         }
         self.t_poll = now;
         self.avg_n = 0;
-        if self.tc_on && (self.ts_ph != 0 || now >= self.ts_due) && self.ts_step(now) {
+        if (self.ts_ph != 0 || now >= self.ts_due) && self.ts_step(now) {
             return None;
         }
         if cmp {
@@ -5160,7 +5161,9 @@ impl Dmm {
     #[inline(never)]
     fn ts_step(&mut self, now: u64) -> bool {
         if self.ts_ph == 0 {
-            if now < self.ts_due || !self.ts_ok() {
+            if !self.ts_ok() {
+                // (looked at again in a second, not every poll)
+                self.ts_due = now + 1000;
                 return false;
             }
             self.ts_r33 = hy::read1(0x33);

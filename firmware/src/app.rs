@@ -1735,6 +1735,10 @@ impl App {
         }
         self.power.poll(now);
         self.gen.watch();
+        // The HY3131 sensor for the DMM status bar (ui::bar_temp; dim after
+        // 5 min without a new value).
+        let tc = self.dmm.t_cj(now);
+        ui::set_bar_temp(tc.map(|(t, _)| self.dmm.t_disp(t).0), self.dmm.temp_f(), tc.is_some_and(|(_, a)| a > 300_000));
         self.persist(now);
         self.update_rails(clk);
         // Only with the DMM rail on (the relay is on the DMM side; a 10 ms
