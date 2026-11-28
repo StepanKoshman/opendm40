@@ -218,8 +218,14 @@ impl Gen {
             && self.out.timing.path == Path::Dac
             && unsafe { r32(DAC_SR) & (1 << 13) != 0 || r32(S5) & 1 == 0 };
         if stalled {
-            self.apply(self.s);
+            self.restart();
         }
+    }
+    /// (out of line: the main loop's pass keeps only the check)
+    #[cold]
+    #[inline(never)]
+    fn restart(&mut self) {
+        self.apply(self.s);
     }
 
     /// Actual (quantised) output frequency, Hz, also while off (UF-15).

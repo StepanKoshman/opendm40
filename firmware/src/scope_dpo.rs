@@ -361,6 +361,8 @@ fn decay(cnt: &mut [u8], rows: &mut [u8], s: &mut Dpo, f: u32, dt: u32, tau: u32
     // still clears rows): the trace's old places fade out of the shape as
     // its count falls, the rows hit again are lit again by this frame's `hit`.
     let fr = f.wrapping_mul(157) << 8;
+    // (a row's start: the cell's hash plus 1/8 turn a row, so a cell's
+    // rows go dark spread over the frames)
     for i in 0..su::NCOL {
         for j in 0..NB {
             let x = i * NB + j;
@@ -374,10 +376,12 @@ fn decay(cnt: &mut [u8], rows: &mut [u8], s: &mut Dpo, f: u32, dt: u32, tau: u32
             if n == dn {
                 lit = 0;
             } else {
+                let mut r = (hash(i, j) >> 8).wrapping_add(fr);
                 for b in 0..8 {
-                    if lit >> b & 1 != 0 && (hash(i, 64 + 8 * j + b) >> 16).wrapping_add(fr) & 0xFFFF < k {
+                    if r & 0xFFFF < k {
                         lit &= !(1 << b);
                     }
+                    r = r.wrapping_add(0x2000);
                 }
             }
             let mut show = lit != rows[x];

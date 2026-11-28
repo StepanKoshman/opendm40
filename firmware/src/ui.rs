@@ -542,6 +542,7 @@ fn btn_pair(x: i16, y: i16, h: i16, c: Color, a: (sf::Font, &str, i16), b: (sf::
 /// button carries the stock small "ON" tag (gui_v2_6.h: glyph 0x20 of font
 /// 0x0806c724, 20 x 12) right of the ohm glyph. Button 6 = the power meter:
 /// "W" in the LETTERS face (our W of that face, stockfont_w.rs).
+#[inline(never)]
 fn dmm_button(i: usize, x: i16, y: i16, h: i16, outside: Color, selected: bool, mode: u8, acdc: bool, ohm_on: bool) {
     let c = if selected { SEL } else { BTN };
     sf::rbox(rect(x, y, BTN_W, h), 8, c, outside);
@@ -553,17 +554,19 @@ fn dmm_button(i: usize, x: i16, y: i16, h: i16, outside: Color, selected: bool, 
             // (dmm::submem::coupling); the power meter: plain DC.
             let here = if i == 0 { mode <= 3 } else { (4..=9).contains(&mode) };
             let cp = if here {
-                if CPL_AUTO.load(core::sync::atomic::Ordering::Relaxed) { 3 } else if acdc { 2 } else { matches!(mode, 0 | 2 | 4..=6) as u8 }
+                if CPL_AUTO.load(core::sync::atomic::Ordering::Relaxed) { 3 } else if acdc { 2 } else { matches!(mode, 0 | 2 | 4..=6) as usize }
             } else if mode == 255 {
                 0
             } else {
-                mem >> (2 * i) & 3
+                mem as usize >> (2 * i) & 3
             };
-            let l = if i == 0 { "V" } else { "A" };
+            // SAFETY: "VA" and the glyphs 4, 5, 6 are one byte each, i < 2,
+            // cp < 3 below.
+            let l = unsafe { "VA".get_unchecked(i..i + 1) };
             if cp == 3 {
                 auto_pair(x, y, h, c, l)
             } else {
-                btn_pair(x, y, h, c, (sf::LETTERS, l, 0), (sf::BTN_GLYPH, ["\u{4}", "\u{5}", "\u{6}"][cp as usize], 0), 3)
+                btn_pair(x, y, h, c, (sf::LETTERS, l, 0), (sf::BTN_GLYPH, unsafe { "\u{4}\u{5}\u{6}".get_unchecked(cp..cp + 1) }, 0), 3)
             }
         }
         2 => {
@@ -579,14 +582,11 @@ fn dmm_button(i: usize, x: i16, y: i16, h: i16, outside: Color, selected: bool, 
         3 => sf::glyphs(sf::BTN_GLYPH, rect(x, y, BTN_W, h), "\u{11}", STATUS_FG, c, 8, 0),
         // The glyph of the sub-mode a tap enters first (dmm::submem bits 4
         // / 5: continuity, temperature).
-        4 => {
-            let (d, o) = ((sf::BTN_GLYPH, "\u{8}", -1), (sf::BTN_GLYPH, "\u{7}", 0));
-            let (a, b) = if mem & 0x10 != 0 { (o, d) } else { (d, o) };
-            btn_pair(x, y, h, c, a, b, 3)
-        }
-        5 => {
-            let (f, t) = ((sf::BTN_GLYPH, "\u{10}", -2), (sf::BTN_GLYPH, "\u{2103}", 0));
-            let (a, b) = if mem & 0x20 != 0 { (t, f) } else { (f, t) };
+        4 | 5 => {
+            let (mut a, mut b) = if i == 4 { ((sf::BTN_GLYPH, "\u{8}", -1), (sf::BTN_GLYPH, "\u{7}", 0)) } else { ((sf::BTN_GLYPH, "\u{10}", -2), (sf::BTN_GLYPH, "\u{2103}", 0)) };
+            if mem >> i & 1 != 0 {
+                core::mem::swap(&mut a, &mut b);
+            }
             btn_pair(x, y, h, c, a, b, 3)
         }
         _ => {
