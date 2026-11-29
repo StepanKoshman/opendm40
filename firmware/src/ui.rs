@@ -4061,7 +4061,7 @@ pub fn view_name(v: View) -> &'static str {
         View::Limits => "Hold & Limits",
         View::Record => "Record",
         View::Gallery => "Gallery",
-        View::Firmware => "Versions",
+        View::Firmware => "Device",
         View::Inrush => "Inrush",
         View::Decode => "Decode log",
     }

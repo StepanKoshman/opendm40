@@ -421,6 +421,7 @@ SECTIONS
         *(.text.*8opendm403app*3App11device_draw*);
         *(.text.*8opendm403app8ovl_text*);
         *(.text.*8opendm403app*3App10device_tap*);
+        *(.text.*8opendm403app*3App12gallery_open*);
         *(.text.*8opendm4011install_now*);
         *(.text.*8opendm402ui9list_note*);
         *(.text.*8opendm406dialog10fuse_check*);

@@ -174,12 +174,12 @@ fn is_page(v: View) -> bool {
 /// else the overlay's state (ovl.rs).
 fn ovl_text() -> &'static str {
     match crate::ovl::state() {
-        1 => "List >",
-        2 => "List > (overlay new)",
-        3 => "missing: full file",
-        4 => "other version",
-        5 => "flash error",
-        _ => "--",
+        1 => crate::cold_str!("List >"),
+        2 => crate::cold_str!("List > (overlay new)"),
+        3 => crate::cold_str!("missing: full file"),
+        4 => crate::cold_str!("other version"),
+        5 => crate::cold_str!("flash error"),
+        _ => crate::cold_str!("--"),
     }
 }
 
@@ -1085,6 +1085,19 @@ impl App {
         self.draw_reading();
     }
 
+    /// Menu > Gallery: the gallery lives in the overlay (ovl.rs, region D):
+    /// only with a valid one in sector 11 (a page tap: region C).
+    #[inline(never)]
+    fn gallery_open(&mut self, clk: &mut Clock) {
+        if crate::ovl::ok() {
+            crate::gallery::get().open();
+            self.show(View::Gallery, clk);
+        } else {
+            let now = clk.now_ms();
+            self.toast(now, crate::cold_str!("Needs the full update file"), false);
+        }
+    }
+
     /// A tap on the Device page, a tap / long press on its Versions page
     /// (pages only: region C).
     #[inline(never)]
@@ -1165,7 +1178,7 @@ impl App {
             ("Software", fw),
             ("Hardware", hw),
             ("Board temp", mcu),
-            ("Versions", ovl_text()),
+            (crate::cold_str!("Versions"), ovl_text()),
         ];
         ui::device_page(&lines);
     }
@@ -4230,13 +4243,7 @@ impl App {
                     self.set_tab = 0;
                     self.show(View::Settings, clk)
                 }
-                // The gallery lives in the overlay (ovl.rs, region D):
-                // only with a valid one in sector 11.
-                Some(5) if crate::ovl::ok() => {
-                    crate::gallery::get().open();
-                    self.show(View::Gallery, clk);
-                }
-                Some(5) => self.toast(now, "Needs the full update file", false),
+                Some(5) => self.gallery_open(clk),
                 Some(_) => {
                     let c = self.combo;
                     self.show(c, clk);
