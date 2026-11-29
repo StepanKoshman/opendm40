@@ -5295,7 +5295,6 @@ impl Dmm {
 
     /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
         self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
     }
@@ -5318,7 +5317,6 @@ impl Dmm {
     }
 
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_words(&mut self, w: &[u32]) {
         (self.tc_coef, self.tc_t0, self.tc_on, self.bar_t) = tc_unpack(w);
     }
