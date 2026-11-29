@@ -51,8 +51,14 @@ const MAGIC: u32 = 0x4446_5753; // "SWFD"
 /// (scope::zero_trim, ten i8 half codes; 0 = none, v11 loads zero-extended).
 /// v13: 81 words; p[73..81] W_TCOR, the DMM temperature correction
 /// (dmm.rs tc_words: 14 ppm / C x 10 slots, T0, on; 0 = off, none, 25 C).
-pub const VERSION: u32 = 13;
-pub const WORDS: usize = 81;
+/// v14: 85 words; p[81..85] W_SHUNT, the 10 A shunt's self-heating
+/// correction (dmm.rs sh_words: Kf, fast tau, Ks, slow tau, f32 bits; 0 =
+/// none).
+pub const VERSION: u32 = 14;
+pub const WORDS: usize = 85;
+/// The 10 A shunt correction (4 words).
+pub const W_SHUNT: usize = 81;
+const V13_WORDS: usize = 81;
 /// The DMM temperature correction (8 words).
 pub const W_TCOR: usize = 73;
 const V12_WORDS: usize = 73;
@@ -124,6 +130,7 @@ const V2_WORDS: usize = 16;
 pub fn words_of(version: u32) -> Option<usize> {
     Some(match version {
         VERSION => WORDS,
+        13 => V13_WORDS,
         12 => V12_WORDS,
         11 => V11_WORDS,
         10 => V10_WORDS,

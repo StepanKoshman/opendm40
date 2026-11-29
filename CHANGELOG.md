@@ -5,6 +5,22 @@ User-facing changes of opendm40 per release. The release workflow
 section named after the tag as the release notes; how to cut a release:
 [firmware/README.md, Releasing](firmware/README.md#releasing).
 
+## Unreleased
+
+### Added
+
+- **DMM: correction of the 10 A shunt's self-heating** (owner, measured
+  on the device against an EL15 load: at 10 A the reading drops 0.2 % in a
+  minute and 0.4 % in 2.5 minutes, at 5 A 0.04 %). A two-part heating
+  model (a fast part with I², a slow one that grows steeply above ~6 A)
+  corrects DC and AC A on the A jack. It works together with the
+  temperature correction (Settings > Multimeter > Temp correction); the
+  four coefficients are set from the pult (`TCORrection:SHUNt`), none by
+  default.
+
+Кратко: поправка на нагрев шунта 10 A током (коэффициенты из пульта,
+включается вместе с температурной коррекцией).
+
 ## v0.4.28-S2084 (2026-11-29)
 
 ### Added

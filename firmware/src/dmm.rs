@@ -767,6 +767,21 @@ fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool, bool) {
     (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0, w[7] >> 17 & 1 == 0)
 }
 
+/// The shunt self-heating model's state step (owner 2026-11-29, `sh_apply`):
+/// `x` follows drive `u` with time constant `tau` (s) over `dt` (s), e^-dt/tau
+/// as 1 / (1 + q + q^2 / 2) (no exp in no_std; within 1 % of it to q = 1).
+fn sh_step(x: f32, u: f32, dt: f32, tau: f32) -> f32 {
+    let q = dt / tau.max(1.0);
+    u + (x - u) / (1.0 + q + q * q * 0.5)
+}
+
+/// The shunt correction's ppm (negative: the reading low, device
+/// 2026-11-29): fast state (A^2) x Kf ppm / A^2, slow ((I / 10 A)^5) x Ks
+/// ppm (its steady value at 10 A).
+fn sh_ppm(k: &[f32; 4], x: &[f32; 2]) -> f32 {
+    -(k[0] * x[0] + k[2] * x[1])
+}
+
 /// The largest ohm null (ohm): a lead pair, not a resistor (Resistor
 /// Settings "Null" takes the reading only up to this).
 pub const OHM_NULL_MAX: f32 = 10.0;
@@ -2116,6 +2131,12 @@ pub struct Dmm {
     ts_hv: bool,
     tc_coef: [i16; TC_N],
     tc_t0: i16,
+    /// The 10 A shunt's self-heating (owner 2026-11-29, `sh_apply`, with
+    /// `tc_on`): Kf ppm / A^2, fast tau s, Ks ppm (slow, at 10 A), slow
+    /// tau s (0: none); the fast / slow states; the last update (ms).
+    sh_k: [f32; 4],
+    sh_x: [f32; 2],
+    sh_t: u64,
     /// The HY3131 sensor read inside DC V / mV / ohm (`ts_step`): phase
     /// (0 = idle), next due, the row's R33 to put back.
     ts_ph: u8,
@@ -2839,6 +2860,9 @@ impl Dmm {
             ts_hv: false,
             tc_coef: [0; TC_N],
             tc_t0: 0,
+            sh_k: [0.0; 4],
+            sh_x: [0.0; 2],
+            sh_t: 0,
             ts_ph: 0,
             ts_due: 0,
             ts_regs: [0; TS_REGS.len()],
@@ -5225,7 +5249,8 @@ impl Dmm {
     /// a coefficient, a sensor value at most TS_MAX_AGE_MS old). Not
     /// inlined: poll grew by 1.3 KB with it.
     #[inline(never)]
-    fn tc_apply(&self, r: &mut Reading, now: u64) {
+    fn tc_apply(&mut self, r: &mut Reading, now: u64) {
+        self.sh_apply(r, now);
         let Some(i) = tc_idx(r.mode, r.range).filter(|_| !r.main.ol && !r.acdc && !r.cpl_auto) else { return };
         let k = self.tc_coef[i];
         if k == 0 || self.t_cj_at == 0 || now - self.t_cj_at > TS_MAX_AGE_MS {
@@ -5236,16 +5261,55 @@ impl Dmm {
         r.si *= f;
     }
 
-    /// Coefficient of slot `i` in ppm / C.
+    /// The 10 A shunt's self-heating correction (every reading while
+    /// `tc_on`): the states follow I^2 and (I / 10 A)^5 of the A jack (DC /
+    /// AC A, mode 7 / 4; 0 in every other function and after a gap of more
+    /// than 2 s), the A jack's reading / (1 + ppm 1e-6).
+    fn sh_apply(&mut self, r: &mut Reading, now: u64) {
+        let dt = now.wrapping_sub(self.sh_t) as f32 * 1e-3;
+        self.sh_t = now;
+        let a = matches!(r.mode, 4 | 7) && !r.main.ol;
+        let i = if a && dt <= 2.0 { r.si.abs() } else { 0.0 };
+        let q = i * i;
+        let k = self.sh_k;
+        self.sh_x[0] = sh_step(self.sh_x[0], q, dt, k[1]);
+        self.sh_x[1] = sh_step(self.sh_x[1], q * q * i * 1e-5, dt, k[3]);
+        if a {
+            let f = 1.0 / (1.0 + sh_ppm(&k, &self.sh_x) * 1e-6);
+            r.main.v *= f;
+            r.si *= f;
+        }
+    }
+
+    /// Coefficient of slot `i` in ppm / C; 32..35 the shunt's (`sh_k`).
     #[inline(never)]
     pub fn tc_coef(&self, i: usize) -> f32 {
+        if i >= 32 {
+            return self.sh_k[(i - 32).min(3)];
+        }
         self.tc_coef[i.min(TC_N - 1)] as f32 / 10.0
     }
 
-    /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
+    /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000); 32..35 the
+    /// shunt's (`sh_k`, +-1e6).
     #[inline(never)]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
+        if i >= 32 {
+            self.sh_k[(i - 32).min(3)] = ppm.clamp(-1e6, 1e6);
+            return;
+        }
         self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
+    }
+
+    /// The shunt coefficients' record words (app.rs W_SHUNT, f32 bits).
+    pub fn sh_words(&self) -> [u32; 4] {
+        self.sh_k.map(f32::to_bits)
+    }
+
+    pub fn set_sh_words(&mut self, w: &[u32]) {
+        for (k, w) in self.sh_k.iter_mut().zip(w) {
+            *k = f32::from_bits(*w);
+        }
     }
 
     /// T0 in C: the temperature the correction is 0 at.
@@ -8447,6 +8511,26 @@ mod tests {
         // 6 V range, T = T0 + 10: -45 ppm / C -> x (1 + 450e-6).
         assert!((tc_factor(-450, 33.5, 23.5) - 1.00045).abs() < 2e-6);
         assert!((tc_factor(123, 15.0, 25.0) - (1.0 + 123e-6)).abs() < 2e-6);
+    }
+
+    /// The shunt model (owner 2026-11-29, device fit): 10 A for 60 s from
+    /// cold, the slow state far from steady, the fast one near it; the
+    /// reading 0.27 % low -> the correction lifts it.
+    #[test]
+    fn shunt_model() {
+        let k = [18.7, 27.0, 4384.0, 377.0];
+        let mut x = [0.0f32; 2];
+        for _ in 0..120 {
+            x[0] = sh_step(x[0], 100.0, 0.5, k[1]);
+            x[1] = sh_step(x[1], 1.0, 0.5, k[3]);
+        }
+        assert!(x[0] > 85.0 && x[0] < 92.0, "{}", x[0]);
+        assert!(x[1] > 0.13 && x[1] < 0.16, "{}", x[1]);
+        let p = sh_ppm(&k, &x);
+        assert!(p < -2200.0 && p > -2500.0, "{p}");
+        // A long gap: e^-q within a few % (q = 3: 0.0498).
+        assert!((sh_step(1.0, 0.0, 81.0, 27.0) - 0.118).abs() < 0.01);
+        assert_eq!(sh_step(0.0, 0.0, 0.5, 0.0), 0.0);
     }
 
     /// The buttons' last sub-modes: each button keeps its own, the default
