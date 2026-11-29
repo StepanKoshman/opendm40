@@ -1643,7 +1643,9 @@ fn bar_temp_key() -> u64 {
 /// "27.3\u{2103}" (37 px letter-spaced 1: the box), whole degrees below 0
 /// and from 100, grey when the function does not read the sensor (or 5 min
 /// old); turned off (a tap): only a grey degree sign.
+/// Region C: drawn on a change only (as `test_current_label`).
 #[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 fn bar_temp(key: u64) {
     let mut t = crate::scope_ui::Txt::EMPTY;
     let c = f32::from_bits((key >> 8) as u32);
