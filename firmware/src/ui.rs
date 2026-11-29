@@ -291,8 +291,9 @@ pub struct DmmView {
     /// whether an alert holds the slot over its box.
     last_t: Option<u64>,
     alert_slot: bool,
-    /// The sensor current as drawn (`sensor_i_label`; NaN = none).
-    last_si: f32,
+    /// The sensor current as drawn (`sensor_i_label`: its key, NaN bits =
+    /// none; a redrawn page starts with none, its box is clear).
+    last_si: u32,
     last_aux: [bool; 2],
     /// Alternation phase (the app's 1 s `strip_alt`): with HOLD / A-HOLD
     /// and an A-JACK / LIVE? alert the status slot shows the alert while it
@@ -669,7 +670,7 @@ impl DmmView {
             last_top: None,
             last_t: None,
             alert_slot: false,
-            last_si: f32::NAN,
+            last_si: 0x7FC0_0000,
             last_aux: [false; 2],
             alt: false,
             label: None,
@@ -921,7 +922,7 @@ impl DmmView {
         self.last_mode = 255;
         self.last_top = None;
         self.last_t = None;
-        self.last_si = f32::NAN;
+        self.last_si = 0x7FC0_0000;
         self.last_lim = 255;
         self.last_chip = None;
         self.aux_val = [None; 2];
@@ -1109,10 +1110,12 @@ impl DmmView {
         // A resistive temperature sensor: the current through it (App:
         // dmm t_excitation) under the sensor's name; redrawn when it moves
         // by 1 % (owner 2026-11-29, as continuity / diode's test current).
-        let si = if r.mode == 15 && !band && !self.power && r.aux2.is_none() && !r.main.ol { f32::from_bits(SENSOR_I.load(core::sync::atomic::Ordering::Relaxed)) } else { f32::NAN };
-        if si.is_finite() != self.last_si.is_finite() || (si - self.last_si).abs() > 0.01 * self.last_si.abs() {
+        // (The key: the f32's top 16 bits, 7 of the mantissa: a step under
+        // 1 %; NaN = none.)
+        let si = if r.mode == 15 && !band && !self.power && !r.main.ol { SENSOR_I.load(core::sync::atomic::Ordering::Relaxed) & 0xFFFF_0000 } else { 0x7FC0_0000 };
+        if si != self.last_si {
             self.last_si = si;
-            sensor_i_label(si);
+            sensor_i_label(f32::from_bits(si));
         }
         if (ik == 255 || (ik & 0xF0 == 0x20) != (self.last_iohm & 0xF0 == 0x20)) && self.last_iohm != 255 {
             let b = if self.last_iohm & 0xF0 == 0x20 { CAP_DIS_RECT } else { OHM_I_RECT };
