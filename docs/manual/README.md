@@ -1692,11 +1692,14 @@ keeps the panel; the setting is not kept over a restart. MF > Measure takes
 up to 5 items; the normal bar shows the first 4.
 
 **Persist DPO / HOT** (digital phosphor) draws CH1 as a hit count per cell of
-1 column x 4 rows: bright where the trace runs in most frames, dim where it
+1 column x 2 rows: bright where the trace runs in most frames, dim where it
 went once in a while (jitter, noise, a rare runt). The brightness follows
 the count on a log scale, so a single hit shows next to a trace hit in every
-frame. **DPO** uses CH1's colour in 15 brightness steps, **HOT** blue
-(rare) through green, yellow and orange to white (always). The **- / +**
+frame. The trace's position comes from the 10-bit samples, finer than a
+screen row: a thin trace is drawn smooth, with a soft edge, and a steep edge,
+which the signal crosses fast, is dimmer than a level it holds. **DPO** uses
+CH1's colour in 60 brightness steps, **HOT** blue (rare) through green,
+yellow and orange to white (always). The **- / +**
 next to **Persist:** (shown with DPO / HOT) sets how fast a trace that is
 gone fades: **0.1s**, **0.2s**, **0.3s**, **1s** (default), **3s**, **10s** or **INF** (never).
 On the fast timebases every

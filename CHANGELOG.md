@@ -17,8 +17,19 @@ section named after the tag as the release notes; how to cut a release:
   version: deleted as before. Versions without an overlay read "stock /
   other", test builds without a number "(no number)".
 
+### Changed
+
+- **Scope: Persist DPO / HOT with finer cells and smooth shades** (owner).
+  Cells of 1 column x 2 rows instead of x 8, each a 4-bit logarithmic
+  counter (random rounding: unbiased); the hits from the 10-bit samples'
+  own positions (1/16 row), a steep edge dimmer than a held level; 60
+  shades (was 15) with an anti-aliased edge row. Same memory (27.9 KB of
+  the record's tail).
+
 Кратко: кнопка Keep в вопросе об установке кладёт файл (например, стоковую
 прошивку) в список версий, чтобы установить его потом прямо с прибора.
+DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифмические счётчики,
+субпиксельные попадания из 10-битных отсчётов, 60 оттенков вместо 15.
 
 ## v0.4.30-S2084 (2026-11-29)
 
