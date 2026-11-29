@@ -996,15 +996,15 @@ A jack: the meter follows the shunt's heating from the measured current
 with two parts, a fast one (about half a minute) growing with I² and a
 slow one (several minutes) that grows steeply above about 6 A. The
 reading is divided by (1 − 10⁻⁶ × (Kf × F + Ks × S)), with F following I²
-and S following (I / 10 A)⁵.
+and S following (I / 7.5 A)⁵.
 
 The four coefficients differ from meter to meter, so there are none by
 default: measure yours (a stable current, the reading against a
 reference over a few minutes at 5, 7.5 and 10 A) and set them over SCPI,
 e.g. `TCOR:SHUN 0,18.7` (Kf, ppm/A²), `TCOR:SHUN 1,27` (fast time
-constant, s), `TCOR:SHUN 2,4384` (Ks, ppm: the slow part's steady value
-at 10 A), `TCOR:SHUN 3,377` (slow time constant, s); Pult has a window
-for them. The meter has no temperature sensor on the shunt: the model
+constant, s), `TCOR:SHUN 2,1040` (Ks, ppm: the slow part's steady
+value at 7.5 A), `TCOR:SHUN 3,377` (slow time constant, s); Pult has a
+window for them. The meter has no temperature sensor on the shunt: the model
 starts cold when the correction is turned on or after the A jack has
 been unused for a long time. With the correction on, the meter also reads
 its temperature sensor in DC mV / V and Ω, as above.

@@ -15,8 +15,8 @@ section named after the tag as the release notes; how to cut a release:
   model (a fast part with I², a slow one that grows steeply above ~6 A)
   corrects DC and AC A on the A jack. It works together with the
   temperature correction (Settings > Multimeter > Temp correction); the
-  four coefficients are set from the pult (`TCORrection:SHUNt`), none by
-  default.
+  four coefficients are set from the pult (`TCORrection:SHUNt`, also
+  listed by `TCORrection:ALL?`), none by default.
 
 Кратко: поправка на нагрев шунта 10 A током (коэффициенты из пульта,
 включается вместе с температурной коррекцией).
