@@ -101,6 +101,11 @@ jobs:
           test -f "$name" && test -f "$full"
           sha256sum "$name" "$full" | tee SHA256SUMS
           echo "full=$full" >> "$GITHUB_OUTPUT"
+          # The full file's overlay part in the log (pr-build.sh, run from
+          # the default branch, publishes only the update file): the full
+          # file = the published update file, 0xFF to 4 KiB, this.
+          off=$(( ($(stat -c %s "$name") + 4095) / 4096 * 4096 ))
+          echo "overlay-b64 $(tail -c +$((off + 1)) "$full" | base64 -w 0)"
           printf 'merge %s\nbase %s\n' "$GITHUB_SHA" "$BASE_SHA" > BUILD.txt
           echo "name=$name" >> "$GITHUB_OUTPUT"
           if [ -n "${DM40_VERSION_SUFFIX:-}" ]; then
