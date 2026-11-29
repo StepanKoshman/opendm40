@@ -3444,11 +3444,15 @@ fn main() {
             host::reset(0);
             let (r, l) = find(case);
             dv.label = l;
+            // The resistive sensors' current (owner 2026-11-29): 2.17 uA,
+            // 0.09 mA (the widest text, "I 0.09 mA").
+            ui::set_sensor_i(match case { "temp_ntc" => 2.17e-6, "temp_pt_f" => 0.088e-3, _ => f32::NAN });
             dv.draw_static(Button::HzTemp, r.mode, false, false);
             dv.reading(&r, 0, 0);
             ui::status_right(&status(0));
             save(&out, file);
         }
+        ui::set_sensor_i(f32::NAN);
         dv.label = None;
         host::reset(0);
         ui::gen_static(&w.gen);

@@ -7,6 +7,13 @@ section named after the tag as the release notes; how to cut a release:
 
 ## Unreleased
 
+### Added
+
+- **DMM: the current through a resistive temperature sensor** (owner:
+  PT100, PT1000, the NTCs, NTC user), small under the sensor's name, as
+  continuity and diode show their test current (an estimate from the
+  range's short-circuit current, as the temperature page's).
+
 ### Changed
 
 - **DMM: the status bar temperature turns on / off with a tap** (owner).
@@ -23,7 +30,8 @@ section named after the tag as the release notes; how to cut a release:
   the thermocouple row's whole converter setup and puts the row's back.
 
 Кратко: температура в строке состояния правильная и в режиме Ω; касание по
-ней включает и выключает её; при 30 V и выше датчик не читается.
+ней включает и выключает её; при 30 V и выше датчик не читается. Ток через резистивный датчик температуры
+под названием датчика.
 
 ## v0.4.27-S2084 (2026-11-28)
 

@@ -1740,6 +1740,7 @@ impl App {
         let tc = self.dmm.t_cj(now);
         let grey = !self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000);
         ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), grey, !self.dmm.bar_t);
+        ui::set_sensor_i(self.dmm.t_excitation().map_or(f32::NAN, |e| e.2));
         self.persist(now);
         self.update_rails(clk);
         // Only with the DMM rail on (the relay is on the DMM side; a 10 ms

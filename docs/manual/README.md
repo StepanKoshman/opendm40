@@ -726,7 +726,10 @@ Tap **Hz / °C** twice. Press **MF** to open the temperature page.
 
 - The value above the reading is the sensor's resistance (resistive
   sensors) or the cold junction (TC K); the chip on the right names the
-  sensor.
+  sensor. Under the chip, small: the current through a resistive sensor,
+  for example **I 88 uA**, an estimate (the range's short-circuit current
+  through the reference resistor and the sensor in series), as with
+  continuity and diode.
 - **Offset**: -20 to +20 °C in 0.1 °C steps, one per sensor. Tap **-** /
   **+**, or tap the value to type it. For TC K the offset corrects the cold
   junction.

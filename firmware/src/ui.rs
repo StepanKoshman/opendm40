@@ -291,6 +291,8 @@ pub struct DmmView {
     /// whether an alert holds the slot over its box.
     last_t: Option<u64>,
     alert_slot: bool,
+    /// The sensor current as drawn (`sensor_i_label`; NaN = none).
+    last_si: f32,
     last_aux: [bool; 2],
     /// Alternation phase (the app's 1 s `strip_alt`): with HOLD / A-HOLD
     /// and an A-JACK / LIVE? alert the status slot shows the alert while it
@@ -667,6 +669,7 @@ impl DmmView {
             last_top: None,
             last_t: None,
             alert_slot: false,
+            last_si: f32::NAN,
             last_aux: [false; 2],
             alt: false,
             label: None,
@@ -918,6 +921,7 @@ impl DmmView {
         self.last_mode = 255;
         self.last_top = None;
         self.last_t = None;
+        self.last_si = f32::NAN;
         self.last_lim = 255;
         self.last_chip = None;
         self.aux_val = [None; 2];
@@ -1102,6 +1106,14 @@ impl DmmView {
             11 if aux[0].is_none() && !self.power => 0x11,
             _ => 255,
         };
+        // A resistive temperature sensor: the current through it (App:
+        // dmm t_excitation) under the sensor's name; redrawn when it moves
+        // by 1 % (owner 2026-11-29, as continuity / diode's test current).
+        let si = if r.mode == 15 && !band && !self.power && r.aux2.is_none() && !r.main.ol { f32::from_bits(SENSOR_I.load(core::sync::atomic::Ordering::Relaxed)) } else { f32::NAN };
+        if si.is_finite() != self.last_si.is_finite() || (si - self.last_si).abs() > 0.01 * self.last_si.abs() {
+            self.last_si = si;
+            sensor_i_label(si);
+        }
         if (ik == 255 || (ik & 0xF0 == 0x20) != (self.last_iohm & 0xF0 == 0x20)) && self.last_iohm != 255 {
             let b = if self.last_iohm & 0xF0 == 0x20 { CAP_DIS_RECT } else { OHM_I_RECT };
             lcd::fill_rect(b.x as u16, b.y as u16, b.w as u16, b.h as u16, BG);
@@ -1386,6 +1398,41 @@ fn test_current_label(mode: u8, range: i8, on: bool, null: bool) {
         let w = sf::text_width(sf::F14, t.as_str(), 1);
         sf::label(sf::F14, rect(OHM_I_RECT.x + w + 12, OHM_I_RECT.y, OHM_I_RECT.w - w - 12, OHM_I_RECT.h), "NULL", VALUE, BG, 1, 1);
     }
+}
+
+/// The current through a resistive temperature sensor (`SENSOR_I`, A; NaN
+/// = none: the box is cleared), under the sensor's name: "I 2.2 uA", DIM
+/// F14 as `test_current_label`. An
+/// estimate (dmm.rs t_excitation: the range's short-circuit current x
+/// Rref / (Rref + R)). Region C: on a 1 % change only.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+fn sensor_i_label(i: f32) {
+    let b = SENSOR_I_RECT;
+    if !i.is_finite() {
+        lcd::fill_rect(b.x as u16, b.y as u16, b.w as u16, b.h as u16, BG);
+        return;
+    }
+    let (v, u) = if i >= 0.2e-3 { (i * 1e3, " mA") } else if i >= 0.2e-6 { (i * 1e6, " uA") } else { (i * 1e9, " nA") };
+    let mut t = crate::scope_ui::Txt::new("I ");
+    let mut n = [0u8; 16];
+    t.push(crate::dmm::format(&mut n, v, if v < 1.0 { 2 } else if v < 10.0 { 1 } else { 0 }));
+    t.push(u);
+    sf::label(sf::F14, b, t.as_str(), DIM, BG, 4, 1);
+}
+
+/// The sensor current's box: right-aligned with the sensor name's chip,
+/// between the AUTO-coupling badge's slot (403, 72..89) and the unit (from
+/// 114): x 404..471, y 92..112 (the reading's cells end at 402).
+const SENSOR_I_RECT: sf::Rect = rect(404, 92, 68, 20);
+
+/// The current through the resistive temperature sensor (App::tick: dmm
+/// t_excitation, A) as f32 bits; NaN = none (thermocouple, other
+/// functions).
+static SENSOR_I: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7FC0_0000);
+
+pub fn set_sensor_i(i: f32) {
+    SENSOR_I.store(i.to_bits(), core::sync::atomic::Ordering::Relaxed);
 }
 
 /// A unit for the 12 px stock font (ASCII, plus our Ω and °: stockfont.rs
