@@ -147,7 +147,15 @@ fn scan(dev: &mut dyn BlockDevice) -> Option<()> {
     }) {
         return None;
     }
-    bins[..nb].sort_unstable_by_key(|b| b.0);
+    // Insertion sort by number (core's sort would be a generic instance in
+    // region B).
+    for i in 1..nb {
+        let mut j = i;
+        while j > 0 && bins[j - 1].0 > bins[j].0 {
+            bins.swap(j - 1, j);
+            j -= 1;
+        }
+    }
     let m = crate::boot::marker();
     for &(n, start) in &bins[..nb] {
         let mut k = Kept { n, ..K0 };
