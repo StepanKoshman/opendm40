@@ -178,13 +178,13 @@
 //!     (60 .. 60E6, 600E6)
 //!   TCORrection:SHUNt <i>,<value> / ? <i>   the 10 A shunt's self-heating
 //!     correction (with the state ON; DC / AC A on the A jack): i 0 Kf
-//!     ppm / A^2, 1 fast tau s, 2 Ks ppm (slow part at 10 A), 3 slow tau s;
-//!     reading / (1 - 1e-6 (Kf F + Ks S)), F -> I^2, S -> (I / 10 A)^5
-//!     (0: none)
+//!     ppm / A^2, 1 fast tau s, 2 Ks ppm (slow part at 7.5 A), 3 slow tau
+//!     s; reading / (1 - 1e-6 (Kf F + Ks S)), F -> I^2, S -> (I / 7.5 A)^5
+//!     (0: none; 0.1 steps, +-3000)
 //!   TCORrection:T0 <C> / ?   the temperature the correction is 0 at (25)
 //!   TCORrection:TEMPerature?   the sensor: C,age_s (+9.9E37 never read)
-//!   TCORrection:ALL?   state,T0, then the 14 coefficients (60 mV, 600 mV,
-//!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm)
+//!   TCORrection:ALL?   state,T0, then the 18 coefficients (60 mV, 600 mV,
+//!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm, the shunt's 4)
 //!   SYSTem:RAIL AUTO|BOTH / ?   analog rail policy (default AUTO, persisted)
 //!   SYSTem:RAIL:STATe?   dmm_rail,scope_rail (1/0),wakes,lost_row,silent (DMM
 //!                        rail wakes and stall-watchdog restarts, dmm.rs)
@@ -1028,13 +1028,13 @@ pub enum Cmd {
     /// TCORrection[:STATe] ON|OFF / ? (dmm.rs temperature correction)
     Tcor(Option<bool>),
     /// TCORrection:VOLTage|RESistance <range>,<ppm> / ? <range> (slot, ppm);
-    /// TCORrection:SHUNt <i>,<value> (slot 32 + i)
+    /// TCORrection:SHUNt <i>,<value> (slot TC_SH + i)
     TcorCoef(u8, Option<f32>),
     /// TCORrection:T0 <C> / ?
     TcorT0(Option<f32>),
     /// TCORrection:TEMPerature? (the HY3131 sensor: C, age s)
     TcorTemp,
-    /// TCORrection:ALL? (state, T0, the 14 slots)
+    /// TCORrection:ALL? (state, T0, the 18 slots)
     TcorAll,
     SysTemp,
     /// CONFigure?: "<func> <range>,<resolution>" as the Agilent / HP meters
@@ -1798,10 +1798,10 @@ fn tcor_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Option<Cmd> {
     if parts.len() == 1 || kw(sub, "STATe") {
         if query { Some(Cmd::Tcor(None)) } else { on_off(a).map(|b| Cmd::Tcor(Some(b))) }
     } else if kw(sub, "VOLTage") || kw(sub, "RESistance") || kw(sub, "SHUNt") {
-        // SHUNt <i>[,<value>]: 0 Kf ppm / A^2, 1 fast tau s, 2 Ks ppm, 3
-        // slow tau s (slots 32..35).
+        // SHUNt <i>[,<value>]: slot dmm.rs TC_SH (14) + i (0 Kf ppm / A^2, 1 fast tau
+        // s, 2 Ks ppm, 3 slow tau s).
         let v = kw(sub, "VOLTage");
-        let i = if v || kw(sub, "RESistance") { tc_slot(v, n0?)? as u8 } else { 32 + (n0? as u8).min(3) };
+        let i = if v || kw(sub, "RESistance") { tc_slot(v, n0?)? } else { 14 + (n0? as usize).min(3) } as u8;
         if query { Some(Cmd::TcorCoef(i, None)) } else { n1.map(|p| Cmd::TcorCoef(i, Some(p))) }
     } else if kw(sub, "T0") {
         if query { Some(Cmd::TcorT0(None)) } else { n0.map(|v| Cmd::TcorT0(Some(v))) }

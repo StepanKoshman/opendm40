@@ -713,7 +713,11 @@ impl Avg {
 
 /// Coefficient slots: 0..1 DC mV 60 / 600 mV, 2..5 DC V 6 / 60 / 600 /
 /// 1000 V, 6..12 ohm 60 ohm .. 60 Mohm, 13 the 600 Mohm range.
-pub const TC_N: usize = 14;
+pub const TC_N: usize = 18;
+/// The shunt's 4 slots (`sh_apply`, SCPI TCORrection:SHUNt <i>).
+pub const TC_SH: usize = 14;
+/// 1 / 7.5^5: the slow state's drive (I / 7.5 A)^5.
+const SH_SLOW: f32 = 1.0 / 23730.469;
 /// The sensor read's interval (owner: once a minute).
 const TS_EVERY_MS: u64 = 60_000;
 /// The sensor read's AD1 setup, the thermocouple row's (CFG_F15): R22 rate
@@ -748,12 +752,13 @@ fn tc_factor(k: i16, t: f32, t0: f32) -> f32 {
     1.0 - k as f32 * 1e-7 * (t - t0)
 }
 
-/// The record words (8): slots two a word, T0 (C x 100 from 25) | on << 16
-/// | the status bar temperature OFF << 17 (0: on, the default).
-fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool, bar: bool) -> [u32; 8] {
-    let mut w = [0u32; 8];
+/// The record words (10): slots two a word, slots 14..17 (the shunt's) in
+/// words 8 / 9; word 7: T0 (C x 100 from 25) | on << 16 | the status bar
+/// temperature OFF << 17 (0: on, the default).
+fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool, bar: bool) -> [u32; 10] {
+    let mut w = [0u32; 10];
     for (i, k) in c.iter().enumerate() {
-        w[i / 2] |= (*k as u16 as u32) << (16 * (i % 2));
+        w[i / 2 + i / TC_SH] |= (*k as u16 as u32) << (16 * (i % 2));
     }
     w[7] = t0 as u16 as u32 | (on as u32) << 16 | (!bar as u32) << 17;
     w
@@ -762,7 +767,7 @@ fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool, bar: bool) -> [u32; 8] {
 fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool, bool) {
     let mut c = [0i16; TC_N];
     for (i, k) in c.iter_mut().enumerate() {
-        *k = (w[i / 2] >> (16 * (i % 2))) as u16 as i16;
+        *k = (w[i / 2 + i / TC_SH] >> (16 * (i % 2))) as u16 as i16;
     }
     (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0, w[7] >> 17 & 1 == 0)
 }
@@ -776,8 +781,8 @@ fn sh_step(x: f32, u: f32, dt: f32, tau: f32) -> f32 {
 }
 
 /// The shunt correction's ppm (negative: the reading low, device
-/// 2026-11-29): fast state (A^2) x Kf ppm / A^2, slow ((I / 10 A)^5) x Ks
-/// ppm (its steady value at 10 A).
+/// 2026-11-29): fast state (A^2) x Kf ppm / A^2, slow ((I / 7.5 A)^5) x
+/// Ks ppm (its steady value at 7.5 A).
 fn sh_ppm(k: &[f32; 4], x: &[f32; 2]) -> f32 {
     -(k[0] * x[0] + k[2] * x[1])
 }
@@ -2132,9 +2137,8 @@ pub struct Dmm {
     tc_coef: [i16; TC_N],
     tc_t0: i16,
     /// The 10 A shunt's self-heating (owner 2026-11-29, `sh_apply`, with
-    /// `tc_on`): Kf ppm / A^2, fast tau s, Ks ppm (slow, at 10 A), slow
-    /// tau s (0: none); the fast / slow states; the last update (ms).
-    sh_k: [f32; 4],
+    /// `tc_on`; coefficients in tc_coef[TC_SH..]): the fast / slow states,
+    /// the last update (ms).
     sh_x: [f32; 2],
     sh_t: u64,
     /// The HY3131 sensor read inside DC V / mV / ohm (`ts_step`): phase
@@ -2860,7 +2864,6 @@ impl Dmm {
             ts_hv: false,
             tc_coef: [0; TC_N],
             tc_t0: 0,
-            sh_k: [0.0; 4],
             sh_x: [0.0; 2],
             sh_t: 0,
             ts_ph: 0,
@@ -5262,18 +5265,19 @@ impl Dmm {
     }
 
     /// The 10 A shunt's self-heating correction (every reading while
-    /// `tc_on`): the states follow I^2 and (I / 10 A)^5 of the A jack (DC /
+    /// `tc_on`): the states follow I^2 and (I / 7.5 A)^5 of the A jack (DC /
     /// AC A, mode 7 / 4; 0 in every other function and after a gap of more
-    /// than 2 s), the A jack's reading / (1 + ppm 1e-6).
+    /// than 2 s), the A jack's reading / (1 + ppm 1e-6). Coefficients
+    /// tc_coef[TC_SH..] x 0.1: Kf ppm / A^2, fast tau s, Ks ppm, slow tau s.
     fn sh_apply(&mut self, r: &mut Reading, now: u64) {
         let dt = now.wrapping_sub(self.sh_t) as f32 * 1e-3;
         self.sh_t = now;
         let a = matches!(r.mode, 4 | 7) && !r.main.ol;
         let i = if a && dt <= 2.0 { r.si.abs() } else { 0.0 };
         let q = i * i;
-        let k = self.sh_k;
+        let k = core::array::from_fn(|j| self.tc_coef[TC_SH + j] as f32 * 0.1);
         self.sh_x[0] = sh_step(self.sh_x[0], q, dt, k[1]);
-        self.sh_x[1] = sh_step(self.sh_x[1], q * q * i * 1e-5, dt, k[3]);
+        self.sh_x[1] = sh_step(self.sh_x[1], q * q * i * SH_SLOW, dt, k[3]);
         if a {
             let f = 1.0 / (1.0 + sh_ppm(&k, &self.sh_x) * 1e-6);
             r.main.v *= f;
@@ -5281,39 +5285,19 @@ impl Dmm {
         }
     }
 
-    /// Coefficient of slot `i` in ppm / C; 32..35 the shunt's (`sh_k`).
+    /// Coefficient of slot `i` in ppm / C (the shunt's, TC_SH.., in their
+    /// own units: `sh_apply`).
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn tc_coef(&self, i: usize) -> f32 {
-        if i >= 32 {
-            return self.sh_k[(i - 32).min(3)];
-        }
         self.tc_coef[i.min(TC_N - 1)] as f32 / 10.0
     }
 
-    /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000); 32..35 the
-    /// shunt's (`sh_k`).
+    /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
-        if i >= 32 {
-            self.sh_k[(i - 32).min(3)] = ppm;
-            return;
-        }
         self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
-    }
-
-    /// The shunt coefficients' record words (app.rs W_SHUNT, f32 bits).
-    pub fn sh_words(&self) -> [u32; 4] {
-        self.sh_k.map(f32::to_bits)
-    }
-
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
-    #[inline(never)]
-    pub fn set_sh_words(&mut self, w: &[u32]) {
-        for (k, w) in self.sh_k.iter_mut().zip(w) {
-            *k = f32::from_bits(*w);
-        }
     }
 
     /// T0 in C: the temperature the correction is 0 at.
@@ -5326,10 +5310,10 @@ impl Dmm {
         self.tc_t0 = rnd16((c.clamp(-40.0, 85.0) - 25.0) * 100.0);
     }
 
-    /// The settings record's words (app.rs W_TCOR): the 14 slots, T0 and
+    /// The settings record's words (app.rs W_TCOR): the 18 slots, T0 and
     /// on / off.
     /// (Region B: persist_words, every 2 s, also under the AD2 stream.)
-    pub fn tc_words(&self) -> [u32; 8] {
+    pub fn tc_words(&self) -> [u32; 10] {
         tc_pack(&self.tc_coef, self.tc_t0, self.tc_on, self.bar_t)
     }
 
@@ -8511,8 +8495,15 @@ mod tests {
         c[9] = 123;
         let w = tc_pack(&c, -150, true, false);
         assert_eq!(tc_unpack(&w), (c, -150, true, false));
-        assert_eq!(tc_pack(&[0; TC_N], 0, false, true), [0; 8]);
-        assert_eq!(tc_unpack(&[0; 8]).3, true);
+        assert_eq!(tc_pack(&[0; TC_N], 0, false, true), [0; 10]);
+        assert_eq!(tc_unpack(&[0; 10]).3, true);
+        // The shunt's slots in words 8 / 9, word 7 kept (a v13 record's 8
+        // words, zero-extended, load as before).
+        c[TC_SH] = 187;
+        c[TC_SH + 3] = 3770;
+        let w = tc_pack(&c, -150, true, false);
+        assert_eq!((w[8], w[9] >> 16), (187, 3770));
+        assert_eq!(tc_unpack(&w), (c, -150, true, false));
         // 6 V range, T = T0 + 10: -45 ppm / C -> x (1 + 450e-6).
         assert!((tc_factor(-450, 33.5, 23.5) - 1.00045).abs() < 2e-6);
         assert!((tc_factor(123, 15.0, 25.0) - (1.0 + 123e-6)).abs() < 2e-6);
@@ -8523,14 +8514,14 @@ mod tests {
     /// reading 0.27 % low -> the correction lifts it.
     #[test]
     fn shunt_model() {
-        let k = [18.7, 27.0, 4384.0, 377.0];
+        let k = [18.7, 27.0, 1040.4, 377.0];
         let mut x = [0.0f32; 2];
         for _ in 0..120 {
             x[0] = sh_step(x[0], 100.0, 0.5, k[1]);
-            x[1] = sh_step(x[1], 1.0, 0.5, k[3]);
+            x[1] = sh_step(x[1], 1e5 * SH_SLOW, 0.5, k[3]);
         }
         assert!(x[0] > 85.0 && x[0] < 92.0, "{}", x[0]);
-        assert!(x[1] > 0.13 && x[1] < 0.16, "{}", x[1]);
+        assert!(x[1] > 0.55 && x[1] < 0.66, "{}", x[1]);
         let p = sh_ppm(&k, &x);
         assert!(p < -2200.0 && p > -2500.0, "{p}");
         // A long gap: e^-q within a few % (q = 3: 0.0498).

@@ -2401,8 +2401,7 @@ impl App {
             p[crate::persist::W_SCOPE_ZERO + i / 4] |= (*t as u8 as u32) << (8 * (i % 4));
         }
         // v13: the DMM temperature correction (a preference).
-        p[crate::persist::W_TCOR..crate::persist::W_TCOR + 8].copy_from_slice(&self.dmm.tc_words());
-        p[crate::persist::W_SHUNT..crate::persist::W_SHUNT + 4].copy_from_slice(&self.dmm.sh_words());
+        p[crate::persist::W_TCOR..crate::persist::W_TCOR + 10].copy_from_slice(&self.dmm.tc_words());
         p
     }
 
@@ -2565,8 +2564,7 @@ impl App {
         }
         scope::set_zero_trim(zt);
         // v13: the DMM temperature correction, a preference (0 = off).
-        self.dmm.set_tc_words(&p[crate::persist::W_TCOR..crate::persist::W_TCOR + 8]);
-        self.dmm.set_sh_words(&p[crate::persist::W_SHUNT..crate::persist::W_SHUNT + 4]);
+        self.dmm.set_tc_words(&p[crate::persist::W_TCOR..crate::persist::W_TCOR + 10]);
         // The probe factor: a preference (the probe stays on the jack),
         // kept also without Mode Remember (owner 2026-11-03).
         let pr = f32::from_bits(p[8]);
