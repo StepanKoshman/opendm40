@@ -4179,10 +4179,13 @@ impl App {
                     self.set_tab = 0;
                     self.show(View::Settings, clk)
                 }
-                Some(5) => {
+                // The gallery lives in the overlay (ovl.rs, region D):
+                // only with a valid one in sector 11.
+                Some(5) if crate::ovl::ok() => {
                     crate::gallery::get().open();
                     self.show(View::Gallery, clk);
                 }
+                Some(5) => self.toast(clk, "Needs the full update file", false),
                 Some(_) => {
                     let c = self.combo;
                     self.show(c, clk);

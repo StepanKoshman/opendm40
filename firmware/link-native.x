@@ -65,6 +65,10 @@ MEMORY
     FLASH_A (rx) : ORIGIN = 0x08004000, LENGTH = 0x4000
     FLASH_B (rx) : ORIGIN = 0x08008010, LENGTH = 0x08080000 - 0x08008010
     FLASH_C (rx) : ORIGIN = 0x08080000, LENGTH = 0x080A0000 - 0x08080000
+    /* Region D: the overlay in sector 11 (src/ovl.rs, docs/overlay.md),
+     * below the stock app's boot word at 0x080FF000. Not in the update
+     * body: build.sh cuts it out (opendm40_v<ver>.bin carries it). */
+    FLASH_D (rx) : ORIGIN = 0x080E0000, LENGTH = 0x080FF000 - 0x080E0000
     TCM (rw)     : ORIGIN = 0x10000000, LENGTH = 64K
     SRAM (rw)    : ORIGIN = 0x20000000, LENGTH = 192K
     /* Ends at persist.rs BKP_SEQ (the sequence + boot words above). */
@@ -123,7 +127,7 @@ SECTIONS
         *(.text.*8opendm403dmm10rec_crc_ok*);
         *(.text.*8opendm406native*);
         *(.text.*8opendm403uid4init*);
-        *(.text.*8opendm407gallery*);
+        *(.text.*8opendm403ovl*);
         *(.text.*8opendm4010screenshot*);
         *(.text.*8opendm404dlog*);
         *(.text.*8opendm406fatdir*);
@@ -261,7 +265,7 @@ SECTIONS
         *(.rodata.*8opendm406fatren*);
         *(.rodata.*8opendm406native*);
         *(.rodata.*8opendm408recovery*);
-        *(.rodata.*8opendm407gallery*);
+        *(.rodata.*8opendm403ovl*);
         *(.rodata.*8opendm4010screenshot*);
         *(.rodata.*8opendm404dlog*);
         *(.rodata.*8opendm406fatdir*);
@@ -547,6 +551,22 @@ SECTIONS
         __cold_end = .;
     } > FLASH_C
 
+    /* Region D (sector 11): a 32-byte header (src/ovl.rs; build.sh fills
+     * it), then the overlay's code and data. Reached only through
+     * ovl::ok() gates (app.rs: the gallery). Slow flash like region C:
+     * nothing here may run while an AD2 stream does. */
+    .ovl ORIGIN(FLASH_D) :
+    {
+        __ovl_start = .;
+        . += 32;
+        *(.text.*8opendm407gallery*);
+        *(.rodata.*8opendm407gallery*);
+        *(.text.ovl .text.ovl.*);
+        *(.rodata.ovl .rodata.ovl.*);
+        . = ALIGN(4);
+        __ovl_end = .;
+    } > FLASH_D
+
     .text ORIGIN(FLASH_B) :
     {
         __stext = .;
@@ -638,6 +658,7 @@ ASSERT(__a2_start == __region_a_end, "region A2 does not start right after the s
 ASSERT(__a2_end <= _marker_start, "region A2 (.rodata.a2.*) overlaps the loader marker at 0x08008000: move a font out of A2_FONTS (tools/mkstockfont.py)");
 ASSERT(ADDR(.text) >= _marker_end, "code placed in the loader marker at 0x08008000..0x0800800B");
 ASSERT(__image_end <= 0x080A0000, "image reaches the FS-loader at 0x080A0000");
+ASSERT(__ovl_end <= 0x080FF000, "the overlay (region D) reaches the stock boot word at 0x080FF000");
 /* Region C budget: >= 4 KiB free below 0x080A0000 (build.sh warns below
  * 8 KiB). C grows by whole moved functions (0.3..5 KB each);
  * 4 KiB still takes one more small move after the warning. */

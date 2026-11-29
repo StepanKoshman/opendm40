@@ -97,8 +97,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           name=dm40_opendm40_v$(tools/fw-version.sh).bin
-          test -f "$name"
-          sha256sum "$name" | tee SHA256SUMS
+          full=opendm40_v$(tools/fw-version.sh).bin
+          test -f "$name" && test -f "$full"
+          sha256sum "$name" "$full" | tee SHA256SUMS
+          echo "full=$full" >> "$GITHUB_OUTPUT"
           printf 'merge %s\nbase %s\n' "$GITHUB_SHA" "$BASE_SHA" > BUILD.txt
           echo "name=$name" >> "$GITHUB_OUTPUT"
           if [ -n "${DM40_VERSION_SUFFIX:-}" ]; then
@@ -111,6 +113,7 @@ jobs:
           name: ${{ steps.image.outputs.artifact }}
           path: |
             firmware/${{ steps.image.outputs.name }}
+            firmware/${{ steps.image.outputs.full }}
             firmware/SHA256SUMS
             firmware/BUILD.txt
             firmware/target/native/stackdepth.txt

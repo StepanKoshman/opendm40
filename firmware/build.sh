@@ -91,7 +91,9 @@ head -1 $TDIR/stackdepth.txt
 
 BODY=$TDIR/opendm40.body.bin
 rm -f $TDIR/regiona2.warn $TDIR/regionb.warn $TDIR/regionc.warn
-"$OBJCOPY" -O binary --gap-fill=0xff "$ELF" "$BODY"
+# Region D (the overlay, sector 11: src/ovl.rs) is not in the update body.
+"$OBJCOPY" -O binary --gap-fill=0xff -R .ovl "$ELF" "$BODY"
+"$OBJCOPY" -O binary -j .ovl "$ELF" "$TDIR/ovl.bin"
 python3 ../stock/dm40fw.py pack --pad "$BODY" "$OUT"
 python3 - "$BODY" "$ELF" "$TDIR" <<'PY'
 import bisect, os, re, struct, subprocess, sys
@@ -240,10 +242,33 @@ fi
 # the one *IDN? and Settings > Device show (src/ident.rs VERSION): Cargo.toml's
 # version as Cargo.toml has it (0.1.0, 0.1.0-pre2).
 # Not for DM40_OUT builds.
+# The full file (docs/overlay.md): the update file, 0xFF to the next 4 KiB,
+# the overlay image with its header (src/ovl.rs: magic, payload bytes,
+# CRC-32, the update header's words 1 and 2). Its name does not match
+# dm40*.bin, so the vendor FS-loader never takes it; opendm40's receivers
+# (DBG:UPLOAD, the USB volume) cut it into DM40FW.BIN and _DM40OVL.BIN.
+FULL=${OUT%.bin}.full.bin
+python3 - "$OUT" "$TDIR/ovl.bin" "$FULL" <<'PY'
+import struct, sys, zlib
+sys.path.insert(0, '../stock')
+import dm40fw
+upd = open(sys.argv[1], 'rb').read()
+ovl = bytearray(open(sys.argv[2], 'rb').read())
+_, length, w2, _ = dm40fw.split(dm40fw.decode(upd))
+pay = bytes(ovl[32:])
+pay += b'\xff' * (-len(pay) % 4)
+assert 4 <= len(pay) <= 0x080FF000 - 0x080E0000 - 32, 'overlay size %d' % len(pay)
+ovl = struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), length, w2) + b'\xff' * 12 + pay
+full = upd + b'\xff' * (-len(upd) % 4096) + ovl
+open(sys.argv[3], 'wb').write(full)
+print("  overlay (region D) = %d bytes of %d (sector 11 below 0x080FF000); full file %d bytes"
+      % (len(ovl), 0x080FF000 - 0x080E0000, len(full)))
+PY
 if [ -z "${DM40_OUT:-}" ]; then
     VER=$(tools/fw-version.sh)
     cp "$OUT" "dm40_opendm40_v$VER.bin"
-    echo "install file: dm40_opendm40_v$VER.bin"
+    cp "$FULL" "opendm40_v$VER.bin"
+    echo "install file: dm40_opendm40_v$VER.bin (the overlay: opendm40_v$VER.bin)"
 fi
 # Region A2 (zero-wait, 0x0800460c..0x08008000) below 2 KiB free: a banner
 # (the link fails when A2 reaches the loader marker at 0x08008000).

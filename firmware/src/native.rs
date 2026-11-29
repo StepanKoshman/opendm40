@@ -245,6 +245,9 @@ fn pre_main(dry: bool) {
     // USB. Not affected by fatren-dry-run: it only creates its own files; it never
     // touches dm40*.bin or _DM40PRV.BIN names.
     crate::calbackup::boot();
+    // The overlay in sector 11 (ovl.rs): checked every boot (~5 ms), from
+    // _DM40OVL.BIN after an update (~1.5 s: erase + program). Before USB.
+    crate::ovl::boot();
     phase(3);
     // LOGS/ SHOTS/ SCOPE/ for our files (fatdir.rs): created on the first
     // boot (~1 s), nothing written afterwards.

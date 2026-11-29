@@ -2592,6 +2592,7 @@ mod dlog;
 mod fastenc;
 mod fastlog;
 mod gallery;
+mod ovl;
 mod fatdir;
 mod setfile;
 mod upload;
