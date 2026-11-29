@@ -169,6 +169,18 @@ fn is_page(v: View) -> bool {
     )
 }
 
+/// Settings > Device "Overlay" (ovl.rs state).
+fn ovl_text() -> &'static str {
+    match crate::ovl::state() {
+        1 => "OK",
+        2 => "OK (installed now)",
+        3 => "missing: full file",
+        4 => "other version",
+        5 => "flash error",
+        _ => "--",
+    }
+}
+
 /// Keypad targets of the temperature page (after the generator 0..2 / 5
 /// and the limits 3 / 4).
 const KP_T_OFFS: u8 = 6;
@@ -1064,61 +1076,66 @@ impl App {
                 ui::settings(self.set_tab, &vals);
             }
             View::Gallery => crate::gallery::get().draw(),
-            View::Device => {
-                // Stock Device/About page (gui_v2_6.h §6): Vendor / Web / Model
-                // / version lines. Only the fields opendm40 can actually source are
-                // shown; stock's "Bluetooth Name:%s" is omitted.
-                let model_name = match self.dmm.model() {
-                    0 => "DM40A",
-                    1 => "DM40B",
-                    2 => "DM40C",
-                    _ => "DM40?",
-                };
-                // Serial number and bootloader / hardware versions from the stock
-                // boot-data block in internal flash (the versions are the BT cmd-02
-                // reply's source, bt.rs): +0x0C serial number, +0x10 bootloader
-                // major (minor 0), +0x11/+0x12 hardware
-                // major/minor, as the stock Device page shows them. The copy made at
-                // start-up (bt::boot_ver): 0x080A4000 is in the slow flash
-                // bank, and a fast-log session may stream meanwhile.
-                let mut snb = [0u8; 8];
-                let sn = fmt_sn(&mut snb, crate::bt::boot_sn());
-                let bd = crate::bt::boot_ver();
-                let mut blb = [0u8; 16];
-                let bl = fmt_ver(&mut blb, bd[0], Some(0));
-                let mut hwb = [0u8; 16];
-                let hw = fmt_ver(&mut hwb, bd[1], Some(bd[2]));
-                // opendm40 firmware version (NOT the stock "Software V2.6").
-                let mut fwb = [0u8; 48];
-                let fw = ui::device_software(&mut fwb);
-                // Order and labels follow the stock §6 line order
-                // (gui_v2_6.h:99: SN / Bootloader / Software / Hardware); "Software"
-                // carries the opendm40 version instead of the stock "V2.6".
-                // MCU die temperature (power.rs, typical constants).
-                let mut tb = [0u8; 24];
-                let mut tn = 0;
-                if self.power.mcu_t.is_finite() {
-                    let mut t = [0u8; 16];
-                    let s = dmm::format(&mut t, self.power.mcu_t, 1);
-                    tb[..s.len()].copy_from_slice(s.as_bytes());
-                    tn = s.len();
-                    tb[tn..tn + 8].copy_from_slice(b" C (MCU)");
-                    tn += 8;
-                }
-                let mcu = if tn > 0 { core::str::from_utf8(&tb[..tn]).unwrap_or("--") } else { "--" };
-                let lines = [
-                    ("Vendor", "Alientek"),
-                    ("Model", model_name),
-                    ("SN", sn),
-                    ("Bootloader", bl),
-                    ("Software", fw),
-                    ("Hardware", hw),
-                    ("Board temp", mcu),
-                ];
-                ui::device_page(&lines);
-            }
+            View::Device => self.device_draw(),
         }
         self.draw_reading();
+    }
+
+    /// Settings > Device (stock Device/About page): region C, page only.
+    #[inline(never)]
+    fn device_draw(&mut self) {
+        // Stock Device/About page (gui_v2_6.h §6): Vendor / Web / Model
+        // / version lines. Only the fields opendm40 can actually source are
+        // shown; stock's "Bluetooth Name:%s" is omitted.
+        let model_name = match self.dmm.model() {
+            0 => "DM40A",
+            1 => "DM40B",
+            2 => "DM40C",
+            _ => "DM40?",
+        };
+        // Serial number and bootloader / hardware versions from the stock
+        // boot-data block in internal flash (the versions are the BT cmd-02
+        // reply's source, bt.rs): +0x0C serial number, +0x10 bootloader
+        // major (minor 0), +0x11/+0x12 hardware
+        // major/minor, as the stock Device page shows them. The copy made at
+        // start-up (bt::boot_ver): 0x080A4000 is in the slow flash
+        // bank, and a fast-log session may stream meanwhile.
+        let mut snb = [0u8; 8];
+        let sn = fmt_sn(&mut snb, crate::bt::boot_sn());
+        let bd = crate::bt::boot_ver();
+        let mut blb = [0u8; 16];
+        let bl = fmt_ver(&mut blb, bd[0], Some(0));
+        let mut hwb = [0u8; 16];
+        let hw = fmt_ver(&mut hwb, bd[1], Some(bd[2]));
+        // opendm40 firmware version (NOT the stock "Software V2.6").
+        let mut fwb = [0u8; 48];
+        let fw = ui::device_software(&mut fwb);
+        // Order and labels follow the stock §6 line order
+        // (gui_v2_6.h:99: SN / Bootloader / Software / Hardware); "Software"
+        // carries the opendm40 version instead of the stock "V2.6".
+        // MCU die temperature (power.rs, typical constants).
+        let mut tb = [0u8; 24];
+        let mut tn = 0;
+        if self.power.mcu_t.is_finite() {
+            let mut t = [0u8; 16];
+            let s = dmm::format(&mut t, self.power.mcu_t, 1);
+            tb[..s.len()].copy_from_slice(s.as_bytes());
+            tn = s.len();
+            tb[tn..tn + 8].copy_from_slice(b" C (MCU)");
+            tn += 8;
+        }
+        let mcu = if tn > 0 { core::str::from_utf8(&tb[..tn]).unwrap_or("--") } else { "--" };
+        let lines = [
+            ("Vendor", "Alientek"),
+            ("Model", model_name),
+            ("SN", sn),
+            ("Bootloader", bl),
+            ("Software", fw),
+            ("Hardware", hw),
+            ("Board temp", mcu),
+            ("Overlay", ovl_text()),
+        ];
+        ui::device_page(&lines);
     }
 
     /// The accuracy label's context (doc dmm-accuracy.md): None with
