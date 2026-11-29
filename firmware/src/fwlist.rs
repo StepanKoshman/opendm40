@@ -56,6 +56,9 @@ struct St {
     err: bool,
 }
 
+// Backup SRAM (.bkp_bss: CPU only, zeroed at reset), not the TCM: the
+// stack's 20 KiB headroom (build.sh) had no room for it.
+#[cfg_attr(target_os = "none", link_section = ".bkp_bss")]
 static mut ST: St = St { k: [K0; MAX], nk: 0, sel: 0, del: false, err: false };
 
 fn st() -> &'static mut St {
