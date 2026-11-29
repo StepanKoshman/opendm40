@@ -252,9 +252,17 @@ pub fn run(out: &str) -> usize {
         ("Software", ver),
         ("Hardware", "V1.1"),
         ("Board temp", "31.5 C (MCU)"),
+        ("Versions", "List >"),
     ]);
     ck.check_opts("manual/device", &page, false);
     save1(out, "device");
+
+    // Settings > Device > Versions (src/fwlist.rs): two kept versions, the
+    // first one tapped once.
+    host::reset(0);
+    ui::list_page("Versions", &["Installed", "0.4.29-S2084", "0.4.28-S2084"], &[ver.trim_start_matches("opendm40 "), "Install? Tap again", ""]);
+    ck.check_opts("manual/versions", &page, false);
+    save1(out, "versions");
 
     // Fuse check passed.
     {

@@ -275,7 +275,12 @@ fn install(dev: &mut dyn BlockDevice, n: u16) -> Result<bool, &'static str> {
         return Err(e);
     }
     crate::ui::list_note(crate::ovl_str!("Saving the installed version..."));
-    keep_running(dev)?;
+    // A full list does not stop the install (the running version is then
+    // not kept).
+    match keep_running(dev) {
+        Err(e) if e != FULL => return Err(e),
+        _ => {}
+    }
     let v = vol(dev).ok_or(crate::ovl_str!("Disk error"))?;
     // Its update header (for the boot tag, boot::note_update).
     let mut start = 0;
@@ -313,7 +318,7 @@ pub fn keep_running(dev: &mut dyn BlockDevice) -> Result<(), &'static str> {
         return Ok(());
     }
     if s.nk >= MAX {
-        return Err(crate::ovl_str!("Version list full"));
+        return Err(FULL);
     }
     #[cfg(target_os = "none")]
     {
@@ -329,6 +334,8 @@ pub fn keep_running(dev: &mut dyn BlockDevice) -> Result<(), &'static str> {
     }
     Ok(())
 }
+
+const FULL: &str = "Version list full";
 
 fn ok(r: crate::calbackup::Result) -> Result<(), &'static str> {
     use crate::calbackup::Status::*;

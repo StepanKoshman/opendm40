@@ -109,12 +109,28 @@ opendm40:
 1. **Settings > Other > USB disk**: tap until it reads
    **PC can edit (replug)**.
 2. Unplug the USB cable and plug it in again. The disk is now writable.
-3. Copy the update file onto the disk, into the top folder
-   (`dm40_opendm40_v<version>.bin`; any `dm40*.bin` name works).
+3. Copy the update file onto the disk, into the top folder: the **full
+   file** `opendm40_v<version>.bin` (from 0.4.30), or the update file
+   `dm40_opendm40_v<version>.bin` (any `dm40*.bin` name works).
 4. The meter checks the file and asks **Firmware received. Install it
-   now?** Tap **Yes**. The meter restarts into the update loader, installs
-   the file and starts the new firmware. The settings, the multimeter
-   function and the scope settings are kept, as after a restart.
+   now?** Tap **Yes**. The meter first keeps the running version in the
+   [version list](#firmware-versions) (about 10 seconds), then restarts
+   into the update loader, installs the file and starts the new firmware.
+   The settings, the multimeter function and the scope settings are kept,
+   as after a restart.
+
+The full file is the update file plus the **overlay**: the rarely used
+parts of opendm40 (from 0.4.30 the gallery and the version list). The
+meter cuts it in two: the update file for the update loader and
+`_DM40OVL.BIN`, which opendm40 writes into a free area of the internal
+flash (sector 11) at the first start after the install (one or two seconds
+longer). The update loader never takes a file with this name. Without the
+overlay (after an install of `dm40_opendm40_v<version>.bin` alone, from the
+stock firmware or the update loader) opendm40 works, but the gallery says
+**Needs the full update file** and the Device page shows why. Then copy the
+full file of the same version; it is installed once more and the overlay
+written. Firmware 0.4.29 and older does not accept the full file: from them,
+install `dm40_opendm40_v<version>.bin` first, then the full file.
 
 If you do not answer within 60 seconds, the answer is No and the file is
 deleted. A file that is not a DM40 update file is refused with **Not a DM40
@@ -2536,6 +2552,7 @@ straight to the computer ([dm40dbg.py](../../firmware/tools/dm40dbg.py)).
 ### The gallery
 
 To open it: main menu, **Gallery: screenshots and logs** (the top tile).
+It needs the [overlay](#update) (the full update file).
 
 ![The gallery](img/gallery.png)
 
@@ -2665,8 +2682,36 @@ goes back to the main menu.
 | Software | The opendm40 version |
 | Hardware | The hardware version |
 | Board temp | The temperature of the main chip, as a rough indication |
+| Versions | **List >** opens the [version list](#firmware-versions); without the overlay its state: missing: full file, other version (the overlay is for another firmware), flash error |
 
-Tap anywhere to go back to Settings; **MENU** goes to the main menu.
+Tap the Versions line for the list, anywhere else to go back to Settings;
+**MENU** goes to the main menu.
+
+### Firmware versions
+
+**Settings > Other > Device info > Versions** lists the firmware versions
+kept on the meter's disk, so you can go back to one (or forward again)
+without a computer.
+
+![The version list](img/versions.png)
+
+*The version list.*
+
+- Every install on the meter (a file copied onto the USB disk, or a version
+  from this list) first keeps the running version here: its update file and
+  its overlay, as files `_FWnnn.BIN` and `_FWnnn.OVL` on the disk (about
+  0.65 MB each version). A version that is already in the list is not kept
+  twice. At most 8 versions; with 8, the running one is not kept: delete
+  one first.
+- Tap a version once (**Install? Tap again**) and once more to install it.
+  The meter restarts into the update loader and installs it, as an update.
+  The installed version leaves the list; it comes back when you install
+  another one.
+- Hold a version (**Delete? Tap again**) and tap it to delete it.
+- A version kept without an overlay reads **update file**. Installing it
+  leaves the meter without the version list and the gallery until a full
+  file is installed again.
+
 
 ## Remote control and connecting from a computer
 

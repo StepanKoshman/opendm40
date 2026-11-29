@@ -25,9 +25,18 @@ section named after the tag as the release notes; how to cut a release:
   "Needs the full update file". Settings > Device shows the overlay's
   state.
 
+- **Firmware versions on the meter** (owner; Settings > Other > Device info
+  > Versions, in the overlay): every install on the meter first keeps the
+  running version (update file + overlay, `_FWnnn.BIN` / `_FWnnn.OVL` on
+  the SPI disk, at most 8); a kept version is installed with two taps (its
+  files renamed to `DM40FW.BIN` / `_DM40OVL.BIN`, then the update loader as
+  after the USB disk's Yes) or deleted (hold, tap). No computer needed to go
+  back or forward.
+
 Кратко: оверлей в секторе 11 (+124 КБ под редкий код, загрузчики и
 калибровка не трогаются); полный файл `opendm40_v….bin`; галерея перенесена
-в оверлей.
+в оверлей; список версий прошивки на приборе (Settings > Device > Versions):
+откат и переход между версиями без компьютера.
 
 ## v0.4.29-S2084 (2026-11-29)
 
