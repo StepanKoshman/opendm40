@@ -4963,7 +4963,7 @@ impl App {
             C::TcorAll => {
                 out.put_bytes(if self.dmm.tc_on { b"1," } else { b"0," });
                 out.put_f32(self.dmm.tc_t0());
-                for i in (0..crate::dmm::TC_N).chain(32..36) {
+                for i in 0..crate::dmm::TC_N {
                     out.put_bytes(b",");
                     out.put_f32(self.dmm.tc_coef(i));
                 }

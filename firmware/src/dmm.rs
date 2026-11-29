@@ -5292,12 +5292,12 @@ impl Dmm {
     }
 
     /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000); 32..35 the
-    /// shunt's (`sh_k`, +-1e6).
+    /// shunt's (`sh_k`).
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
         if i >= 32 {
-            self.sh_k[(i - 32).min(3)] = ppm.clamp(-1e6, 1e6);
+            self.sh_k[(i - 32).min(3)] = ppm;
             return;
         }
         self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);

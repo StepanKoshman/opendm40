@@ -184,7 +184,7 @@
 //!   TCORrection:T0 <C> / ?   the temperature the correction is 0 at (25)
 //!   TCORrection:TEMPerature?   the sensor: C,age_s (+9.9E37 never read)
 //!   TCORrection:ALL?   state,T0, then the 14 coefficients (60 mV, 600 mV,
-//!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm), then the 4 shunt values
+//!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm)
 //!   SYSTem:RAIL AUTO|BOTH / ?   analog rail policy (default AUTO, persisted)
 //!   SYSTem:RAIL:STATe?   dmm_rail,scope_rail (1/0),wakes,lost_row,silent (DMM
 //!                        rail wakes and stall-watchdog restarts, dmm.rs)
@@ -1034,7 +1034,7 @@ pub enum Cmd {
     TcorT0(Option<f32>),
     /// TCORrection:TEMPerature? (the HY3131 sensor: C, age s)
     TcorTemp,
-    /// TCORrection:ALL? (state, T0, the 14 slots, the 4 shunt values)
+    /// TCORrection:ALL? (state, T0, the 14 slots)
     TcorAll,
     SysTemp,
     /// CONFigure?: "<func> <range>,<resolution>" as the Agilent / HP meters
@@ -1797,12 +1797,11 @@ fn tcor_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Option<Cmd> {
     let (n0, n1) = (it.next().and_then(parse_num), it.next().and_then(parse_num));
     if parts.len() == 1 || kw(sub, "STATe") {
         if query { Some(Cmd::Tcor(None)) } else { on_off(a).map(|b| Cmd::Tcor(Some(b))) }
-    } else if kw(sub, "VOLTage") || kw(sub, "RESistance") {
-        let i = tc_slot(kw(sub, "VOLTage"), n0?)? as u8;
-        if query { Some(Cmd::TcorCoef(i, None)) } else { n1.map(|p| Cmd::TcorCoef(i, Some(p))) }
-    } else if kw(sub, "SHUNt") {
-        // <i>[,<value>]: 0 Kf ppm / A^2, 1 fast tau s, 2 Ks ppm, 3 slow tau s.
-        let i = 32 + (n0? as u8).min(3);
+    } else if kw(sub, "VOLTage") || kw(sub, "RESistance") || kw(sub, "SHUNt") {
+        // SHUNt <i>[,<value>]: 0 Kf ppm / A^2, 1 fast tau s, 2 Ks ppm, 3
+        // slow tau s (slots 32..35).
+        let v = kw(sub, "VOLTage");
+        let i = if v || kw(sub, "RESistance") { tc_slot(v, n0?)? as u8 } else { 32 + (n0? as u8).min(3) };
         if query { Some(Cmd::TcorCoef(i, None)) } else { n1.map(|p| Cmd::TcorCoef(i, Some(p))) }
     } else if kw(sub, "T0") {
         if query { Some(Cmd::TcorT0(None)) } else { n0.map(|v| Cmd::TcorT0(Some(v))) }

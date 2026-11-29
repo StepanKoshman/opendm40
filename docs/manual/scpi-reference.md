@@ -450,7 +450,7 @@ internal sensor (the cold junction's), k per range.
 | `TCORrection:SHUNt[?]` | `<i>,<value>`; the query `<i>` | `+1.870000E+01` | both |
 | `TCORrection:T0[?]` | T0 in C, -40 .. 85 | `+2.500000E+01` | both |
 | `TCORrection:TEMPerature?` | | `<sensor C>,<age s>` (`+9.9E37` never read) | both |
-| `TCORrection:ALL?` | | `<state>,<T0>,` then 14 coefficients and the 4 shunt values | both |
+| `TCORrection:ALL?` | | `<state>,<T0>,` then 14 coefficients | both |
 
 - Ranges: DC `0.06`, `0.6`, `6`, `60`, `600`, `1000` V; Ω `60` .. `60E6`
   by decade and `600E6`. The coefficient is signed, in 0.1 ppm/°C steps,
