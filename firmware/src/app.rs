@@ -4185,7 +4185,7 @@ impl App {
                     crate::gallery::get().open();
                     self.show(View::Gallery, clk);
                 }
-                Some(5) => self.toast(clk, "Needs the full update file", false),
+                Some(5) => self.toast(now, "Needs the full update file", false),
                 Some(_) => {
                     let c = self.combo;
                     self.show(c, clk);
