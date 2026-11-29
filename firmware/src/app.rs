@@ -1085,9 +1085,27 @@ impl App {
         self.draw_reading();
     }
 
-    /// A touch on the Versions page (fwlist.rs, overlay).
+    /// A tap on the Device page, a tap / long press on its Versions page
+    /// (pages only: region C).
     #[inline(never)]
-    fn fw_touch(&mut self, now: u64, y: u16, long: bool) {
+    fn device_tap(&mut self, clk: &mut Clock, y: u16, long: bool) {
+        let now = clk.now_ms();
+        if self.view == View::Device {
+            // The Versions row: the kept firmware versions (fwlist.rs, in
+            // the overlay: only with a valid one). Any other tap goes back
+            // to Settings (its parent; MENU goes on to the main menu, key()).
+            if crate::ovl::ok() && y >= ui::DEVICE_VERSIONS_Y {
+                crate::fwlist::open();
+                self.show(View::Firmware, clk);
+            } else {
+                self.show(View::Settings, clk);
+            }
+            return;
+        }
+        if ui::title_back_hit(y) && !long {
+            self.show(View::Device, clk);
+            return;
+        }
         match crate::fwlist::touch(y, long) {
             crate::fwlist::Out::Installing => self.toast(now, "Installing firmware...", true),
             crate::fwlist::Out::Toast(e) => self.toast(now, e, false),
@@ -3362,8 +3380,7 @@ impl App {
             }
             // Long press on a kept version: its delete question (fwlist.rs).
             Gesture::LongPress(p) if self.view == View::Firmware => {
-                let now = clk.now_ms();
-                self.fw_touch(now, p.y, true);
+                self.device_tap(clk, p.y, true);
                 captured = true;
             }
             // Long press on the A button: the inrush page (app_inrush.rs).
@@ -3948,19 +3965,7 @@ impl App {
             View::Inrush => self.inrush_tap(clk, x, y),
             // (The frame log handles its own taps: app_log.rs.)
             View::Decode => {}
-            // The Versions row: the kept firmware versions (fwlist.rs, in
-            // the overlay: only with a valid one).
-            View::Device if crate::ovl::ok() && y >= ui::DEVICE_VERSIONS_Y => {
-                crate::fwlist::open();
-                self.show(View::Firmware, clk);
-            }
-            View::Device => {
-                // Any tap dismisses back to Settings (its parent; MENU goes
-                // on to the main menu, see key()).
-                self.show(View::Settings, clk);
-            }
-            View::Firmware if ui::title_back_hit(y) => self.show(View::Device, clk),
-            View::Firmware => self.fw_touch(now, y, false),
+            View::Device | View::Firmware => self.device_tap(clk, y, false),
             View::Keypad => {
                 let freq = self.kp_target == 0;
                 let back = self.kp_back();
