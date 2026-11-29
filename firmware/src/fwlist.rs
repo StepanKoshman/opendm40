@@ -171,6 +171,7 @@ fn scan(dev: &mut dyn BlockDevice) -> Option<()> {
 
 /// Settings > Device > Versions: scan, then `draw`.
 #[cfg(target_os = "none")]
+#[inline(never)] // region D: never inlined into a region B caller
 pub fn open() {
     let s = st();
     s.sel = None;
@@ -185,6 +186,7 @@ fn label(k: &Kept) -> &str {
     core::str::from_utf8(&k.ver[..n]).unwrap_or("?")
 }
 
+#[inline(never)] // region D: never inlined into a region B caller
 pub fn draw() {
     let s = st();
     let mut names: [&str; MAX + 1] = [""; MAX + 1];
@@ -209,6 +211,7 @@ pub fn draw() {
 
 /// A tap / long press at `y` (below the title bar).
 #[cfg(target_os = "none")]
+#[inline(never)] // region D: never inlined into a region B caller
 pub fn touch(y: u16, long: bool) -> Out {
     let s = st();
     let Some(r) = crate::ui::list_hit(y, 1 + s.nk) else { return Out::None };
@@ -288,6 +291,7 @@ fn install(dev: &mut dyn BlockDevice, n: u16) -> Result<bool, &'static str> {
 /// Keep the running version as `_FWnnn.BIN` (+ `.OVL` from sector 11 when
 /// the overlay is valid), unless an equal one is kept. Before every
 /// on-meter install (vwrite's Yes, `install`).
+#[inline(never)] // region D: never inlined into a region B caller
 pub fn keep_running(dev: &mut dyn BlockDevice) -> Result<(), &'static str> {
     scan(dev).ok_or("Disk error")?;
     let s = st();
