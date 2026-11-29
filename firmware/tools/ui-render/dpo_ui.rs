@@ -1,10 +1,11 @@
 //! The digital phosphor (src/scope_dpo.rs, Display > Persist DPO / HOT): a
 //! noisy sine with an occasional larger swing and a square wave with edge
 //! jitter, ringing and a rare runt, 600 frames each through
-//! `scope_dpo::frame` and drawn by `Graph::flush` frame by frame. Checks:
-//! the per-cell repaint equals a fresh draw of the same counts, the counts
-//! reach a spread of colour levels (the rare parts dim, the core at the
-//! top), both modes; the screens for the owner (dpo-*.ppm).
+//! `scope_dpo::begin` / `hit` (sub-row spans, as scope_page.rs sp_dpo_hits)
+//! and drawn by `Graph::flush` frame by frame. Checks: the per-cell repaint
+//! equals a fresh draw of the same cells, the cells reach a spread of colour
+//! levels (the rare parts dim, the core at the top), both modes; the
+//! screens for the owner (dpo-*.ppm).
 use super::*;
 
 struct Rng(u32);
@@ -27,8 +28,8 @@ impl Rng {
 /// One frame's CH1 rows per column (model rows, 40 per division, centre
 /// 140): 1 kHz at 200 us/div (2 periods over the 400 columns), 3 Vpp at
 /// 1 V/div.
-fn frame_rows(kind: u8, r: &mut Rng, h: i16) -> [(i16, i16); scope_ui::NCOL] {
-    let mut out = [scope_ui::EMPTY; scope_ui::NCOL];
+fn frame_rows(kind: u8, r: &mut Rng, h: i16) -> [(i32, i32); scope_ui::NCOL] {
+    let mut out = [(0, -1); scope_ui::NCOL];
     let (amp, ph, big, runt) = (60.0 + 1.8 * r.n(), 0.004 * r.n(), r.u() < 0.06, r.u() < 0.02);
     let y = |t: f32, r: &mut Rng| -> f32 {
         if kind == 0 {
@@ -49,19 +50,20 @@ fn frame_rows(kind: u8, r: &mut Rng, h: i16) -> [(i16, i16); scope_ui::NCOL] {
             v + 1.4 * r.n()
         }
     };
-    let mut prev: Option<(i32, i32)> = None;
+    let mut prev: Option<(f32, f32)> = None;
     for (j, o) in out.iter_mut().enumerate() {
-        let (mut lo, mut hi) = (i32::MAX, i32::MIN);
+        let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         for k in 0..4 {
             let t = (j * 4 + k) as f32 / (scope_ui::NCOL * 4) as f32;
-            let row = (140.0 - y(t, r)) as i32;
+            // (the 10-bit code's own row: ~3 codes a row)
+            let row = ((140.0 - y(t, r)) * 3.0).round() / 3.0;
             lo = lo.min(row);
             hi = hi.max(row);
         }
-        // Consecutive bars touch (scope_page.rs sp_frame).
+        // Consecutive bars touch (scope_page.rs sp_dpo_hits).
         let (a, b) = prev.map_or((lo, hi), |(pa, pb)| (lo.min(pb), hi.max(pa)));
         prev = Some((lo, hi));
-        *o = (scope_ui::trace_fy(h, a), scope_ui::trace_fy(h, b));
+        *o = (scope_dpo::row16(h, a), scope_dpo::row16(h, b));
     }
     out
 }
@@ -88,7 +90,10 @@ pub fn run(ck: &mut Checker, out: &str) {
             for f in 0..600u32 {
                 let tr = frame_rows(kind, &mut r, h);
                 // 25 frames/s, the 1 s decay (Display > Decay default).
-                scope_dpo::frame(&tr, h, f * 40, 1000);
+                scope_dpo::begin(h, f * 40, 1000);
+                for (i, &(a, b)) in tr.iter().enumerate() {
+                    scope_dpo::hit(i, a, b, true);
+                }
                 let g = scope_ui::graph();
                 g.tr = [scope_ui::EMPTY; scope_ui::NCOL];
                 g.dpo = mode;
@@ -102,11 +107,11 @@ pub fn run(ck: &mut Checker, out: &str) {
             // Colour levels on the graph.
             let cols = scope_dpo::colours(m.trace_colour(), mode == 2);
             let fb = &emu().fb;
-            let mut seen = [0u32; 16];
+            let mut seen = [0u32; scope_dpo::NLV];
             for y in (m.top() + 1) as usize..(m.top() + h - 1) as usize {
                 for x in (scope_ui::GX + 1) as usize..(scope_ui::GX + scope_ui::NCOL as i16) as usize {
                     let p = fb[y * W + x];
-                    if let Some(k) = (1..16).find(|&k| cols[k] == p) {
+                    if let Some(k) = (1..scope_dpo::NLV).find(|&k| cols[k] == p) {
                         seen[k] += 1;
                     }
                 }

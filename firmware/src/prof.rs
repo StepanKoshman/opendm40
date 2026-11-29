@@ -93,7 +93,7 @@ pub const DBAR: usize = 20;
 pub const DJOB: usize = 21;
 /// The scope frame's CH1 columns (min / max or the Hi-res mean, sp_frame).
 pub const COLS: usize = 22;
-/// The phosphor's further screens (scope_page sp_dpo_more).
+/// The phosphor's hits from the record (scope_page sp_dpo_hits).
 pub const DMORE: usize = 23;
 /// The phosphor's hits and decay of a frame (scope_dpo::frame).
 pub const DFADE: usize = 24;

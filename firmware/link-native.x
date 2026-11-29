@@ -399,7 +399,7 @@ SECTIONS
          * in region B (pack10::min_max, scope_dpo::hit, find_trigger). */
         *(.text.*8opendm405scope*8dpo_next*);
         *(.text.*8opendm405scope*7hw_spin*);
-        *(.text.*11sp_dpo_more*);
+        *(.text.*11sp_dpo_hits*);
         *(.text.*8opendm408scope_ui6mf_hit*);
         /* Its handler (App::sp_mf_tap): the same tap, after mf_hit. */
         *(.text.*8opendm403app*3App9sp_mf_tap*);

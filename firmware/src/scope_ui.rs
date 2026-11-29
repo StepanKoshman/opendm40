@@ -2404,7 +2404,7 @@ impl Graph {
         }
         let full = !self.valid || d.grid != o.grid || d.trace != o.trace || d.half != o.half || d.math != o.math || d.top != o.top || d.fh != o.fh || dm != self.d_dpo;
         // The phosphor's count -> colour table and a pixel's colour from it.
-        let dcol = if dm != 0 { crate::scope_dpo::colours(d.trace, dm == 2) } else { [C_FILL; 16] };
+        let dcol = if dm != 0 { crate::scope_dpo::colours(d.trace, dm == 2) } else { [C_FILL; crate::scope_dpo::NLV] };
         let dpx = |fx: i16, fy: i16| -> Option<Color> {
             if dm == 0 {
                 return None;

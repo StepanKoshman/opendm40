@@ -803,42 +803,56 @@ impl App {
         }
     }
 
-    /// The digital phosphor: up to DPO_MORE further triggered screens of
-    /// the record `f` was cut from (scope::dpo_next) light their cells
-    /// (scope_dpo::hit, not `main`): a 29 K record holds tens of screens on
-    /// the fast timebases and showed one. Graph column j: the samples
-    /// j * n / GW .. as the shown frame's columns; consecutive bars touch.
+    /// The digital phosphor from the record (scope_dpo.rs): this frame's
+    /// columns as sub-row hits (the codes' own positions, 1/16 row), then
+    /// up to DPO_MORE further triggered screens of the record `f` was cut
+    /// from (scope::dpo_next; not `main`: dark cells only): a 29 K record
+    /// holds tens of screens on the fast timebases and showed one. Graph
+    /// column j: the samples j * n / GW .. as the shown frame's columns;
+    /// consecutive bars touch. Hi-res: the column's mean.
     #[inline(never)] // .cold (link-native.x): the work is min_max / hit
-    fn sp_dpo_more(&mut self, f: &scope::Frame, r0: f32, slope: f32) {
+    fn sp_dpo_hits(&mut self, f: &scope::Frame, r0: f32, slope: f32) {
         const DPO_MORE: usize = 16;
         let h = if self.view == View::DmmScope { 301 - su::COMBINED_TOP } else { 281 };
+        let tau = crate::scope_dpo::DECAY_MS[(self.sp.decay as usize).min(crate::scope_dpo::DECAY_MS.len() - 1)];
+        crate::scope_dpo::begin(h as i16, self.now as u32, tau);
         let n = f.data.len();
         let gw = su::GW as usize;
+        let hires = self.sp.hires;
         let mut w = f.data;
-        for _ in 0..DPO_MORE {
-            let Some(nx) = self.scope.dpo_next(&w) else {
-                break;
-            };
-            let mut prev: Option<(i32, i32)> = None;
+        for k in 0..=DPO_MORE {
+            if k > 0 {
+                let Some(nx) = self.scope.dpo_next(&w) else {
+                    break;
+                };
+                w = nx;
+            }
+            let mut prev: Option<(f32, f32)> = None;
             for j in 0..su::NCOL {
                 let a = j * n / gw;
-                let (cl, ch) = nx.min_max(a, ((j + 1) * n / gw).max(a + 1).min(n));
-                let (r1, r2) = ((r0 + slope * cl as f32) as i32, (r0 + slope * ch as f32) as i32);
-                let (lo, hi) = (r1.min(r2), r1.max(r2));
+                let b = ((j + 1) * n / gw).max(a + 1).min(n);
+                let (lo, hi) = if hires && b - a >= 2 {
+                    let r = r0 + slope * w.mean(a, b);
+                    (r, r)
+                } else {
+                    let (cl, ch) = w.min_max(a, b);
+                    let (r1, r2) = (r0 + slope * cl as f32, r0 + slope * ch as f32);
+                    (r1.min(r2), r1.max(r2))
+                };
                 let (mut x, mut y) = (lo, hi);
                 if let Some((pa, pb)) = prev {
                     x = x.min(pb);
                     y = y.max(pa);
                 }
                 prev = Some((lo, hi));
-                // Off the graph: nothing (trace_fy clamps to its edge rows).
-                if y < 0 || x > 278 {
+                // Off the graph: nothing (row16 clamps to its edge rows).
+                if y < 0.0 || x > 278.0 {
                     continue;
                 }
-                crate::scope_dpo::hit(j, su::trace_fy(h as _, x), su::trace_fy(h as _, y), h as i16, false);
+                crate::scope_dpo::hit(j, crate::scope_dpo::row16(h as _, x), crate::scope_dpo::row16(h as _, y), k == 0);
             }
-            w = nx;
         }
+        crate::scope_dpo::set_fed();
     }
 
     /// The wide graph shown: wanted, in the scope view (not the combined
@@ -1018,7 +1032,7 @@ impl App {
         // screens too (a rare event shows at once).
         if su::graph().dpo != 0 && f.cols.is_none() && n >= scope::COLS {
             crate::prof::enter(crate::prof::DMORE);
-            self.sp_dpo_more(f, r0, slope);
+            self.sp_dpo_hits(f, r0, slope);
             crate::prof::exit(crate::prof::DMORE);
         }
         self.sp_gen_frame(f);
@@ -1073,7 +1087,9 @@ impl App {
         crate::scope_dpo::attach(crate::scope::dpo_tail());
         let dm = if crate::scope_dpo::ENABLED && self.sp.persist >= 4 && ident && !self.scope.rolling() && s.run && self.scope.dpo_mem() { self.sp.persist - 3 } else { 0 };
         if dm != 0 {
-            if fresh {
+            // Fed from the record by sp_frame (sp_dpo_hits); else (the
+            // comparator / sin(x)/x frames) from the whole rows here.
+            if fresh && !crate::scope_dpo::take_fed() {
                 let tau = crate::scope_dpo::DECAY_MS[(self.sp.decay as usize).min(crate::scope_dpo::DECAY_MS.len() - 1)];
                 crate::prof::enter(crate::prof::DFADE);
                 crate::scope_dpo::frame(&g.tr, h as i16, self.now as u32, tau);
