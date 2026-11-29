@@ -27,6 +27,11 @@
 //! brightness grades over the rows, a row next to a lit cell glows at a
 //! quarter (the anti-aliased edge), a thin trace keeps its full level.
 //!
+//! Code: the per-pixel `get_px`, the per-span `hit` and the repaint
+//! bookkeeping in region B; the per-frame `begin` / `decay` and the
+//! per-flush `colours` in region C (link-native.x: the phosphor never runs
+//! with an AD2 stream; their loops stay in the flash cache).
+//!
 //! Memory: NCOL x 70 bytes (two cells a byte, 27 930 B) in the tail of the
 //! scope's record buffer, lent only while the phosphor is shown
 //! (scope::dpo_tail: the rings are 14 K samples shorter then; roll and
@@ -228,6 +233,7 @@ pub fn row16(h: i16, r: f32) -> i32 {
 
 /// A new frame: a frame of another height starts over; every cell decays
 /// by the time since the last frame (`tau` ms, 0: INF). Before its `hit`s.
+#[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 pub fn begin(h: i16, now: u32, tau: u32) {
     let Some(m) = cells() else {
         return;
@@ -247,6 +253,7 @@ pub fn begin(h: i16, now: u32, tau: u32) {
 
 /// Every cell down by `k` / 65536 state steps on average (whole steps at
 /// random: the fraction is the chance of one more).
+#[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 fn decay(m: &mut [u8], s: &mut Dpo, k: u32) {
     for i in 0..su::NCOL {
         for j in 0..PER {
@@ -339,6 +346,7 @@ pub fn take_fed() -> bool {
 /// One fresh frame from whole frame rows (`tr`: CH1's per column, EMPTY:
 /// none; the comparator / sin(x)/x frames and the host tools): `begin`,
 /// then each column's span as hits.
+#[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 pub fn frame(tr: &[(i16, i16); su::NCOL], h: i16, now: u32, tau: u32) {
     begin(h, now, tau);
     for (i, &(a, b)) in tr.iter().enumerate() {
@@ -391,6 +399,7 @@ pub fn done() {
 /// Level -> colour: `heat` false: the trace colour over the graph fill in
 /// 60 steps (level 60 at full colour); true: the heat ramp (blue .. white),
 /// each step between two of its colours blended.
+#[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 pub fn colours(trace: Color, heat: bool) -> [Color; NLV] {
     let mut t = [su::C_FILL; NLV];
     // Blue, azure, cyan, green, yellow, orange, pale yellow, white (owner

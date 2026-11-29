@@ -395,6 +395,10 @@ SECTIONS
         *(.text.*8opendm405scope*9wave_exit*);
         *(.text.*8opendm405scope*9log_begin*);
         *(.text.*8opendm409scope_dpo5clear*);
+        *(.text.*8opendm409scope_dpo5begin*);
+        *(.text.*8opendm409scope_dpo5decay*);
+        *(.text.*8opendm409scope_dpo5frame*);
+        *(.text.*8opendm409scope_dpo7colours*);
         /* The phosphor's further screens of a record: the loops' work is
          * in region B (pack10::min_max, scope_dpo::hit, find_trigger). */
         *(.text.*8opendm405scope*8dpo_next*);
