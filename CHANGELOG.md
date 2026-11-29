@@ -5,6 +5,30 @@ User-facing changes of opendm40 per release. The release workflow
 section named after the tag as the release notes; how to cut a release:
 [firmware/README.md, Releasing](firmware/README.md#releasing).
 
+## Unreleased
+
+### Added
+
+- **Overlay in flash sector 11: +124 KB for rarely used code, without
+  touching the vendor bootloader, the FS-loader or the calibration**
+  (owner). Sector 11 (0x080E0000..0x080FF000) is free apart from the stock
+  app's boot word, and the FS-loader erases it at every install, so
+  opendm40 programs it itself: at every start the overlay there is used
+  when it belongs to the installed firmware and its CRC holds, else it is
+  programmed from `_DM40OVL.BIN` on the SPI disk. The release now has two
+  files: `dm40_opendm40_v….bin` (the update file, as before: for the stock
+  firmware and the recovery) and **`opendm40_v….bin`** (the same plus the
+  overlay: copy it to the meter's USB disk or upload it with `DBG:UPLOAD`;
+  opendm40 cuts it into `DM40FW.BIN` and `_DM40OVL.BIN`; the vendor
+  FS-loader never takes this name). The gallery is the first part moved
+  there (17 KB of region C freed); without the overlay the menu says
+  "Needs the full update file". Settings > Device shows the overlay's
+  state.
+
+Кратко: оверлей в секторе 11 (+124 КБ под редкий код, загрузчики и
+калибровка не трогаются); полный файл `opendm40_v….bin`; галерея перенесена
+в оверлей.
+
 ## v0.4.29-S2084 (2026-11-29)
 
 ### Added
