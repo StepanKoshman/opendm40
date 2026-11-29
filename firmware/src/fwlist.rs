@@ -44,12 +44,14 @@ const K0: Kept = Kept { n: 0, ver: [0; 12], ovl: false, cur: false };
 struct St {
     k: [Kept; MAX],
     nk: usize,
-    /// Selected row (1.. = kept index + 1) and whether for a delete.
-    sel: Option<(usize, bool)>,
-    err: Option<&'static str>,
+    /// Selected row (1.. = kept index + 1; 0 none) and whether for a
+    /// delete. (All-zero initial value: .bss, not a .data image in region B.)
+    sel: usize,
+    del: bool,
+    err: bool,
 }
 
-static mut ST: St = St { k: [K0; MAX], nk: 0, sel: None, err: None };
+static mut ST: St = St { k: [K0; MAX], nk: 0, sel: 0, del: false, err: false };
 
 fn st() -> &'static mut St {
     unsafe { &mut *core::ptr::addr_of_mut!(ST) }
@@ -182,8 +184,8 @@ fn scan(dev: &mut dyn BlockDevice) -> Option<()> {
 #[inline(never)] // region D: never inlined into a region B caller
 pub fn open() {
     let s = st();
-    s.sel = None;
-    s.err = scan(crate::upload::spi()).is_none().then_some("Disk read error");
+    s.sel = 0;
+    s.err = scan(crate::upload::spi()).is_none();
 }
 
 fn label(k: &Kept) -> &str {
@@ -203,16 +205,19 @@ pub fn draw() {
     vals[0] = crate::ident::VERSION;
     for (i, k) in s.k[..s.nk].iter().enumerate() {
         names[i + 1] = label(k);
-        vals[i + 1] = match s.sel {
-            Some((r, false)) if r == i + 1 => "Install? Tap again",
-            Some((r, true)) if r == i + 1 => "Delete? Tap again",
-            _ if k.cur => "(installed)",
-            _ => "",
+        vals[i + 1] = if s.sel == i + 1 {
+            if s.del { "Delete? Tap again" } else { "Install? Tap again" }
+        } else if k.cur {
+            "(installed)"
+        } else {
+            ""
         };
     }
     let n = 1 + s.nk;
     crate::ui::list_page("Versions", &names[..n], &vals[..n]);
-    if s.nk == 0 {
+    if s.err {
+        crate::ui::list_note("Disk read error");
+    } else if s.nk == 0 {
         crate::ui::list_note("Each install keeps the version it replaces here");
     }
 }
@@ -226,9 +231,9 @@ pub fn touch(y: u16, long: bool) -> Out {
     if r == 0 {
         return Out::None;
     }
-    match s.sel {
-        Some((sr, del)) if sr == r && !long => {
-            s.sel = None;
+    match (s.sel, s.del) {
+        (sr, del) if sr == r && !long => {
+            s.sel = 0;
             let k = s.k[r - 1];
             let res = if del { delete(crate::upload::spi(), k.n) } else { install(crate::upload::spi(), k.n) };
             open();
@@ -240,7 +245,8 @@ pub fn touch(y: u16, long: bool) -> Out {
             }
         }
         _ => {
-            s.sel = Some((r, long));
+            s.sel = r;
+            s.del = long;
             draw();
             Out::None
         }
