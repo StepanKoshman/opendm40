@@ -376,11 +376,15 @@ fn end_inner(dev: &mut dyn BlockDevice) -> R<(u32, u32)> {
 }
 
 /// A firmware file copied onto the USB volume (vwrite.rs): its data is
-/// already in the free clusters `cl` (file order, verified by the caller);
-/// every other dm40*.bin in the root is deleted (fatren::delete_updates),
-/// then the chain and the entry DM40FW.BIN as at END.
-pub fn commit_on(dev: &mut dyn BlockDevice, cl: &[u16], size: u32) -> R<()> {
-    if cl.is_empty() || cl.len() > MAXCL || !(128..=MAX).contains(&size) || (size as usize).div_ceil(BLK) != cl.len() {
+/// already in the free clusters `cl` (file order, verified by the caller,
+/// the update part `main` bytes: the whole file, or a full file's update
+/// part before its overlay, ovl.rs); every other dm40*.bin in the root is
+/// deleted (fatren::delete_updates), a full file's overlay becomes
+/// _DM40OVL.BIN (the old one deleted), then the chain and the entry
+/// DM40FW.BIN as at END.
+pub fn commit_on(dev: &mut dyn BlockDevice, cl: &[u16], size: u32, main: u32) -> R<()> {
+    let nm = (main as usize).div_ceil(BLK);
+    if cl.is_empty() || cl.len() > MAXCL || !(128..=MAX_FULL).contains(&size) || (size as usize).div_ceil(BLK) != cl.len() || !(128..=MAX).contains(&main) || main > size || (main < size && cl.len() <= nm) {
         return Err("Illegal parameter value");
     }
     let [buf, tmp, _] = diskbuf::blocks();
@@ -394,7 +398,11 @@ pub fn commit_on(dev: &mut dyn BlockDevice, cl: &[u16], size: u32) -> R<()> {
     if v.spc != 1 {
         return Err(E_IO); // one 4 KiB block per cluster (the stock disk)
     }
-    let r = link_and_enter(dev, &v, cl, size, &NAME, 0x20);
+    let mut r = Ok(());
+    if main < size {
+        r = delete_root(dev, &v, &crate::ovl::NAME).and_then(|_| link_and_enter(dev, &v, &cl[nm..], size - (nm * BLK) as u32, &crate::ovl::NAME, 0x20));
+    }
+    let r = r.and_then(|_| link_and_enter(dev, &v, &cl[..nm], main, &NAME, 0x20));
     #[cfg(feature = "vdisk")]
     crate::dlog::set_stale();
     r

@@ -83,14 +83,15 @@ use crate::vdisk::{self, Owner, BS, CB, DATA_START, FAT_SECS, FAT_START, ID, ROO
 const NREC: usize = 10;
 /// Host FAT entries (cluster -> value).
 const NPAIR: usize = 40;
-/// Staged clusters: one firmware file (upload::MAX, 20) and the hosts' own
-/// directories / files (a Linux trash: 3 + 1 per file moved there).
-const NST: usize = 28;
+/// Staged clusters: one firmware file (upload::MAX_FULL, a full file with
+/// the overlay: 24) and the hosts' own directories / files (a Linux trash:
+/// 3 + 1 per file moved there).
+const NST: usize = 32;
 const BLK: usize = 4096;
 /// Volume sectors per SPI block, SPI blocks per volume cluster.
 const SPB: u32 = (BLK / BS) as u32;
 const BPC: usize = CB as usize / BLK;
-const _: () = assert!((NST as u32 - 1) * CB >= crate::upload::MAX && SPC <= 64);
+const _: () = assert!((NST as u32 - 8) * CB >= crate::upload::MAX_FULL && SPC <= 64);
 /// A lockless host: the session ends this long after its last write.
 pub const QUIET_MS: u64 = 60_000;
 /// A staging with no new data for this long and no complete file is
@@ -581,8 +582,10 @@ fn set_pair(c: u32, v: u16) {
 
 /// 8.3 name DM40*.BIN (any case: Linux's "dm40fw.bin" is the 8.3 name with
 /// the lower-case flags; a long name's alias keeps the first characters).
+/// Also OPENDM*.BIN: the full file opendm40_v<ver>.bin (ovl.rs), whose
+/// name the vendor FS-loader never takes.
 fn update_name(e: &[u8]) -> bool {
-    e[..4].eq_ignore_ascii_case(b"DM40") && e[8..11].eq_ignore_ascii_case(b"BIN")
+    (e[..4].eq_ignore_ascii_case(b"DM40") || e[..6].eq_ignore_ascii_case(b"OPENDM")) && e[8..11].eq_ignore_ascii_case(b"BIN")
 }
 
 /// A cluster the host may own: free in the model, freed or taken by it.
@@ -690,7 +693,7 @@ fn rec_ok(idx: usize, d: &[u8], base: usize) -> bool {
     }
     let mut nm = [0u8; 32];
     let n = long_name(idx, d, base, &mut nm);
-    housekeeping(&nm[..n]) || (h[11] & 0x10 == 0 && update_name(h) && le32o(h, 0x1C) <= crate::upload::MAX)
+    housekeeping(&nm[..n]) || (h[11] & 0x10 == 0 && update_name(h) && le32o(h, 0x1C) <= crate::upload::MAX_FULL)
 }
 
 fn root(s: u32, d: &[u8], g: &[u8]) -> R {
@@ -1170,15 +1173,24 @@ fn crc16_upd(mut c: u16, data: &[u8]) -> u16 {
     c
 }
 
-/// Check the staged file (decoded: the loader's header test, word1 = size -
-/// 12, the body CRC-16 = word2's low half with the 12 marker bytes at body
-/// 0x4000 excluded, no hazardous last block).
+/// Check the staged file (decoded: the loader's header test, the body
+/// CRC-16 = word2's low half with the 12 marker bytes at body 0x4000
+/// excluded, no hazardous last block). The update part ends at 12 + word1:
+/// the file itself (word1 = size - 12), or a full file (ovl.rs): 0xFF to the
+/// next 4 KiB, then the overlay image, raw, whose header names this update
+/// and whose CRC-32 holds. Some(update part's size) when it passes.
 #[inline(never)] // .cold (link-native.x): after a host write session
-fn check(chain: &[u8], size: u32) -> bool {
+fn check(chain: &[u8], size: u32) -> Option<u32> {
     let mut h = [0u8; 12];
     let mut crc = 0xFFFFu16;
     let mut sec = [0u8; BS];
     let mut off = 0u32;
+    // The update part's end (from word1 once the header is in), the
+    // overlay's start, its header and running CRC-32.
+    let mut main = size;
+    let mut ovl = u32::MAX;
+    let mut oh = [0u8; 20];
+    let mut oc = !0u32;
     for &i in chain {
         let c = w().st[i as usize].c as u32;
         for s in 0..SPC {
@@ -1190,10 +1202,21 @@ fn check(chain: &[u8], size: u32) -> bool {
             crate::wdt::kick_if_feeding();
             let len = (size - off).min(BS as u32) as usize;
             for (q, blk) in sec[..len].chunks_mut(128).enumerate() {
-                if !decode_block(blk) {
-                    return false;
-                }
                 let f0 = off + (q * 128) as u32;
+                if f0 >= main {
+                    for (t, &b) in blk.iter().enumerate() {
+                        let f = f0 + t as u32;
+                        if f >= ovl + 32 {
+                            oc = crate::calbackup::crc32_upd(oc, &[b]);
+                        } else if f >= ovl && f < ovl + 20 {
+                            oh[(f - ovl) as usize] = b;
+                        }
+                    }
+                    continue;
+                }
+                if !decode_block(blk) {
+                    return None;
+                }
                 for (t, &b) in blk.iter().enumerate() {
                     let f = f0 + t as u32;
                     if f < 12 {
@@ -1202,23 +1225,32 @@ fn check(chain: &[u8], size: u32) -> bool {
                         crc = crc16_upd(crc, &[b]);
                     }
                 }
+                if f0 == 0 {
+                    main = (12 + le32o(&h, 4)).min(size);
+                    ovl = (main as usize).div_ceil(BLK) as u32 * BLK as u32;
+                }
             }
             off += len as u32;
         }
     }
-    let ok = crate::fatren::header_valid(&h) && le32o(&h, 4) == size - 12 && le32o(&h, 8) & 0xFFFF == crc as u32;
+    let mut ok = crate::fatren::header_valid(&h) && le32o(&h, 4) == main - 12 && le32o(&h, 8) & 0xFFFF == crc as u32;
+    if ok && size > main {
+        let o = crate::ovl::words(&oh);
+        let m = [0, main - 12, le32o(&h, 8)];
+        ok = size >= ovl + 32 && crate::ovl::hdr_ok(&o, &m) && o[1] == size - ovl - 32 && !oc == o[2];
+    }
     #[cfg(target_os = "none")]
     if ok {
         crate::boot::note_update(&h);
     }
-    ok
+    ok.then_some(main)
 }
 
 /// Check, then link the staged SPI clusters as DM40FW.BIN (upload.rs).
 #[inline(never)] // .cold (link-native.x): after a host write session
 fn finalize(dev: &mut dyn BlockDevice, chain: &[u8], size: u32) {
     let w = w();
-    let ok = check(chain, size) && commit(dev, chain, size);
+    let ok = check(chain, size).is_some_and(|main| commit(dev, chain, size, main));
     if ok {
         // Earlier committed files were deleted by the commit: reads zeros.
         for (i, x) in w.st.iter_mut().enumerate() {
@@ -1240,10 +1272,10 @@ fn finalize(dev: &mut dyn BlockDevice, chain: &[u8], size: u32) {
 }
 
 #[inline(never)] // .cold (link-native.x): after a host write session
-fn commit(dev: &mut dyn BlockDevice, chain: &[u8], size: u32) -> bool {
+fn commit(dev: &mut dyn BlockDevice, chain: &[u8], size: u32, main: u32) -> bool {
     let w = w();
     let nb = (size as usize).div_ceil(BLK);
-    let mut cl = [0u16; crate::upload::MAX as usize / BLK + 1];
+    let mut cl = [0u16; crate::upload::MAX_FULL as usize / BLK + 1];
     if nb > cl.len() {
         return false;
     }
@@ -1307,7 +1339,7 @@ fn commit(dev: &mut dyn BlockDevice, chain: &[u8], size: u32) -> bool {
         }
         cl[b] = w.st[i].blk[j];
     }
-    crate::upload::commit_on(dev, &cl[..nb], size).is_ok()
+    crate::upload::commit_on(dev, &cl[..nb], size, main).is_ok()
 }
 
 /// The host session ended (Allow, bus reset, or a lockless host's quiet
