@@ -1783,18 +1783,10 @@ fn run(mut clk: Clock, app: &'static mut app::App) -> ! {
             // Host writes on the volume (vwrite.rs): a delete's SPI part, a
             // firmware file's check + commit; Yes in its dialog = DBG:UPDATE.
             vwrite::poll(now, logger.disk_writes_blocked() || fastlog::holds_disk());
-            if vwrite::take_install() && reset_at.is_none() {
-                // The version it replaces goes to the list first
-                // (fwlist.rs, overlay: only with a valid one; ~10 s).
-                if crate::ovl::ok() {
-                    keep_running();
-                }
-                if boot::enter_loader_update() {
-                    reset_at = Some(now + 50);
-                }
-            }
-            // A kept version made the next install (fwlist.rs).
-            if crate::ovl::take_install() && reset_at.is_none() && boot::enter_loader_update() {
+            // Yes in the USB disk's install question, or a kept version
+            // made the next install (fwlist.rs): `install_now` (region C).
+            let usb_yes = vwrite::take_install();
+            if (usb_yes | crate::ovl::take_install()) && reset_at.is_none() && install_now(usb_yes) {
                 reset_at = Some(now + 50);
             }
             if dlog::gen() != vd_gen {
@@ -2583,13 +2575,18 @@ fn panic(_info: &PanicInfo) -> ! {
 // DBG:RECOVER set the backup-SRAM request word LOADER_MAGIC and reset; the
 // shim then drives PA2 low and jumps to the ROM (boot::loader_pa2): the same
 // screen, the marker untouched.
-/// vwrite's Yes: keep the running version (fwlist.rs) unless the disk is
-/// busy; an error (list full, disk) does not stop the install.
+/// An on-meter install: after the USB disk's Yes (`usb_yes`) the running
+/// version goes to the list first (fwlist.rs, overlay: only with a valid
+/// one, the disk not busy; ~10 s; an error such as a full list does not
+/// stop the install); then the loader marker is zeroed as by DBG:UPDATE.
+/// True: reset now.
+#[cfg(feature = "vdisk")]
 #[inline(never)]
-fn keep_running() {
-    if !upload::busy() && !screenshot::busy() && !csvlog::writing() && !fastlog::holds_disk() {
+fn install_now(usb_yes: bool) -> bool {
+    if usb_yes && crate::ovl::ok() && !upload::busy() && !screenshot::busy() && !csvlog::writing() && !fastlog::holds_disk() {
         let _ = crate::fwlist::keep_running(upload::spi());
     }
+    boot::enter_loader_update()
 }
 
 mod board;
