@@ -1390,15 +1390,10 @@ fn test_current_label(mode: u8, range: i8, on: bool, null: bool) {
     } else {
         (i * 1e9, " nA")
     };
-    let mut b = [0u8; 16];
     // The experimental 600 Mohm says so, in the reading's colour.
     let exp = crate::dmm::is_ohm600(mode, range);
-    let mut t = crate::scope_ui::Txt::new(if exp { "EXP  I " } else { "I " });
-    t.push(crate::dmm::format(&mut b, v, if v.abs() < 1.0 { 2 } else if v.abs() < 10.0 { 1 } else { 0 }));
-    t.push(u);
-    sf::label(sf::F14, OHM_I_RECT, t.as_str(), if exp { VALUE } else { DIM }, BG, 1, 1);
+    let w = small_num(OHM_I_RECT, if exp { "EXP  I " } else { "I " }, v, if v.abs() < 1.0 { 2 } else if v.abs() < 10.0 { 1 } else { 0 }, u, if exp { VALUE } else { DIM }, 1);
     if null && mode == 10 && !exp {
-        let w = sf::text_width(sf::F14, t.as_str(), 1);
         sf::label(sf::F14, rect(OHM_I_RECT.x + w + 12, OHM_I_RECT.y, OHM_I_RECT.w - w - 12, OHM_I_RECT.h), "NULL", VALUE, BG, 1, 1);
     }
 }
@@ -1417,11 +1412,29 @@ fn sensor_i_label(i: f32) {
         return;
     }
     let (v, u) = if i >= 0.2e-3 { (i * 1e3, " mA") } else if i >= 0.2e-6 { (i * 1e6, " uA") } else { (i * 1e9, " nA") };
-    let mut t = crate::scope_ui::Txt::new("I ");
+    small_num(b, "I ", v, if v < 1.0 { 2 } else if v < 10.0 { 1 } else { 0 }, u, DIM, 4);
+}
+
+/// `pre` + `v` with `dec` decimals + `unit` in F14 letter-spaced 1 on the
+/// page background, aligned `align` in `b`; its width. (Shared by the test
+/// current, the sensor current and, on the bar, the temperature.)
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+fn small_num(b: sf::Rect, pre: &str, v: f32, dec: u8, unit: &str, fg: Color, align: u8) -> i16 {
+    small_num_bg(b, pre, v, dec, unit, fg, BG, align)
+}
+
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+fn small_num_bg(b: sf::Rect, pre: &str, v: f32, dec: u8, unit: &str, fg: Color, bg: Color, align: u8) -> i16 {
+    let mut t = crate::scope_ui::Txt::new(pre);
     let mut n = [0u8; 16];
-    t.push(crate::dmm::format(&mut n, v, if v < 1.0 { 2 } else if v < 10.0 { 1 } else { 0 }));
-    t.push(u);
-    sf::label(sf::F14, b, t.as_str(), DIM, BG, 4, 1);
+    if !v.is_nan() {
+        t.push(crate::dmm::format(&mut n, v, dec));
+    }
+    t.push(unit);
+    sf::label(sf::F14, b, t.as_str(), fg, bg, align, 1);
+    sf::text_width(sf::F14, t.as_str(), 1)
 }
 
 /// The sensor current's box: right-aligned with the sensor name's chip,
@@ -1647,21 +1660,16 @@ fn bar_temp_key() -> u64 {
 #[inline(never)]
 #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 fn bar_temp(key: u64) {
-    let mut t = crate::scope_ui::Txt::EMPTY;
     let c = f32::from_bits((key >> 8) as u32);
-    if key & 4 != 0 {
-        // Off: a grey degree sign, the place to tap to turn it on.
-        t.push(if key & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
-    } else if c.is_finite() {
-        let v = if key & 2 != 0 { c * 1.8 + 32.0 } else { c };
-        let d = (v * 10.0 + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
-        let mut b = [0u8; 16];
-        // 0.1 degree from 0 to 99.9, else whole degrees (a minus sign or a
-        // third digit leaves no room for the tenths).
-        t.push(if (0..1000).contains(&d) { crate::dmm::format(&mut b, d as f32 / 10.0, 1) } else { crate::dmm::format(&mut b, (d / 10) as f32, 0) });
-        t.push(if key & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
-    }
-    sf::label(sf::F14, rect(T_X, 1, T_W, 32), t.as_str(), if key & 5 != 0 { DIM } else { STATUS_FG }, BAR, 4, 1);
+    let f = key & 2 != 0;
+    let u = if f { "\u{2109}" } else { "\u{2103}" };
+    // Off: a grey degree sign, the place to tap to turn it on.
+    let v = if key & 4 != 0 || !c.is_finite() { f32::NAN } else if f { c * 1.8 + 32.0 } else { c };
+    // 0.1 degree from 0 to 99.9, else whole degrees (a minus sign or a
+    // third digit leaves no room for the tenths).
+    let dec = (0.0..99.95).contains(&v) as u8;
+    let u = if v.is_nan() && key & 4 == 0 { "" } else { u };
+    small_num_bg(rect(T_X, 1, T_W, 32), "", v, dec, u, if key & 5 != 0 { DIM } else { STATUS_FG }, BAR, 4);
 }
 
 /// FR-06 verdict badge (meter::V_*): a pill between the digits and the
