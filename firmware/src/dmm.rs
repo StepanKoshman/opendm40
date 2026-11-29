@@ -4136,6 +4136,8 @@ impl Dmm {
     /// the p8clr rows) as Isc * Rref / (Rref + R); inferred (see the
     /// temperature notes). None for the thermocouple and on r6 (no
     /// measured current).
+    /// (Not inlined: App::tick calls it every pass, region B.)
+    #[inline(never)]
     pub fn t_excitation(&self) -> Option<(i8, f32, f32, f32)> {
         if self.t_sensor == 0 {
             return None;
