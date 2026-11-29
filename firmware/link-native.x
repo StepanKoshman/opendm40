@@ -641,7 +641,7 @@ ASSERT(__image_end <= 0x080A0000, "image reaches the FS-loader at 0x080A0000");
 /* Region C budget: >= 4 KiB free below 0x080A0000 (build.sh warns below
  * 8 KiB). C grows by whole moved functions (0.3..5 KB each);
  * 4 KiB still takes one more small move after the warning. */
-ASSERT(0x080A0000 - __image_end >= 2K, "less than 3 KiB of region C (.cold) free below 0x080A0000: cut code or move .cold code back to region B");
+ASSERT(0x080A0000 - __image_end >= 2560, "less than 2.5 KiB of region C (.cold) free below 0x080A0000: cut code or move .cold code back to region B");
 /* Memory budgets (2026-10-22 memory rework; the numbers then, ad2-isr (the
  * default) / without it: static worst stack path 21 760 / 21 396 B, stack
  * 46 620 / 46 688 B, SRAM free 12 856 / 13 040 B, region B free 24 508 /
@@ -654,8 +654,9 @@ ASSERT(0x080A0000 - __image_end >= 2K, "less than 3 KiB of region C (.cold) free
  *   emulator 2026-10-21, + 16 KiB.)
  *   SRAM: >= 8 KiB free above .sram_bss (the last SRAM section) for DMA
  *   descriptors / buffers still to come.
- *   Region C: >= 3 KiB free below 0x080A0000 (4 KiB until 2026-11-28, the
- *   owner gave 1 KiB to the DMM temperature correction; build.sh warns below 8 KiB;
+ *   Region C: >= 2.5 KiB free below 0x080A0000 (4 KiB until 2026-11-28, the
+ *   owner gave 1 KiB to the DMM temperature correction, 0.5 KiB more on
+ *   2026-11-29 to the sensor current and the bar temperature; build.sh warns below 8 KiB;
  *   nothing above 0x080A0000 is within the update file's reach).
  *   Region B: >= 6 KiB free below 0x08080000 (8 KiB until 2026-11-28: the
  *   owner gave 1 KiB of the reserve to the phosphor's per-row shape, the

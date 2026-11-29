@@ -124,7 +124,7 @@ if bfree < 16384:
 # Region C (.cold, slow flash; the .data load image is in B) ends at the FS-loader:
 # the update file cannot reach above 0x080A0000 (docs/native-boot.md "Memory budget").
 cfree = END - syms['__image_end']
-print("  region C free    = %d bytes (.cold below 0x080A0000; link fails below 3 KiB)" % cfree)
+print("  region C free    = %d bytes (.cold below 0x080A0000; link fails below 2.5 KiB)" % cfree)
 if cfree < 8192:
     open(sys.argv[3] + '/regionc.warn', 'w').write('%d\n' % cfree)
 print("  SRAM free        = %d bytes (above .sram_bss; >= 8 KiB)" % (0x20030000 - syms['__sram_bss_end']))
@@ -275,7 +275,7 @@ if [ -f $TDIR/regionb.warn ]; then
     } >&2
 fi
 # Region C (.cold, 0x08080000..0x080A0000) below 8 KiB free: the same kind of
-# banner (the link fails below 3 KiB). The FS-loader writes the update body
+# banner (the link fails below 2.5 KiB). The FS-loader writes the update body
 # only to 0x08004000..0x080A0000; above are the FS-loader, boot data and
 # calibration (docs/native-boot.md "Flash outside the image").
 if [ -f $TDIR/regionc.warn ]; then
@@ -284,7 +284,7 @@ if [ -f $TDIR/regionc.warn ]; then
         echo
         echo "################################################################################"
         echo "## build.sh: WARNING: region C (.cold, slow flash) has only $c bytes free (< 8 KiB)"
-        echo "## The link fails below 3 KiB. The image may not reach 0x080A0000 (FS-loader)."
+        echo "## The link fails below 2.5 KiB. The image may not reach 0x080A0000 (FS-loader)."
         echo "## Cut code, or move .cold code back to region B while B has room (only what"
         echo "## B's budget allows); see docs/native-boot.md \"Memory budget\"."
         echo "################################################################################"

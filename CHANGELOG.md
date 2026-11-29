@@ -22,6 +22,9 @@ section named after the tag as the release notes; how to cut a release:
   The sensor is never read at 30 V or more (or OL), so a hazardous voltage
   is never shown up to 2.5 s late.
 
+- Memory reserve of region C 2.5 KiB (was 3), by the owner's earlier
+  decision to give the reserves to these features.
+
 ### Fixed
 
 - **DMM: the status bar temperature in Ω** (owner: −90…−100 °C after
