@@ -59,8 +59,6 @@ pub const WORDS: usize = 83;
 /// The DMM temperature correction (10 words).
 pub const W_TCOR: usize = 73;
 const V13_WORDS: usize = 81;
-/// The DMM temperature correction (8 words).
-pub const W_TCOR: usize = 73;
 const V12_WORDS: usize = 73;
 const V11_WORDS: usize = 70;
 /// The scope's zero calibration (3 words; a preference).
