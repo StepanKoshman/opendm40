@@ -190,35 +190,35 @@ pub fn open() {
 
 fn label(k: &Kept) -> &str {
     if !k.ovl {
-        return "update file";
+        return crate::ovl_str!("update file");
     }
     let n = k.ver.iter().position(|&c| c == 0 || c == 0xFF).unwrap_or(12);
-    core::str::from_utf8(&k.ver[..n]).unwrap_or("?")
+    core::str::from_utf8(&k.ver[..n]).unwrap_or(crate::ovl_str!("?"))
 }
 
 #[inline(never)] // region D: never inlined into a region B caller
 pub fn draw() {
     let s = st();
-    let mut names: [&str; MAX + 1] = [""; MAX + 1];
-    let mut vals: [&str; MAX + 1] = [""; MAX + 1];
-    names[0] = "Installed";
+    let mut names: [&str; MAX + 1] = [crate::ovl_str!(""); MAX + 1];
+    let mut vals: [&str; MAX + 1] = [crate::ovl_str!(""); MAX + 1];
+    names[0] = crate::ovl_str!("Installed");
     vals[0] = crate::ident::VERSION;
     for (i, k) in s.k[..s.nk].iter().enumerate() {
         names[i + 1] = label(k);
         vals[i + 1] = if s.sel == i + 1 {
-            if s.del { "Delete? Tap again" } else { "Install? Tap again" }
+            if s.del { crate::ovl_str!("Delete? Tap again") } else { crate::ovl_str!("Install? Tap again") }
         } else if k.cur {
-            "(installed)"
+            crate::ovl_str!("(installed)")
         } else {
-            ""
+            crate::ovl_str!("")
         };
     }
     let n = 1 + s.nk;
-    crate::ui::list_page("Versions", &names[..n], &vals[..n]);
+    crate::ui::list_page(crate::ovl_str!("Versions"), &names[..n], &vals[..n]);
     if s.err {
-        crate::ui::list_note("Disk read error");
+        crate::ui::list_note(crate::ovl_str!("Disk read error"));
     } else if s.nk == 0 {
-        crate::ui::list_note("Each install keeps the version it replaces here");
+        crate::ui::list_note(crate::ovl_str!("Each install keeps the version it replaces here"));
     }
 }
 
@@ -254,7 +254,7 @@ pub fn touch(y: u16, long: bool) -> Out {
 }
 
 fn busy() -> Option<&'static str> {
-    (crate::upload::busy() || crate::screenshot::busy() || crate::csvlog::writing() || crate::fastlog::holds_disk()).then_some("Disk busy")
+    (crate::upload::busy() || crate::screenshot::busy() || crate::csvlog::writing() || crate::fastlog::holds_disk()).then_some(crate::ovl_str!("Disk busy"))
 }
 
 /// Delete kept version `n` (both files). Ok(false): stay on the page.
@@ -262,7 +262,7 @@ fn delete(dev: &mut dyn BlockDevice, n: u16) -> Result<bool, &'static str> {
     if let Some(e) = busy() {
         return Err(e);
     }
-    let v = vol(dev).ok_or("Disk error")?;
+    let v = vol(dev).ok_or(crate::ovl_str!("Disk error"))?;
     crate::upload::delete_root(dev, &v, &name(n, b"OVL"))?;
     crate::upload::delete_root(dev, &v, &name(n, b"BIN"))?;
     Ok(false)
@@ -274,9 +274,9 @@ fn install(dev: &mut dyn BlockDevice, n: u16) -> Result<bool, &'static str> {
     if let Some(e) = busy() {
         return Err(e);
     }
-    crate::ui::list_note("Saving the installed version...");
+    crate::ui::list_note(crate::ovl_str!("Saving the installed version..."));
     keep_running(dev)?;
-    let v = vol(dev).ok_or("Disk error")?;
+    let v = vol(dev).ok_or(crate::ovl_str!("Disk error"))?;
     // Its update header (for the boot tag, boot::note_update).
     let mut start = 0;
     each_root(dev, &v, &mut |e| {
@@ -286,16 +286,16 @@ fn install(dev: &mut dyn BlockDevice, n: u16) -> Result<bool, &'static str> {
         }
         true
     });
-    let h = crate::fatren::header_of(&first_block(dev, &v, start).ok_or("Disk error")?[..]);
+    let h = crate::fatren::header_of(&first_block(dev, &v, start).ok_or(crate::ovl_str!("Disk error"))?[..]);
     if !crate::fatren::header_valid(&h) {
-        return Err("Not an update file");
+        return Err(crate::ovl_str!("Not an update file"));
     }
     let [buf, tmp, _] = crate::diskbuf::blocks();
-    crate::fatren::delete_updates(dev, buf, tmp).ok_or("Disk error")?;
+    crate::fatren::delete_updates(dev, buf, tmp).ok_or(crate::ovl_str!("Disk error"))?;
     crate::upload::delete_root(dev, &v, &crate::ovl::NAME)?;
     crate::upload::rename_root(dev, &v, &name(n, b"OVL"), &crate::ovl::NAME)?;
     if !crate::upload::rename_root(dev, &v, &name(n, b"BIN"), &crate::upload::NAME)? {
-        return Err("Disk error");
+        return Err(crate::ovl_str!("Disk error"));
     }
     crate::boot::note_update(&h);
     crate::ovl::request_install();
@@ -307,18 +307,18 @@ fn install(dev: &mut dyn BlockDevice, n: u16) -> Result<bool, &'static str> {
 /// on-meter install (vwrite's Yes, `install`).
 #[inline(never)] // region D: never inlined into a region B caller
 pub fn keep_running(dev: &mut dyn BlockDevice) -> Result<(), &'static str> {
-    scan(dev).ok_or("Disk error")?;
+    scan(dev).ok_or(crate::ovl_str!("Disk error"))?;
     let s = st();
     if s.k[..s.nk].iter().any(|k| k.cur) {
         return Ok(());
     }
     if s.nk >= MAX {
-        return Err("Version list full");
+        return Err(crate::ovl_str!("Version list full"));
     }
     #[cfg(target_os = "none")]
     {
         let flash = unsafe { core::slice::from_raw_parts(crate::calbackup::FW_BASE as *const u8, crate::calbackup::FW_MAX_BODY) };
-        let fw = crate::calbackup::FwFile::from_flash(flash).ok_or("No valid image")?;
+        let fw = crate::calbackup::FwFile::from_flash(flash).ok_or(crate::ovl_str!("No valid image"))?;
         let n = crate::calbackup::free_number(dev, b"_FW", b"BIN").ok_or("Disk error")?;
         if crate::ovl::ok() {
             let h = crate::ovl::words(unsafe { core::slice::from_raw_parts(crate::ovl::BASE as *const u8, 20) });
@@ -334,7 +334,7 @@ fn ok(r: crate::calbackup::Result) -> Result<(), &'static str> {
     use crate::calbackup::Status::*;
     match r.status {
         Written | Present => Ok(()),
-        NoSpace => Err("Disk full"),
-        _ => Err("Disk error"),
+        NoSpace => Err(crate::ovl_str!("Disk full")),
+        _ => Err(crate::ovl_str!("Disk error")),
     }
 }

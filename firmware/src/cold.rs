@@ -27,6 +27,27 @@ macro_rules! cold_str {
     }};
 }
 
+/// A string literal in the overlay (region D, `.rodata.ovl`, ovl.rs): as
+/// `cold_str!`, for text that only region D code reads.
+#[macro_export]
+macro_rules! ovl_str {
+    ($s:literal) => {{
+        #[cfg_attr(target_os = "none", link_section = ".rodata.ovl")]
+        static S: [u8; $s.len()] = {
+            let b = $s.as_bytes();
+            let mut a = [0u8; $s.len()];
+            let mut i = 0;
+            while i < b.len() {
+                a[i] = b[i];
+                i += 1;
+            }
+            a
+        };
+        // A literal's bytes: UTF-8.
+        unsafe { core::str::from_utf8_unchecked(&S) }
+    }};
+}
+
 /// `*dst = VALUE` (a `const` of type `T`) with the value's bytes in region
 /// C (`.rodata.cold`, see `cold_str!`): a constant struct assigned at run
 /// time is copied from an anonymous constant in region B otherwise. For
