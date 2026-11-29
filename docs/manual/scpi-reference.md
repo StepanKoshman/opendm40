@@ -447,14 +447,20 @@ internal sensor (the cold junction's), k per range.
 | `TCORrection[:STATe][?]` | `ON`, `OFF`, `1`, `0` | `1` or `0` | both |
 | `TCORrection:VOLTage[?]` | `<range V>,<ppm/C>`; the query `<range V>` | `-4.500000E+01` | both |
 | `TCORrection:RESistance[?]` | `<range ohm>,<ppm/C>`; the query `<range ohm>` | `+1.200000E+01` | both |
+| `TCORrection:SHUNt[?]` | `<i>,<value>`; the query `<i>` | `+1.870000E+01` | both |
 | `TCORrection:T0[?]` | T0 in C, -40 .. 85 | `+2.500000E+01` | both |
 | `TCORrection:TEMPerature?` | | `<sensor C>,<age s>` (`+9.9E37` never read) | both |
-| `TCORrection:ALL?` | | `<state>,<T0>,` then 14 coefficients | both |
+| `TCORrection:ALL?` | | `<state>,<T0>,` then 14 coefficients and the 4 shunt values | both |
 
 - Ranges: DC `0.06`, `0.6`, `6`, `60`, `600`, `1000` V; Ω `60` .. `60E6`
   by decade and `600E6`. The coefficient is signed, in 0.1 ppm/°C steps,
   ±3000; 0 = no correction on that range. `ALL?` lists 60 mV, 600 mV,
   6 .. 1000 V, 60 Ω .. 60 MΩ, 600 MΩ.
+- `SHUNt` ([the 10 A shunt's heating](README.md#heating-of-the-10-a-shunt),
+  DC / AC A on the A jack, with the state `ON`): `<i>` 0 Kf in ppm/A², 1
+  the fast time constant in s, 2 Ks in ppm (the slow part's steady value
+  at 10 A), 3 the slow time constant in s; the reading / (1 − 10⁻⁶ (Kf F +
+  Ks S)), F → I², S → (I / 10 A)⁵. 0 = no correction (the default).
 - Kept over a power-off (a preference). `ON` also in Settings >
   Multimeter > Temp correction.
 - The sensor is read once a minute in those functions while the

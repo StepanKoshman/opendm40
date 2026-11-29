@@ -986,6 +986,29 @@ correction or the [status bar](#the-status-bar) temperature is on: about
 coupling, the power meter, during recording of the AD2 stream or on the
 600 MΩ range (it keeps the last temperature).
 
+#### Heating of the 10 A shunt
+
+A large current heats the A jack's shunt, and the reading drifts as it
+warms: on one DM40, measured against an electronic load, −0.04 % at 5 A
+(settled in 2–3 minutes), −0.2 % after a minute at 10 A and −0.4 % after
+2.5 minutes. The same switch also corrects this in DC and AC A on the
+A jack: the meter follows the shunt's heating from the measured current
+with two parts, a fast one (about half a minute) growing with I² and a
+slow one (several minutes) that grows steeply above about 6 A. The
+reading is divided by (1 − 10⁻⁶ × (Kf × F + Ks × S)), with F following I²
+and S following (I / 10 A)⁵.
+
+The four coefficients differ from meter to meter, so there are none by
+default: measure yours (a stable current, the reading against a
+reference over a few minutes at 5, 7.5 and 10 A) and set them over SCPI,
+e.g. `TCOR:SHUN 0,18.7` (Kf, ppm/A²), `TCOR:SHUN 1,27` (fast time
+constant, s), `TCOR:SHUN 2,4384` (Ks, ppm: the slow part's steady value
+at 10 A), `TCOR:SHUN 3,377` (slow time constant, s); Pult has a window
+for them. The meter has no temperature sensor on the shunt: the model
+starts cold when the correction is turned on or after the A jack has
+been unused for a long time. With the correction on, the meter also reads
+its temperature sensor in DC mV / V and Ω, as above.
+
 ### The trend chart
 
 The chart plots the reading over time, 321 points wide.
@@ -2599,7 +2622,7 @@ goes back to the main menu.
 | **Temp unit** | ℃ (Celsius), ℉ (Fahrenheit) | ℃ | Temperature unit everywhere. |
 | **Burden voltage** | OFF (stock), ON (A, mA, uA) | OFF | Shows the [burden voltage](#burden-voltage). |
 | **Negative ohm** | OFF (stock), ON | OFF | ON: readings below 0 Ω are shown (e.g. -0.028 Ω with the leads shorted); OFF: 0. |
-| **Temp correction** | OFF, ON | OFF | The [temperature correction](#temperature-correction) of DC mV / V and Ω with the coefficients set over SCPI. |
+| **Temp correction** | OFF, ON | OFF | The [temperature correction](#temperature-correction) of DC mV / V and Ω and of the [10 A shunt's heating](#heating-of-the-10-a-shunt), with the coefficients set over SCPI. |
 
 ### Scope tab
 
