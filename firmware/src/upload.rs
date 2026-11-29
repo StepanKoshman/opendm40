@@ -425,7 +425,7 @@ pub(crate) fn link_named(dev: &mut dyn BlockDevice, cl: &[u16], size: u32, name:
 
 /// Delete root file `name` (8.3), if any: its entry 0xE5 first, then its
 /// chain (a power cut between leaves lost clusters only).
-fn delete_root(dev: &mut dyn BlockDevice, v: &crate::fatren::Vol, name: &[u8; 11]) -> R<()> {
+pub(crate) fn delete_root(dev: &mut dyn BlockDevice, v: &crate::fatren::Vol, name: &[u8; 11]) -> R<()> {
     let [buf, fat, tmp] = diskbuf::blocks();
     let per = (BLK / 32) as u32;
     for blk in 0..v.root_blocks {
@@ -454,6 +454,36 @@ fn delete_root(dev: &mut dyn BlockDevice, v: &crate::fatren::Vol, name: &[u8; 11
         }
     }
     Ok(())
+}
+
+/// Rename root file `old` (8.3, no long name of ours) to `new` in place:
+/// one directory write. Ok(false): no such file.
+pub(crate) fn rename_root(dev: &mut dyn BlockDevice, v: &crate::fatren::Vol, old: &[u8; 11], new: &[u8; 11]) -> R<bool> {
+    let [buf, _, tmp] = diskbuf::blocks();
+    let per = (BLK / 32) as u32;
+    for blk in 0..v.root_blocks {
+        let lba = v.root_start + blk;
+        if !dev.read_block(lba, buf) {
+            return Err(E_IO);
+        }
+        for k in 0..per {
+            if blk * per + k >= v.root_entries {
+                return Ok(false);
+            }
+            let o = (k * 32) as usize;
+            let e = &mut buf[o..o + 32];
+            if e[0] == 0 {
+                return Ok(false);
+            }
+            if e[0] == 0xE5 || e[11] & 0x3F == 0x0F || e[11] & 0x18 != 0 || !fatren::sfn_is(e, old) {
+                continue;
+            }
+            e[..11].copy_from_slice(new);
+            e[12] = 0; // no lower-case flags
+            return if dev.write_block(lba, buf) && verify(dev, lba, buf, tmp) { Ok(true) } else { Err(E_IO) };
+        }
+    }
+    Ok(false)
 }
 
 /// The chain `cl` in every FAT copy (FAT 1 first; per copy one write per

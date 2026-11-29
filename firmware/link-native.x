@@ -420,6 +420,9 @@ SECTIONS
         *(.text.*8opendm402ui11device_page*);
         *(.text.*8opendm403app*3App11device_draw*);
         *(.text.*8opendm403app8ovl_text*);
+        *(.text.*8opendm403app*3App8fw_touch*);
+        *(.text.*8opendm4012keep_running*);
+        *(.text.*8opendm402ui9list_note*);
         *(.text.*8opendm406dialog10fuse_check*);
         *(.text.*8opendm403dmm*3Dmm14acdc_diag_text*);
         *(.text.*8opendm403dmm*3Dmm8reg_text*);
@@ -563,6 +566,8 @@ SECTIONS
         . += 32;
         *(.text.*8opendm407gallery*);
         *(.rodata.*8opendm407gallery*);
+        *(.text.*8opendm406fwlist*);
+        *(.rodata.*8opendm406fwlist*);
         *(.text.ovl .text.ovl.*);
         *(.rodata.ovl .rodata.ovl.*);
         . = ALIGN(4);

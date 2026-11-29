@@ -18,7 +18,8 @@
 //!
 //! Image (32-byte header, then the payload as linked at 0x080E0020):
 //!   0 MAGIC "OVL1", 1 payload bytes (multiple of 4), 2 CRC-32 (zlib) of the
-//!   payload, 3 / 4 the main image's marker words 1 / 2, 5..7 0xFFFFFFFF.
+//!   payload, 3 / 4 the main image's marker words 1 / 2, 5..7 the version
+//!   text (build.sh; fwlist.rs labels a kept version by it).
 //!
 //! Safety: the only erase is sector 11 (`SN_11`, checked at compile time
 //! below); the vendor bootloader (sector 0), the FS-loader and the unit's
@@ -55,6 +56,20 @@ pub fn ok() -> bool {
 
 pub fn state() -> u8 {
     ST.load(Ordering::Relaxed)
+}
+
+/// fwlist.rs made a kept version the next install: main.rs zeroes the
+/// loader marker and resets (as DBG:UPDATE).
+static INSTALL: AtomicBool = AtomicBool::new(false);
+
+pub fn request_install() {
+    INSTALL.store(true, Ordering::Relaxed);
+}
+
+/// Every main-loop pass (main.rs): inlined into region B.
+#[inline(always)]
+pub fn take_install() -> bool {
+    INSTALL.swap(false, Ordering::Relaxed)
 }
 
 /// Header `h` (5 words) belongs to the image with marker `m` and fits

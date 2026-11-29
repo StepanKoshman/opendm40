@@ -163,17 +163,19 @@ fn is_page(v: View) -> bool {
             | View::Limits
             | View::Record
             | View::Gallery
+            | View::Firmware
             | View::Inrush
             | View::Decode
             | View::GenMod
     )
 }
 
-/// Settings > Device "Overlay" (ovl.rs state).
+/// Settings > Device "Versions": the list (fwlist.rs) with a valid overlay,
+/// else the overlay's state (ovl.rs).
 fn ovl_text() -> &'static str {
     match crate::ovl::state() {
-        1 => "OK",
-        2 => "OK (installed now)",
+        1 => "List >",
+        2 => "List > (overlay new)",
         3 => "missing: full file",
         4 => "other version",
         5 => "flash error",
@@ -1077,8 +1079,20 @@ impl App {
             }
             View::Gallery => crate::gallery::get().draw(),
             View::Device => self.device_draw(),
+            // Only opened with a valid overlay (Device page tap below).
+            View::Firmware => crate::fwlist::draw(),
         }
         self.draw_reading();
+    }
+
+    /// A touch on the Versions page (fwlist.rs, overlay).
+    #[inline(never)]
+    fn fw_touch(&mut self, now: u64, y: u16, long: bool) {
+        match crate::fwlist::touch(y, long) {
+            crate::fwlist::Out::Installing => self.toast(now, "Installing firmware...", true),
+            crate::fwlist::Out::Toast(e) => self.toast(now, e, false),
+            crate::fwlist::Out::None => {}
+        }
     }
 
     /// Settings > Device (stock Device/About page): region C, page only.
@@ -1133,7 +1147,7 @@ impl App {
             ("Software", fw),
             ("Hardware", hw),
             ("Board temp", mcu),
-            ("Overlay", ovl_text()),
+            ("Versions", ovl_text()),
         ];
         ui::device_page(&lines);
     }
@@ -3346,6 +3360,12 @@ impl App {
                     self.press_after_tap();
                 }
             }
+            // Long press on a kept version: its delete question (fwlist.rs).
+            Gesture::LongPress(p) if self.view == View::Firmware => {
+                let now = clk.now_ms();
+                self.fw_touch(now, p.y, true);
+                captured = true;
+            }
             // Long press on the A button: the inrush page (app_inrush.rs).
             Gesture::LongPress(p) if self.view == View::Dmm && p.y >= ui::BTN_Y && ui::button_hit(p.x, p.y) == Some(1) => {
                 captured = true;
@@ -3760,6 +3780,7 @@ impl App {
                 // pop to the view they were opened from.
                 let v = match self.view {
                     View::Device => View::Menu,
+                    View::Firmware => View::Device,
                     View::Settings => View::Menu,
                     View::Keypad if self.kp_dmm() => self.kp_back(),
                     View::Record => self.rec_back,
@@ -3927,11 +3948,19 @@ impl App {
             View::Inrush => self.inrush_tap(clk, x, y),
             // (The frame log handles its own taps: app_log.rs.)
             View::Decode => {}
+            // The Versions row: the kept firmware versions (fwlist.rs, in
+            // the overlay: only with a valid one).
+            View::Device if crate::ovl::ok() && y >= ui::DEVICE_VERSIONS_Y => {
+                crate::fwlist::open();
+                self.show(View::Firmware, clk);
+            }
             View::Device => {
                 // Any tap dismisses back to Settings (its parent; MENU goes
                 // on to the main menu, see key()).
                 self.show(View::Settings, clk);
             }
+            View::Firmware if ui::title_back_hit(y) => self.show(View::Device, clk),
+            View::Firmware => self.fw_touch(now, y, false),
             View::Keypad => {
                 let freq = self.kp_target == 0;
                 let back = self.kp_back();

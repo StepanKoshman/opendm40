@@ -244,11 +244,11 @@ fi
 # Not for DM40_OUT builds.
 # The full file (docs/overlay.md): the update file, 0xFF to the next 4 KiB,
 # the overlay image with its header (src/ovl.rs: magic, payload bytes,
-# CRC-32, the update header's words 1 and 2). Its name does not match
+# CRC-32, the update header's words 1 and 2, 12 bytes of version text). Its name does not match
 # dm40*.bin, so the vendor FS-loader never takes it; opendm40's receivers
 # (DBG:UPLOAD, the USB volume) cut it into DM40FW.BIN and _DM40OVL.BIN.
 FULL=${OUT%.bin}.full.bin
-python3 - "$OUT" "$TDIR/ovl.bin" "$FULL" <<'PY'
+python3 - "$OUT" "$TDIR/ovl.bin" "$FULL" "$(tools/fw-version.sh)" <<'PY'
 import struct, sys, zlib
 sys.path.insert(0, '../stock')
 import dm40fw
@@ -258,7 +258,9 @@ _, length, w2, _ = dm40fw.split(dm40fw.decode(upd))
 pay = bytes(ovl[32:])
 pay += b'\xff' * (-len(pay) % 4)
 assert 4 <= len(pay) <= 0x080FF000 - 0x080E0000 - 32, 'overlay size %d' % len(pay)
-ovl = struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), length, w2) + b'\xff' * 12 + pay
+# Words 5..7: the version text (src/fwlist.rs labels a kept version by it).
+ver = sys.argv[4].encode()[:12].ljust(12, b'\0')
+ovl = struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), length, w2) + ver + pay
 full = upd + b'\xff' * (-len(upd) % 4096) + ovl
 open(sys.argv[3], 'wb').write(full)
 print("  overlay (region D) = %d bytes of %d (sector 11 below 0x080FF000); full file %d bytes"

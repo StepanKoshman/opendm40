@@ -125,6 +125,9 @@ pub enum View {
     /// The protocol decoder's frame log (scope MF > Decode, Mode Log;
     /// app_log.rs).
     Decode,
+    /// Settings > Device > Versions: the kept firmware versions (fwlist.rs,
+    /// in the overlay).
+    Firmware,
 }
 
 impl View {
@@ -3973,6 +3976,16 @@ fn step_dir(x: u16, minus_x: i16) -> i8 {
 }
 
 /// Row of a `list_page` with `n` rows under a touch at `y`.
+/// The Device page's 8th row (`device_page`: y 48 + 7 x 34): Versions.
+pub const DEVICE_VERSIONS_Y: u16 = 48 + 7 * 34 - 2;
+
+/// A note line at the foot of a list page (fwlist.rs: an empty list, the
+/// save before an install).
+pub fn list_note(s: &str) {
+    lcd::fill_rect(0, 292, lcd::W, 28, M_BG);
+    sf::glyphs(sf::TEXT22, rect(8, 292, 464, 26), s, STATUS_FG, M_BG, 1, 0);
+}
+
 pub fn list_hit(y: u16, n: usize) -> Option<usize> {
     // Each row owns the gap rows around it (half above, half below): a
     // fingertip that lands between two rows still picks the nearer one.
@@ -4048,6 +4061,7 @@ pub fn view_name(v: View) -> &'static str {
         View::Limits => "Hold & Limits",
         View::Record => "Record",
         View::Gallery => "Gallery",
+        View::Firmware => "Versions",
         View::Inrush => "Inrush",
         View::Decode => "Decode log",
     }
