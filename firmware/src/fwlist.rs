@@ -15,7 +15,10 @@
 //! (ovl::request_install, main.rs: as DBG:UPDATE).
 //!
 //! The label of a version: the overlay header's version text (build.sh,
-//! words 5..7); "update file" for a pair without an overlay.
+//! words 5..7; "(no number)" when empty: test builds before it); "stock /
+//! other" for a file without an overlay (the stock firmware, opendm40
+//! before 0.4.30). The USB disk's install question also keeps a received
+//! file here (Keep: `keep_received`).
 //!
 //! Page (ui::list_page rows): "Installed" and the running version, then
 //! the kept ones. A tap selects a row ("Install? Tap again"), a second tap
@@ -37,9 +40,11 @@ struct Kept {
     ovl: bool,
     /// Its update header equals the installed image's (the loader marker).
     cur: bool,
+    /// Its update header's words 1 / 2 (length, CRC).
+    w: (u32, u32),
 }
 
-const K0: Kept = Kept { n: 0, ver: [0; 12], ovl: false, cur: false };
+const K0: Kept = Kept { n: 0, ver: [0; 12], ovl: false, cur: false, w: (0, 0) };
 
 struct St {
     k: [Kept; MAX],
@@ -163,7 +168,8 @@ fn scan(dev: &mut dyn BlockDevice) -> Option<()> {
         let mut k = Kept { n, ..K0 };
         if let Some(b) = first_block(dev, &v, start) {
             let h = crate::fatren::header_of(&b[..]);
-            k.cur = crate::boot::marker_valid() && le32(&h, 4) == m[1] && le32(&h, 8) == m[2];
+            k.w = (le32(&h, 4), le32(&h, 8));
+            k.cur = crate::boot::marker_valid() && k.w == (m[1], m[2]);
         }
         if let Some(&(_, os)) = ovls[..no].iter().find(|o| o.0 == n) {
             if let Some(b) = first_block(dev, &v, os) {
@@ -190,10 +196,13 @@ pub fn open() {
 
 fn label(k: &Kept) -> &str {
     if !k.ovl {
-        return crate::ovl_str!("update file");
+        return crate::ovl_str!("stock / other");
     }
     let n = k.ver.iter().position(|&c| c == 0 || c == 0xFF).unwrap_or(12);
-    core::str::from_utf8(&k.ver[..n]).unwrap_or(crate::ovl_str!("?"))
+    match core::str::from_utf8(&k.ver[..n]) {
+        Ok(t) if n > 0 => t,
+        _ => crate::ovl_str!("(no number)"),
+    }
 }
 
 #[inline(never)] // region D: never inlined into a region B caller
@@ -333,6 +342,43 @@ pub fn keep_running(dev: &mut dyn BlockDevice) -> Result<(), &'static str> {
         ok(crate::calbackup::write_file(dev, name(n, b"BIN"), &fw))?;
     }
     Ok(())
+}
+
+/// The USB disk's install question answered Keep (or not at all):
+/// DM40FW.BIN becomes `_FWnnn.BIN`, a `_DM40OVL.BIN` naming that update
+/// `_FWnnn.OVL` (renames: no copy). Err (the caller deletes it): no valid
+/// file, an equal version already kept, a full list, a disk error.
+#[inline(never)] // region D
+pub fn keep_received(dev: &mut dyn BlockDevice) -> Result<(), &'static str> {
+    let v = vol(dev).ok_or(FULL)?;
+    let (mut fs, mut os) = (0, 0);
+    each_root(dev, &v, &mut |e| {
+        if sfn_is(e, &crate::upload::NAME) {
+            fs = le16(e, 0x1A);
+        } else if sfn_is(e, &crate::ovl::NAME) {
+            os = le16(e, 0x1A);
+        }
+        true
+    });
+    let h = crate::fatren::header_of(&first_block(dev, &v, fs).ok_or(FULL)?[..]);
+    if !crate::fatren::header_valid(&h) {
+        return Err(FULL);
+    }
+    let (w1, w2) = (le32(&h, 4), le32(&h, 8));
+    let ovl = first_block(dev, &v, os).is_some_and(|b| {
+        let o = crate::ovl::words(&b[..32]);
+        o[0] == crate::ovl::MAGIC && o[3] == w1 && o[4] == w2
+    });
+    scan(dev).ok_or(FULL)?;
+    let s = st();
+    if s.nk >= MAX || s.k[..s.nk].iter().any(|k| k.w == (w1, w2)) {
+        return Err(FULL);
+    }
+    let n = crate::calbackup::free_number(dev, b"_FW", b"BIN").ok_or(FULL)?;
+    if ovl {
+        crate::upload::rename_root(dev, &v, &crate::ovl::NAME, &name(n, b"OVL"))?;
+    }
+    if crate::upload::rename_root(dev, &v, &crate::upload::NAME, &name(n, b"BIN"))? { Ok(()) } else { Err(FULL) }
 }
 
 const FULL: &str = "Version list full";

@@ -966,10 +966,14 @@ pub fn poll(now: u64, blocked: bool) {
         }
         return;
     }
-    // 2. Firmware declined: the loader must not find it.
+    // 2. Firmware declined (Keep / No, the timeout): the loader must not
+    //    find it. With a valid overlay it goes to the version list
+    //    (fwlist.rs: renamed _FWnnn.BIN); else (or a full list, an equal
+    //    kept one) it is deleted.
     if w.fw == Fw::Decline {
+        let kept = crate::ovl::ok() && keep(dev);
         let [buf, tmp, _] = crate::diskbuf::blocks();
-        if crate::fatren::delete_updates(dev, buf, tmp).is_some() {
+        if kept || crate::fatren::delete_updates(dev, buf, tmp).is_some() {
             dlog::set_stale();
         }
         for x in w.st.iter_mut().filter(|x| x.sealed) {
@@ -1001,6 +1005,18 @@ pub fn poll(now: u64, blocked: bool) {
     if w.staging && now.saturating_sub(w.stage_t) >= PARK_MS && !park(dev) {
         drop_unsealed();
     }
+}
+
+/// Keep the declined DM40FW.BIN in the version list (fwlist.rs, overlay).
+#[cfg(target_os = "none")]
+#[inline(never)] // .cold (link-native.x)
+fn keep(dev: &mut dyn BlockDevice) -> bool {
+    crate::fwlist::keep_received(dev).is_ok()
+}
+
+#[cfg(not(target_os = "none"))]
+fn keep(_dev: &mut dyn BlockDevice) -> bool {
+    false
 }
 
 /// Link every written, not yet linked block of the staging as the hidden

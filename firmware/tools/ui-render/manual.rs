@@ -407,7 +407,7 @@ pub fn run(out: &str) -> usize {
         ck.check(&format!("manual/{name}"), &DMM_REGIONS);
         save1(out, name);
     }
-    for (name, f) in [("power-off", dialog::power_off as fn()), ("confirm-install", dialog::fw_install)] {
+    for (name, f) in [("power-off", dialog::power_off as fn()), ("confirm-install", || dialog::fw_install(true))] {
         dmm_page(&dp(dcv));
         f();
         let (x, y, w2, h2) = dialog::BOX;

@@ -1931,7 +1931,7 @@ impl App {
                     self.sp_end_hold(now);
                     self.overlay = Some(crate::dialog::Overlay::FwInstall { until: now + crate::dialog::FW_MS });
                     self.redraw = true;
-                    crate::dialog::fw_install();
+                    crate::dialog::fw_install(crate::ovl::ok());
                     self.beep(now, 150);
                 }
                 Some(false) => self.toast(now, crate::dialog::FW_BAD, false),

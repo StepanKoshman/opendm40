@@ -5,6 +5,21 @@ User-facing changes of opendm40 per release. The release workflow
 section named after the tag as the release notes; how to cut a release:
 [firmware/README.md, Releasing](firmware/README.md#releasing).
 
+## Unreleased
+
+### Added
+
+- **Keep a received firmware file in the version list** (owner: the stock
+  firmware on the disk, to go back without a computer). The USB disk's
+  install question has **Keep** instead of No (with a valid overlay): the
+  file (and its overlay) is renamed into the list (`_FWnnn.BIN` /
+  `.OVL`); the 60 s timeout keeps it too. A full list or an equal kept
+  version: deleted as before. Versions without an overlay read "stock /
+  other", test builds without a number "(no number)".
+
+Кратко: кнопка Keep в вопросе об установке кладёт файл (например, стоковую
+прошивку) в список версий, чтобы установить его потом прямо с прибора.
+
 ## v0.4.30-S2084 (2026-11-29)
 
 ### Added

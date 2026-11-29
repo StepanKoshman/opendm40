@@ -132,9 +132,13 @@ full file of the same version; it is installed once more and the overlay
 written. Firmware 0.4.29 and older does not accept the full file: from them,
 install `dm40_opendm40_v<version>.bin` first, then the full file.
 
-If you do not answer within 60 seconds, the answer is No and the file is
-deleted. A file that is not a DM40 update file is refused with **Not a DM40
-update file**.
+The left button is **Keep**: the file goes to the
+[version list](#firmware-versions) instead, to be installed later from the
+meter (also the stock firmware `dm40_v_2_6.bin`, to go back to it without a
+computer). Without an answer within 60 seconds it is kept too. Without the
+overlay, or with 8 versions kept, or a version that is already kept, the
+button reads **No** or the file is deleted. A file that is not a DM40
+update file is refused with **Not a DM40 update file**.
 
 ![Steps 1 and 4: the USB disk row, the install question](img/update-steps.png)
 
@@ -2701,16 +2705,21 @@ without a computer.
   from this list) first keeps the running version here: its update file and
   its overlay, as files `_FWnnn.BIN` and `_FWnnn.OVL` on the disk (about
   0.65 MB each version). A version that is already in the list is not kept
-  twice. At most 8 versions; with 8, the running one is not kept: delete
+  twice. A test build from before the version numbers reads **(no
+  number)**. At most 8 versions; with 8, the running one is not kept: delete
   one first.
 - Tap a version once (**Install? Tap again**) and once more to install it.
   The meter restarts into the update loader and installs it, as an update.
   The installed version leaves the list; it comes back when you install
   another one.
 - Hold a version (**Delete? Tap again**) and tap it to delete it.
-- A version kept without an overlay reads **update file**. Installing it
-  leaves the meter without the version list and the gallery until a full
-  file is installed again.
+- A file copied onto the USB disk goes to the list with **Keep** in the
+  install question ([Update](#update)).
+- A version without an overlay (the stock firmware, opendm40 before 0.4.30)
+  reads **stock / other**. Installing it leaves the meter without the
+  version list and the gallery until a full file is installed again; from
+  the stock firmware, opendm40 is installed from a computer as at the first
+  install. The kept versions stay on the disk.
 
 
 ## Remote control and connecting from a computer

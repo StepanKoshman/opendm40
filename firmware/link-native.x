@@ -500,6 +500,7 @@ SECTIONS
          * MSC writes are refused while a logger session runs): the update
          * file's park / check / finalize / commit. */
         *(.text.*8opendm406vwrite4park*);
+        *(.text.*8opendm406vwrite4keep*);
         *(.text.*8opendm406vwrite5check*);
         *(.text.*8opendm406vwrite8finalize*);
         *(.text.*8opendm406vwrite6commit*);
