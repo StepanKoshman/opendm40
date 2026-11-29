@@ -7,6 +7,15 @@ section named after the tag as the release notes; how to cut a release:
 
 ## Unreleased
 
+### Fixed
+
+- **DMM: the status bar temperature in Ω** (owner: −90…−100 °C after
+  switching to Ω, and the same value kept in the power meter). The ohm
+  rows use another reference for the converter; the sensor read now sets
+  the thermocouple row's whole converter setup and puts the row's back.
+
+Кратко: температура в строке состояния правильная и в режиме Ω.
+
 ## v0.4.27-S2084 (2026-11-28)
 
 ### Added

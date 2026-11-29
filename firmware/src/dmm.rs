@@ -716,9 +716,13 @@ impl Avg {
 pub const TC_N: usize = 14;
 /// The sensor read's interval (owner: once a minute).
 const TS_EVERY_MS: u64 = 60_000;
-/// AD1 rate of the sensor read: the thermocouple row's R22 (OSR 16384,
-/// chopped, 200 ms a result).
-const TS_R22: u8 = 0x16;
+/// The sensor read's AD1 setup, the thermocouple row's (CFG_F15): R22 rate
+/// (OSR 16384, chopped, 200 ms a result), R23 AD1 enable / buffers, R28
+/// reference PB6 - AGND, R31 AGND and the reference voltage, R33 the
+/// sensor (SAD1I 11; 10 for the second phase). The DC V rows differ in
+/// R22 / R31, the ohm rows also in R23 / R28 (a ratiometric reference)
+/// and R31's low bits (owner 2026-11-29: -90 .. -100 C in ohm).
+const TS_REGS: [(u8, u8); 5] = [(0x22, 0x16), (0x23, 0x83), (0x28, 0x31), (0x31, 0xD7), (0x33, 0xAF)];
 /// The correction uses a sensor value at most this old.
 const TS_MAX_AGE_MS: u64 = 5 * 60_000;
 
@@ -2108,9 +2112,8 @@ pub struct Dmm {
     /// (0 = idle), next due, the row's R33 to put back.
     ts_ph: u8,
     ts_due: u64,
-    ts_r33: u8,
-    ts_r31: u8,
-    ts_r22: u8,
+    /// The row's TS_REGS values, put back after the read.
+    ts_regs: [u8; TS_REGS.len()],
     freq: Freq,
     seq: u32,
     pa_now: Option<u8>,
@@ -2828,9 +2831,7 @@ impl Dmm {
             tc_t0: 0,
             ts_ph: 0,
             ts_due: 0,
-            ts_r33: 0,
-            ts_r31: 0,
-            ts_r22: 0,
+            ts_regs: [0; TS_REGS.len()],
             freq: Freq { next: 0, src_alt: false, fresh: false, seen: [false; 2], zc: [0; 2], shown: false, last: [0.0; 2], lastd: [0.0; 2], change: [0.0; 2], f_khz: 0.0, duty: 0.0, range: 0, t0: 0, lastn: [0; 2], n: 0, prev: f32::NAN, conf: [false; 2], prov: false, hf_ok: false, hf_t: 0 },
             seq: 0,
             pa_now: None,
@@ -5151,12 +5152,11 @@ impl Dmm {
     /// One poll of the sensor read: true while it runs (no reading). As
     /// poll_temp's phases 0 / 1 (datasheet 33H SAD1I: 11 = TS1N / TS2P,
     /// 10 = TS1P / TS2N; the code difference cancels the sensor's offset),
-    /// with the thermocouple row's AGND (31H SAGND bits 5:4 = 01; the DC V
-    /// rows have 00, the reference is PB6 - AGND, 28H) and AD1 rate (R22
-    /// `TS_R22`, 200 ms a result: at the DC rows' steady 0x17, 400 ms, the
-    /// result 700 ms after a switch still straddled it; device: -92 C for
-    /// 27.2 C). 700 ms after each switch, as poll_temp; R22 / R31 / R33
-    /// back, one conversion dropped. 600 Mohm (its
+    /// with the thermocouple row's AD1 setup (`TS_REGS`: the AGND and
+    /// reference, 31H / 28H; the rate, R22, 200 ms a result: at the DC
+    /// rows' steady 0x17, 400 ms, the result 700 ms after a switch still
+    /// straddled it, device: -92 C for 27.2 C). 700 ms after each switch,
+    /// as poll_temp; the row's values back, one conversion dropped. 600 Mohm (its
     /// phases write R32) keeps the last value.
     #[inline(never)]
     fn ts_step(&mut self, now: u64) -> bool {
@@ -5166,12 +5166,10 @@ impl Dmm {
                 self.ts_due = now + 1000;
                 return false;
             }
-            self.ts_r33 = hy::read1(0x33);
-            self.ts_r31 = hy::read1(0x31);
-            self.ts_r22 = hy::read1(0x22);
-            hy::write(0x22, &[TS_R22]);
-            hy::write(0x31, &[(self.ts_r31 & !0x30) | 0x10]);
-            hy::write(0x33, &[0xAF]);
+            for (k, &(a, v)) in TS_REGS.iter().enumerate() {
+                self.ts_regs[k] = hy::read1(a);
+                hy::write(a, &[v]);
+            }
             self.deadline = now + 700;
             self.ts_ph = 1;
             return true;
@@ -5187,9 +5185,9 @@ impl Dmm {
             2 => {
                 self.t_cj = (self.t_code_a - c) as f32 / 640_000.0 * 314.15 - 289.15 + cal(0x194, 0.0) + self.t_offs(0);
                 self.t_cj_at = now.max(1);
-                hy::write(0x31, &[self.ts_r31]);
-                hy::write(0x33, &[self.ts_r33]);
-                hy::write(0x22, &[self.ts_r22]);
+                for (k, &(a, _)) in TS_REGS.iter().enumerate().rev() {
+                    hy::write(a, &[self.ts_regs[k]]);
+                }
                 self.deadline = now + 700;
             }
             _ => {
