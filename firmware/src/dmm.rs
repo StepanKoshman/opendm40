@@ -748,22 +748,23 @@ fn tc_factor(k: i16, t: f32, t0: f32) -> f32 {
     1.0 - k as f32 * 1e-7 * (t - t0)
 }
 
-/// The record words (8): slots two a word, T0 (C x 100 from 25) | on << 16.
-fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool) -> [u32; 8] {
+/// The record words (8): slots two a word, T0 (C x 100 from 25) | on << 16
+/// | the status bar temperature OFF << 17 (0: on, the default).
+fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool, bar: bool) -> [u32; 8] {
     let mut w = [0u32; 8];
     for (i, k) in c.iter().enumerate() {
         w[i / 2] |= (*k as u16 as u32) << (16 * (i % 2));
     }
-    w[7] = t0 as u16 as u32 | (on as u32) << 16;
+    w[7] = t0 as u16 as u32 | (on as u32) << 16 | (!bar as u32) << 17;
     w
 }
 
-fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool) {
+fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool, bool) {
     let mut c = [0i16; TC_N];
     for (i, k) in c.iter_mut().enumerate() {
         *k = (w[i / 2] >> (16 * (i % 2))) as u16 as i16;
     }
-    (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0)
+    (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0, w[7] >> 17 & 1 == 0)
 }
 
 /// The largest ohm null (ohm): a lead pair, not a resistor (Resistor
@@ -2106,6 +2107,13 @@ pub struct Dmm {
     /// (Settings > Multimeter), ppm / C x 10 per range (`tc_idx`: DC mV 60 m,
     /// 600 m, DC V 6..1000, ohm 60 .. 60 M, 600 M), T0 (C x 100 from 25 C).
     pub tc_on: bool,
+    /// The status bar's temperature (a tap on it, owner 2026-11-29): on =
+    /// the sensor read once a minute; off = no read (no gap in the
+    /// readings) unless the correction is on.
+    pub bar_t: bool,
+    /// The last reading was OL or a DC voltage of 30 V or more: no sensor
+    /// read (its ~2.5 s without a new reading) while it may be hazardous.
+    ts_hv: bool,
     tc_coef: [i16; TC_N],
     tc_t0: i16,
     /// The HY3131 sensor read inside DC V / mV / ohm (`ts_step`): phase
@@ -2827,6 +2835,8 @@ impl Dmm {
             t_code_a: 0,
             t_cj: 0.0,
             tc_on: false,
+            bar_t: true,
+            ts_hv: false,
             tc_coef: [0; TC_N],
             tc_t0: 0,
             ts_ph: 0,
@@ -4995,7 +5005,7 @@ impl Dmm {
         }
         self.t_poll = now;
         self.avg_n = 0;
-        if (self.ts_ph != 0 || now >= self.ts_due) && self.ts_step(now) {
+        if (self.ts_ph != 0 || (now >= self.ts_due && (self.bar_t || self.tc_on))) && self.ts_step(now) {
             return None;
         }
         if cmp {
@@ -5128,11 +5138,20 @@ impl Dmm {
             r.avg_n = self.avg_n;
             // OVERLOAD: red for its first seconds, then amber "10A".
             r.alert = self.sent.shown(clk.now_ms());
+            // 30 V and more (or OL): no sensor read until it is gone.
+            self.ts_hv = r.main.ol || (matches!(r.mode, 1 | 3) && !(r.si.abs() < 30.0));
             if self.tc_on {
                 self.tc_apply(&mut r, now);
             }
             r
         })
+    }
+
+    /// The sensor is read in this function now (the thermocouple's own
+    /// phases, or `ts_step` and not held off): the status bar's value is
+    /// live, else grey.
+    pub fn temp_live(&self) -> bool {
+        (self.mode == 15 && self.t_sensor == 0) || ((self.bar_t || self.tc_on) && self.ts_ok() && !self.ts_hv)
     }
 
     /// The HY3131 sensor read (`ts_step`) can run in this function now.
@@ -5161,7 +5180,7 @@ impl Dmm {
     #[inline(never)]
     fn ts_step(&mut self, now: u64) -> bool {
         if self.ts_ph == 0 {
-            if !self.ts_ok() {
+            if !self.ts_ok() || self.ts_hv {
                 // (looked at again in a second, not every poll)
                 self.ts_due = now + 1000;
                 return false;
@@ -5241,12 +5260,12 @@ impl Dmm {
     /// on / off.
     /// (Region B: persist_words, every 2 s, also under the AD2 stream.)
     pub fn tc_words(&self) -> [u32; 8] {
-        tc_pack(&self.tc_coef, self.tc_t0, self.tc_on)
+        tc_pack(&self.tc_coef, self.tc_t0, self.tc_on, self.bar_t)
     }
 
     #[inline(never)]
     pub fn set_tc_words(&mut self, w: &[u32]) {
-        (self.tc_coef, self.tc_t0, self.tc_on) = tc_unpack(w);
+        (self.tc_coef, self.tc_t0, self.tc_on, self.bar_t) = tc_unpack(w);
     }
 
     /// A provisional reading (`Reading::prov`) as `poll` hands it out: the
@@ -8419,9 +8438,10 @@ mod tests {
         let mut c = [0i16; TC_N];
         c[2] = -450;
         c[9] = 123;
-        let w = tc_pack(&c, -150, true);
-        assert_eq!(tc_unpack(&w), (c, -150, true));
-        assert_eq!(tc_pack(&[0; TC_N], 0, false), [0; 8]);
+        let w = tc_pack(&c, -150, true, false);
+        assert_eq!(tc_unpack(&w), (c, -150, true, false));
+        assert_eq!(tc_pack(&[0; TC_N], 0, false, true), [0; 8]);
+        assert_eq!(tc_unpack(&[0; 8]).3, true);
         // 6 V range, T = T0 + 10: -45 ppm / C -> x (1 + 450e-6).
         assert!((tc_factor(-450, 33.5, 23.5) - 1.00045).abs() < 2e-6);
         assert!((tc_factor(123, 15.0, 25.0) - (1.0 + 123e-6)).abs() < 2e-6);

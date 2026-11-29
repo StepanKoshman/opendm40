@@ -207,8 +207,12 @@ The top line of the multimeter page shows, from left to right:
    the fixed range itself, e.g. **6V**, **600mV**, **60mA**, **6kΩ**
    (as the stock firmware shows it);
 2. the temperature inside the measuring chip (its sensor, read once a
-   minute in DC V, mV and Ω; grey after 5 minutes without a new value), as
-   the [temperature correction](#temperature-correction) uses it;
+   minute in DC V, mV and Ω), as the
+   [temperature correction](#temperature-correction) uses it; grey in a
+   function where the sensor is not read (and at 30 V or more, or OL), or
+   5 minutes old. A tap turns it off (a grey ℃ stays as the place to tap
+   it on again): then the sensor is not read and the readings have no
+   pause, unless the temperature correction is on;
 3. **RUN**, **HOLD** or **A-HOLD**, or a wrong-connection
    [alert](#safety-and-alerts), which then also covers the temperature;
 4. the time since the meter was switched on (hours:minutes:seconds);
@@ -972,11 +976,12 @@ lists them, `TCOR:TEMP?` gives the sensor's temperature
 ([SCPI reference](scpi-reference.md)). A range without a coefficient is
 not corrected. **Settings > Multimeter > Temp correction** turns it on.
 
-The meter reads the sensor once a minute in these functions, also with
-the correction off (the [status bar](#the-status-bar) shows the
-temperature): about 2.5 s without a new reading (the shown one stays). Not
-in AC+DC, AUTO coupling, the power meter, during recording of the AD2
-stream or on the 600 MΩ range (it keeps the last temperature).
+The meter reads the sensor once a minute in these functions while the
+correction or the [status bar](#the-status-bar) temperature is on: about
+2.5 s without a new reading (the shown one stays). Not at 30 V or more
+(or OL), so a hazardous voltage is never shown late; not in AC+DC, AUTO
+coupling, the power meter, during recording of the AD2 stream or on the
+600 MΩ range (it keeps the last temperature).
 
 ### The trend chart
 

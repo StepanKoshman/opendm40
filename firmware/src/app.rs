@@ -1735,10 +1735,11 @@ impl App {
         }
         self.power.poll(now);
         self.gen.watch();
-        // The HY3131 sensor for the DMM status bar (ui::bar_temp; dim after
-        // 5 min without a new value).
+        // The HY3131 sensor for the DMM status bar (ui::bar_temp; grey when
+        // this function does not read it or 5 min without a new value).
         let tc = self.dmm.t_cj(now);
-        ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), tc.is_some_and(|t| t.1 > 300_000));
+        let grey = !self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000);
+        ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), grey, !self.dmm.bar_t);
         self.persist(now);
         self.update_rails(clk);
         // Only with the DMM rail on (the relay is on the DMM side; a 10 ms
@@ -4090,7 +4091,12 @@ impl App {
                 }
             }
             View::Dmm => {
-                if ui::value_hit(x, y) {
+                if y < 37 && ui::bar_temp_hit(x) {
+                    // The status bar temperature on / off (owner
+                    // 2026-11-29): off = no sensor read, no gap in the
+                    // readings (unless the temperature correction is on).
+                    self.dmm.bar_t = !self.dmm.bar_t;
+                } else if ui::value_hit(x, y) {
                     self.resolution_cycle(now);
                 } else if ui::rate_chip_hit(x, y) {
                     self.rate_cycle(now);

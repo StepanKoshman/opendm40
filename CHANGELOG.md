@@ -7,6 +7,14 @@ section named after the tag as the release notes; how to cut a release:
 
 ## Unreleased
 
+### Changed
+
+- **DMM: the status bar temperature turns on / off with a tap** (owner).
+  Off: no sensor read and no pause in the readings (unless the temperature
+  correction is on). Grey in a function that does not read the sensor.
+  The sensor is never read at 30 V or more (or OL), so a hazardous voltage
+  is never shown up to 2.5 s late.
+
 ### Fixed
 
 - **DMM: the status bar temperature in Ω** (owner: −90…−100 °C after
@@ -14,7 +22,8 @@ section named after the tag as the release notes; how to cut a release:
   rows use another reference for the converter; the sensor read now sets
   the thermocouple row's whole converter setup and puts the row's back.
 
-Кратко: температура в строке состояния правильная и в режиме Ω.
+Кратко: температура в строке состояния правильная и в режиме Ω; касание по
+ней включает и выключает её; при 30 V и выше датчик не читается.
 
 ## v0.4.27-S2084 (2026-11-28)
 

@@ -457,8 +457,9 @@ internal sensor (the cold junction's), k per range.
   6 .. 1000 V, 60 Ω .. 60 MΩ, 600 MΩ.
 - Kept over a power-off (a preference). `ON` also in Settings >
   Multimeter > Temp correction.
-- The sensor is read once a minute in those functions, also with the
-  correction off (the status bar shows it; about
+- The sensor is read once a minute in those functions while the
+  correction or the status bar temperature (a tap on it) is on, not at
+  30 V or more or OL (about
   2.5 s without a new reading; not in AC+DC, AUTO coupling, the power meter,
   with the AD2 stream running or on 600 MΩ). Temperatures are always in
   C.

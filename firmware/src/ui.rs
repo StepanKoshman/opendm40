@@ -1567,15 +1567,21 @@ const HOLD_X: i16 = 133;
 const HOLD_W: i16 = 69;
 
 /// The HY3131 sensor's temperature for the DMM status bar (App::tick:
-/// dmm t_cj, C; NaN = none yet) as f32 bits, and its flags (bit 0 stale,
-/// bit 1 deg F): plain stores, the formatting is `bar_temp`'s (region B is
+/// dmm t_cj, C; NaN = none yet) as f32 bits, and its flags (bit 0 grey:
+/// not read in this function or 5 min old, bit 1 deg F, bit 2 turned off): plain stores, the formatting is `bar_temp`'s (region B is
 /// tight; tick runs every pass).
 static BAR_T: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7FC0_0000);
 static BAR_TF: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
-pub fn set_bar_temp(c: f32, f: bool, stale: bool) {
+pub fn set_bar_temp(c: f32, f: bool, grey: bool, off: bool) {
     BAR_T.store(c.to_bits(), core::sync::atomic::Ordering::Relaxed);
-    BAR_TF.store(stale as u8 | (f as u8) << 1, core::sync::atomic::Ordering::Relaxed);
+    BAR_TF.store(grey as u8 | (f as u8) << 1 | (off as u8) << 2, core::sync::atomic::Ordering::Relaxed);
+}
+
+/// A tap at `x` (in the bar, y < 37) on the temperature's box (a few px
+/// around it): turns the status bar temperature on / off.
+pub fn bar_temp_hit(x: u16) -> bool {
+    (T_X as u16 - 4..(T_X + T_W) as u16).contains(&x)
 }
 
 /// The status bar temperature's key (`set_bar_temp`'s value and flags).
@@ -1585,12 +1591,16 @@ fn bar_temp_key() -> u64 {
 
 /// The temperature box of the DMM status bar (`bar_temp_key`):
 /// "27.3\u{2103}" (37 px letter-spaced 1: the box), whole degrees below 0
-/// and from 100, dim when stale.
+/// and from 100, grey when the function does not read the sensor (or 5 min
+/// old); turned off (a tap): only a grey degree sign.
 #[inline(never)]
 fn bar_temp(key: u64) {
     let mut t = crate::scope_ui::Txt::EMPTY;
     let c = f32::from_bits((key >> 8) as u32);
-    if c.is_finite() {
+    if key & 4 != 0 {
+        // Off: a grey degree sign, the place to tap to turn it on.
+        t.push(if key & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
+    } else if c.is_finite() {
         let v = if key & 2 != 0 { c * 1.8 + 32.0 } else { c };
         let d = (v * 10.0 + if v < 0.0 { -0.5 } else { 0.5 }) as i32;
         let mut b = [0u8; 16];
@@ -1599,7 +1609,7 @@ fn bar_temp(key: u64) {
         t.push(if (0..1000).contains(&d) { crate::dmm::format(&mut b, d as f32 / 10.0, 1) } else { crate::dmm::format(&mut b, (d / 10) as f32, 0) });
         t.push(if key & 2 != 0 { "\u{2109}" } else { "\u{2103}" });
     }
-    sf::label(sf::F14, rect(T_X, 1, T_W, 32), t.as_str(), if key & 1 != 0 { DIM } else { STATUS_FG }, BAR, 4, 1);
+    sf::label(sf::F14, rect(T_X, 1, T_W, 32), t.as_str(), if key & 5 != 0 { DIM } else { STATUS_FG }, BAR, 4, 1);
 }
 
 /// FR-06 verdict badge (meter::V_*): a pill between the digits and the

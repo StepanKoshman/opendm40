@@ -3373,14 +3373,14 @@ fn main() {
             dv.label = l;
             ui::set_sub_mem(1 | 3 << 2 | 0x10 | 0x20);
             // ... and the HY3131 temperature between the range and RUN.
-            ui::set_bar_temp(27.3, false, false);
+            ui::set_bar_temp(27.3, false, false, false);
             dv.draw_static(Button::Ohm, r.mode, false, false);
             ui::set_sub_mem(0);
             ui::history(&[(r.main.v, r.main.dec, r.main.unit); 5], 5, 4);
             dv.reading(&r, 0, meter::V_NONE);
             ui::status_right(&status(0));
             save(&out, "d02e-dmm-submem");
-            ui::set_bar_temp(f32::NAN, false, false);
+            ui::set_bar_temp(f32::NAN, false, false, false);
         }
         dv.bar_on = true;
         // A function switch (switch-latency.md proposals 1 / 6): the page
