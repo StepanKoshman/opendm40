@@ -5283,6 +5283,7 @@ impl Dmm {
 
     /// Coefficient of slot `i` in ppm / C; 32..35 the shunt's (`sh_k`).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn tc_coef(&self, i: usize) -> f32 {
         if i >= 32 {
             return self.sh_k[(i - 32).min(3)];
@@ -5293,6 +5294,7 @@ impl Dmm {
     /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000); 32..35 the
     /// shunt's (`sh_k`, +-1e6).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
         if i >= 32 {
             self.sh_k[(i - 32).min(3)] = ppm.clamp(-1e6, 1e6);
@@ -5306,6 +5308,8 @@ impl Dmm {
         self.sh_k.map(f32::to_bits)
     }
 
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    #[inline(never)]
     pub fn set_sh_words(&mut self, w: &[u32]) {
         for (k, w) in self.sh_k.iter_mut().zip(w) {
             *k = f32::from_bits(*w);
@@ -5330,6 +5334,7 @@ impl Dmm {
     }
 
     #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn set_tc_words(&mut self, w: &[u32]) {
         (self.tc_coef, self.tc_t0, self.tc_on, self.bar_t) = tc_unpack(w);
     }
