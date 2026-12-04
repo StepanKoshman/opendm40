@@ -24,7 +24,9 @@ section named after the tag as the release notes; how to cut a release:
   counter (random rounding: unbiased); the hits from the 10-bit samples'
   own positions (1/16 row), a steep edge dimmer than a held level; 60
   shades (was 15) with an anti-aliased edge row. Same memory (27.9 KB of
-  the record's tail).
+  the record's tail). DPO's brightness curve: the held trace at full colour
+  (Display > Brightness at 100 %), the rare hits still dim (owner: too dim
+  even at full Brightness).
 
 Кратко: кнопка Keep в вопросе об установке кладёт файл (например, стоковую
 прошивку) в список версий, чтобы установить его потом прямо с прибора.

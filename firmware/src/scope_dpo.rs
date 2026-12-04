@@ -396,8 +396,17 @@ pub fn done() {
     }
 }
 
-/// Level -> colour: `heat` false: the trace colour over the graph fill in
-/// 60 steps (level 60 at full colour); true: the heat ramp (blue .. white),
+/// DPO level 1..60 -> the trace colour's share over the fill (/ 255):
+/// 255 x min(1, 1.6 k / 60)^0.55 (owner 2026-12-04: the trace too dim at
+/// full Brightness with the linear 40..255; now the upper levels, a held
+/// trace's, are at full colour, the rare ones still dim).
+const DPO_A: [u8; 60] = [
+    35, 51, 64, 74, 84, 93, 101, 109, 116, 123, 130, 136, 142, 148, 154, 160, 165, 170, 175, 180, 185, 190, 195, 199, 204, 208, 213, 217, 221, 226, 230, 234,
+    238, 242, 246, 249, 253, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+];
+
+/// Level -> colour: `heat` false: the trace colour (Display > Brightness
+/// applied) over the graph fill, `DPO_A`; true: the heat ramp (blue .. white),
 /// each step between two of its colours blended.
 #[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 pub fn colours(trace: Color, heat: bool) -> [Color; NLV] {
@@ -412,7 +421,7 @@ pub fn colours(trace: Color, heat: bool) -> [Color; NLV] {
             let (j, f) = ((p >> 8) as usize, (p & 255) as u8);
             if j >= 7 { HEAT[7] } else { su::blend565(HEAT[j + 1], HEAT[j], f) }
         } else {
-            su::blend565(trace, su::C_FILL, (40 + k * (255 - 40) / 59) as u8)
+            su::blend565(trace, su::C_FILL, DPO_A[k as usize])
         };
     }
     t
