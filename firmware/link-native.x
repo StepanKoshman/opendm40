@@ -65,6 +65,10 @@ MEMORY
     FLASH_A (rx) : ORIGIN = 0x08004000, LENGTH = 0x4000
     FLASH_B (rx) : ORIGIN = 0x08008010, LENGTH = 0x08080000 - 0x08008010
     FLASH_C (rx) : ORIGIN = 0x08080000, LENGTH = 0x080A0000 - 0x08080000
+    /* Region D: the overlay in sector 11 (src/ovl.rs, docs/overlay.md),
+     * below the stock app's boot word at 0x080FF000. Not in the update
+     * body: build.sh cuts it out (opendm40_v<ver>.bin carries it). */
+    FLASH_D (rx) : ORIGIN = 0x080E0000, LENGTH = 0x080FF000 - 0x080E0000
     TCM (rw)     : ORIGIN = 0x10000000, LENGTH = 64K
     SRAM (rw)    : ORIGIN = 0x20000000, LENGTH = 192K
     /* Ends at persist.rs BKP_SEQ (the sequence + boot words above). */
@@ -115,6 +119,7 @@ SECTIONS
     {
         __cold_start = .;
         *(.text.*8opendm409calbackup*);
+        *(.text.*8opendm409fat16conv*);
         *(.text.*8opendm406fatren*);
         /* dmm.rs load_record (the record copy and its CRC, once at
          * start-up, before any stream) and rec_crc_ok. */
@@ -122,7 +127,7 @@ SECTIONS
         *(.text.*8opendm403dmm10rec_crc_ok*);
         *(.text.*8opendm406native*);
         *(.text.*8opendm403uid4init*);
-        *(.text.*8opendm407gallery*);
+        *(.text.*8opendm403ovl*);
         *(.text.*8opendm4010screenshot*);
         *(.text.*8opendm404dlog*);
         *(.text.*8opendm406fatdir*);
@@ -139,6 +144,28 @@ SECTIONS
          * from region C audit #1 (133f81e) and in C from region B audit #4
          * (2026-10-25, B at 15 KB). */
         *(.text.*8opendm409scope_csv*);
+        /* The frequency counter (MF > Trigger > Counter): its driver and
+         * Scope::fcnt_poll; App::scope_poll calls it only while no AD2 stream
+         * runs. */
+        *(.text.*8opendm404fcnt*);
+        *(.text.*8opendm405scope5Scope9fcnt_poll*);
+        *(.text.*8opendm408scope_ui7ctr_row*);
+        /* The generator's modulation (owner 2026-11-21): its plan and table
+         * (a settings change; SCPI SOUR:AM / FM while a stream runs is the
+         * host's own doing, as inrush_scpi), the Mod box and its page (the
+         * generator pages, where no stream runs). */
+        *(.text.*8opendm403gen4plan8mod_plan*);
+        *(.text.*8opendm403gen4plan8fill_mod*);
+        *(.text.*8opendm402ui11gen_mod_box*);
+        *(.text.*8opendm402ui12gen_mod_page*);
+        *(.text.*8opendm404scpi11gen_mod_cmd*);
+        *(.text.*8opendm403app*3App12scpi_gen_mod*);
+        *(.text.*8opendm403app*3App11gen_mod_tap*);
+        /* Start-up only: the settings restore (App::new, before any
+         * stream). */
+        *(.text.*8opendm403app*3App7restore*);
+        /* The keypad's OK (a tap on the Keypad view). */
+        *(.text.*8opendm403app*3App8kp_apply*);
         /* Feature memprobe (DBG:PEEK? etc., debug builds only); its timing
          * loop and asm are `.text.a2.*` (zero-wait region A2). */
         *(.text.*8opendm408memprobe*);
@@ -152,6 +179,9 @@ SECTIONS
          * log_on_check), and every other stream start (Wave view, inrush,
          * the fast logger's page) leaves View::Decode first. */
         *(.text.log_cold*);
+        /* The DMM temperature correction's SCPI parser (scpi.rs
+         * tcor_cmd; its handler and the Dmm side stay in B). */
+        *(.text.tcor_cold*);
         *(.text.*8opendm408scope_ui3log12panel_button*);
         *(.text.*8opendm408scope_ui3log9panel_hit*);
         /* The keypad's digit font: read only by ui::keypad_key (above, in
@@ -172,17 +202,6 @@ SECTIONS
          * full page (src/app_inrush.rs; app_inrush_live.rs and the page's
          * live parts stay in region B: they run while the AD2 stream does). */
         *(.text.*8opendm403app10app_inrush*);
-        /* The touch test page (src/app_touchtest.rs, src/ui_touchtest.rs):
-         * never open while the AD2 stream or a logger session runs (the page
-         * refuses to open then, closes when one starts; main.rs calls
-         * tt_poll only without a session). */
-        *(.text.*8opendm403app13app_touchtest*);
-        *(.text.*8opendm402ui9touchtest*);
-        /* The touch calibration's fit and checks (src/touchcal.rs): the
-         * touch test page, DBG:TOUCH:CAL and the settings restore at boot
-         * (the per-frame apply is touch.rs `screen`, region B). */
-        *(.text.*8opendm408touchcal*);
-        *(.text.*8opendm404scpi8tcal_arg*);
         /* The Record page's SCPI settings (LOG:CSV:INTerval / DURation /
          * CHANge): parse and set / query, rarely sent. */
         *(.text.*8opendm404scpi7csv_arg*);
@@ -246,7 +265,7 @@ SECTIONS
         *(.rodata.*8opendm406fatren*);
         *(.rodata.*8opendm406native*);
         *(.rodata.*8opendm408recovery*);
-        *(.rodata.*8opendm407gallery*);
+        *(.rodata.*8opendm403ovl*);
         *(.rodata.*8opendm4010screenshot*);
         *(.rodata.*8opendm404dlog*);
         *(.rodata.*8opendm406fatdir*);
@@ -258,9 +277,6 @@ SECTIONS
         *(.rodata.*8opendm404boot*);
         *(.rodata.*8opendm403app9app_press*);
         *(.rodata.*8opendm407fastlog4prep*);
-        *(.rodata.*8opendm403app13app_touchtest*);
-        *(.rodata.*8opendm402ui9touchtest*);
-        *(.rodata.*8opendm408touchcal*);
         /* Single functions (and their closures) that run only at start-up or
          * on a user's settings / page action, never per pass nor in the ISR:
          * the App construction (main.rs new_app, App::new and the sub-struct
@@ -280,6 +296,12 @@ SECTIONS
         /* The power page after a coupling change (once per change). */
         *(.text.*8opendm403app9app_power*3App15pw_coup_changed*);
         *(.text.*8opendm403app9app_power*3App15pw_pending_draw*);
+        /* The power meter's side column (MIN / MAX / AVG / range), per
+         * reading on the power page only: no stream runs there (the host
+         * logger and the fast logger refuse the power meter, CH2 streams
+         * in the scope view only). Owner 2026-12-05: room in B for the
+         * combined view's wide strip. */
+        *(.text.*8opendm402ui2pw4side*);
         *(.text.*8opendm402ui8settings*);
         *(.text.*8opendm402ui9temp_page*);
         /* Its info line, once a second while the temperature page is open
@@ -294,6 +316,8 @@ SECTIONS
         /* The ohm / diode test-current label: drawn on a function / range /
          * variant change only (no AD2 stream runs in ohm / diode). */
         *(.text.*8opendm402ui18test_current_label*);
+        /* The diode's aux2 on the beeper band: drawn on a change only. */
+        *(.text.*8band_aux*);
         *(.text.*8opendm402ui10range_page*);
         /* Pressed feedback of the MF range / Power Settings pages (per touch). */
         *(.text.*8opendm402ui11range_press*);
@@ -369,12 +393,47 @@ SECTIONS
          * (scope_ui::init_shown) and the backup-SRAM record set-up
          * (persist::init, also splash / setfile::boot). */
         *(.text.*8opendm408scope_ui10init_shown*);
+        /* opendm40 fork 0.4.21: rarely run scope code out of region B (a
+         * Persist change, entering / leaving the wave view, the decoder's
+         * log start, a tap on the MF popup). */
+        *(.text.*8opendm405scope*9dpo_claim*);
+        *(.text.*8opendm405scope*10wave_enter*);
+        *(.text.*8opendm405scope*9wave_exit*);
+        *(.text.*8opendm405scope*9log_begin*);
+        *(.text.*8opendm409scope_dpo5clear*);
+        *(.text.*8opendm409scope_dpo5begin*);
+        *(.text.*8opendm409scope_dpo5decay*);
+        *(.text.*8opendm409scope_dpo5frame*);
+        *(.text.*8opendm409scope_dpo7colours*);
+        /* The phosphor's further screens of a record: the loops' work is
+         * in region B (pack10::min_max, scope_dpo::hit, find_trigger). */
+        *(.text.*8opendm405scope*8dpo_next*);
+        *(.text.*8opendm405scope*7hw_spin*);
+        *(.text.*11sp_dpo_hits*);
+        *(.text.*8opendm408scope_ui6mf_hit*);
+        /* Its handler (App::sp_mf_tap): the same tap, after mf_hit. */
+        *(.text.*8opendm403app*3App9sp_mf_tap*);
         *(.text.*8opendm407persist4init*);
         /* DBG:OHM6 (the 600 Mohm range's tuning, dmm.rs Ohm600). */
         *(.text.*8opendm403dmm*3Dmm10ohm600_dbg*);
+        /* The experimental 600 Mohm / 60 nS ranges' readout (owner
+         * 2026-11-21, region B 0.5 KB short after the scope speed-up): the
+         * helpers of poll_ohm600, once per AD1 result, only in those ranges
+         * (no AD2 stream runs in ohm). poll_ohm600 itself (868 B) did not
+         * fit in C, and ext stays in B: the release build (its version text)
+         * left C a few bytes short with it. */
+        *(.text.*8opendm403dmm*6Ohm6007average*);
+        *(.text.*8opendm403dmm*6Ohm6005learn*);
+        *(.text.*8opendm403dmm*6Ohm6008decimals*);
         *(.text.*8opendm403app*3App9rec_start*);
         *(.text.*8opendm402ui2pw13settings_page*);
         *(.text.*8opendm402ui11device_page*);
+        *(.text.*8opendm403app*3App11device_draw*);
+        *(.text.*8opendm403app8ovl_text*);
+        *(.text.*8opendm403app*3App10device_tap*);
+        *(.text.*8opendm403app*3App12gallery_open*);
+        *(.text.*8opendm4011install_now*);
+        *(.text.*8opendm402ui9list_note*);
         *(.text.*8opendm406dialog10fuse_check*);
         *(.text.*8opendm403dmm*3Dmm14acdc_diag_text*);
         *(.text.*8opendm403dmm*3Dmm8reg_text*);
@@ -429,7 +488,6 @@ SECTIONS
          * during a fast-log session reached it (fastlogtest --ui-nav;
          * region B since 2026-10-23, ~0.2 KB). */
         *(.text.*8opendm402ui9menu_item*);
-        *(.text.*8opendm402ui9help_page*);
         *(.text.*8opendm402ui9list_page*);
         *(.text.*8opendm402ui10page_title*);
         *(.text.*8opendm402ui11set_stepper*);
@@ -452,6 +510,7 @@ SECTIONS
          * MSC writes are refused while a logger session runs): the update
          * file's park / check / finalize / commit. */
         *(.text.*8opendm406vwrite4park*);
+        *(.text.*8opendm406vwrite4keep*);
         *(.text.*8opendm406vwrite5check*);
         *(.text.*8opendm406vwrite8finalize*);
         *(.text.*8opendm406vwrite6commit*);
@@ -508,6 +567,24 @@ SECTIONS
         . = ALIGN(4);
         __cold_end = .;
     } > FLASH_C
+
+    /* Region D (sector 11): a 32-byte header (src/ovl.rs; build.sh fills
+     * it), then the overlay's code and data. Reached only through
+     * ovl::ok() gates (app.rs: the gallery). Slow flash like region C:
+     * nothing here may run while an AD2 stream does. */
+    .ovl ORIGIN(FLASH_D) :
+    {
+        __ovl_start = .;
+        . += 32;
+        *(.text.*8opendm407gallery*);
+        *(.rodata.*8opendm407gallery*);
+        *(.text.*8opendm406fwlist*);
+        *(.rodata.*8opendm406fwlist*);
+        *(.text.ovl .text.ovl.*);
+        *(.rodata.ovl .rodata.ovl.*);
+        . = ALIGN(4);
+        __ovl_end = .;
+    } > FLASH_D
 
     .text ORIGIN(FLASH_B) :
     {
@@ -600,10 +677,11 @@ ASSERT(__a2_start == __region_a_end, "region A2 does not start right after the s
 ASSERT(__a2_end <= _marker_start, "region A2 (.rodata.a2.*) overlaps the loader marker at 0x08008000: move a font out of A2_FONTS (tools/mkstockfont.py)");
 ASSERT(ADDR(.text) >= _marker_end, "code placed in the loader marker at 0x08008000..0x0800800B");
 ASSERT(__image_end <= 0x080A0000, "image reaches the FS-loader at 0x080A0000");
+ASSERT(__ovl_end <= 0x080FF000, "the overlay (region D) reaches the stock boot word at 0x080FF000");
 /* Region C budget: >= 4 KiB free below 0x080A0000 (build.sh warns below
  * 8 KiB). C grows by whole moved functions (0.3..5 KB each);
  * 4 KiB still takes one more small move after the warning. */
-ASSERT(0x080A0000 - __image_end >= 4K, "less than 4 KiB of region C (.cold) free below 0x080A0000: cut code or move .cold code back to region B");
+ASSERT(0x080A0000 - __image_end >= 2560, "less than 2.5 KiB of region C (.cold) free below 0x080A0000: cut code or move .cold code back to region B");
 /* Memory budgets (2026-10-22 memory rework; the numbers then, ad2-isr (the
  * default) / without it: static worst stack path 21 760 / 21 396 B, stack
  * 46 620 / 46 688 B, SRAM free 12 856 / 13 040 B, region B free 24 508 /
@@ -616,9 +694,14 @@ ASSERT(0x080A0000 - __image_end >= 4K, "less than 4 KiB of region C (.cold) free
  *   emulator 2026-10-21, + 16 KiB.)
  *   SRAM: >= 8 KiB free above .sram_bss (the last SRAM section) for DMA
  *   descriptors / buffers still to come.
- *   Region C: >= 4 KiB free below 0x080A0000 (build.sh warns below 8 KiB;
+ *   Region C: >= 2.5 KiB free below 0x080A0000 (4 KiB until 2026-11-28, the
+ *   owner gave 1 KiB to the DMM temperature correction, 0.5 KiB more on
+ *   2026-11-29 to the sensor current and the bar temperature; build.sh warns below 8 KiB;
  *   nothing above 0x080A0000 is within the update file's reach).
- *   Region B: >= 8 KiB free below 0x08080000 (build.sh ends with a warning
+ *   Region B: >= 6 KiB free below 0x08080000 (8 KiB until 2026-11-28: the
+ *   owner gave 1 KiB of the reserve to the phosphor's per-row shape, the
+ *   generator watch and the buttons' sub-modes, then 1 KiB more to the
+ *   DMM temperature correction; build.sh ends with a warning
  *   banner below 16 KiB; hot code / fonts only, rarely run code goes to
  *   .cold above). After the fast logger 9 304 / 16 568 B were left; the
  *   region B audit #2 (2026-10-22: cold-module code that had been inlined
@@ -640,4 +723,4 @@ ASSERT(__bkp_bss_end <= 0x40024FE8, ".bkp_bss reaches the settings sequence word
 ASSERT(__usbhs_bss_start >= 0x40060000 && __usbhs_bss_end <= 0x40061000, ".usbhs_bss outside the 4 KiB USBHS FIFO RAM");
 ASSERT(_stack_top - __bss_end >= 42K, "TCM stack below 42 KiB (worst path ~21.5 KiB + 20 KiB headroom): move CPU-only statics to .sram_bss");
 ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 8K, "less than 8 KiB of SRAM free: overlay or shrink a buffer (docs/native-boot.md memory map)");
-ASSERT(0x08080000 - __b_end >= 8K, "less than 8 KiB of zero-wait flash (region B) free: move rarely run code to .cold");
+ASSERT(0x08080000 - __b_end >= 6K, "less than 6 KiB of zero-wait flash (region B) free: move rarely run code to .cold");

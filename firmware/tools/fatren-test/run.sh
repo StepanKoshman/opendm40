@@ -748,6 +748,34 @@ for k in $(seq 0 $((NWU - 1))); do
     fi
 done
 echo "ok: $NWU cut points of an upload: fsck at worst lost clusters / FAT 1 ahead, DM40FW.BIN only ever complete"
+# The full file (src/ovl.rs, docs/overlay.md): update file, 0xFF to 4 KiB,
+# the overlay image naming that update: cut into DM40FW.BIN + _DM40OVL.BIN.
+mkfull() { # <update> <payload bytes> <seed> <out> [bad]
+python3 -I - $FW "$@" <<'PY'
+import importlib.util, random, struct, sys, zlib
+spec = importlib.util.spec_from_file_location('dm40fw', sys.argv[1]); f = importlib.util.module_from_spec(spec); spec.loader.exec_module(f)
+upd = open(sys.argv[2], 'rb').read()
+_, ln, w2, _ = f.split(f.decode(upd))
+random.seed(int(sys.argv[4])); pay = bytes(random.randrange(256) for _ in range(int(sys.argv[3])))
+if len(sys.argv) > 6: ln += 1
+ovl = struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), ln, w2) + b'\xff' * 12 + pay
+open(sys.argv[5], 'wb').write(upd + b'\xff' * (-len(upd) % 4096) + ovl)
+open(sys.argv[5] + '.ovl', 'wb').write(ovl)
+PY
+}
+mkfull $NATIVE 50000 1 $W/full1.bin
+mkfull $NATIVE 9000 2 $W/full2.bin
+mkfull $NATIVE 9000 3 $W/fullbad.bin bad
+cp $W/upbase.img $W/u.img
+"$W/t" $W/u.img upload $W/full1.bin | grep -q "upload Ok(($(stat -c %s $W/full1.bin), " || { echo "FAIL at line $LINENO"; exit 1; }
+fsckok $W/u.img
+mcopy -n -i $W/u.img ::DM40FW.BIN - | cmp -s - $NATIVE && mcopy -n -i $W/u.img ::_DM40OVL.BIN - | cmp -s - $W/full1.bin.ovl && echo "ok: full file: DM40FW.BIN = the update file, _DM40OVL.BIN = the overlay" || { echo "FAIL at line $LINENO"; exit 1; }
+"$W/t" $W/u.img upload $W/full2.bin | grep -q "upload Ok(" && mcopy -n -i $W/u.img ::_DM40OVL.BIN - | cmp -s - $W/full2.bin.ovl && [ "$(mdir -b -i $W/u.img :: | grep -ci '_dm40ovl')" = 1 ] || { echo "FAIL at line $LINENO"; exit 1; }
+fsckok $W/u.img
+echo "ok: a second full file replaces the overlay (one _DM40OVL.BIN, its old chain freed)"
+cp $W/upbase.img $W/u.img
+"$W/t" $W/u.img upload $W/fullbad.bin | grep -q 'upload Err("Not an update file")' && ! mdir -i $W/u.img ::DM40FW.BIN >/dev/null 2>&1 && ! mdir -i $W/u.img ::_DM40OVL.BIN >/dev/null 2>&1 && echo "ok: an overlay of another update: refused, no file" || { echo "FAIL at line $LINENO"; exit 1; }
+fsckok $W/u.img
 
 IMG7=$W/disk7.img
 mkimg $IMG7

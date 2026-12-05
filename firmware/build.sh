@@ -76,14 +76,8 @@ done
 # default_handler loop -> FWDGT reset, counted by DBG:BOOT? as before; no
 # panic handler and no panic formatting code (~19 KB of regions B + C). The
 # magenta bar of main.rs `panic` is not drawn in this build.
-# --icf=all (lld: identical functions folded into one copy, ~0.7 KB of
-# region B) and -machine-outliner-reruns=1 (LLVM's machine outliner a second
-# time over its own result, ~0.3 KB): region B audit #11 (2026-11-03,
-# docs/native-boot.md). No change in function; a merged copy keeps the
-# largest frame of its twins (stackdepth.py sees the one function).
-SIZE_FLAGS="-C link-arg=--icf=all -C llvm-args=-machine-outliner-reruns=1"
 RUSTC_BOOTSTRAP=1 \
-RUSTFLAGS="-Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort -C link-arg=-T$SCRIPT -C target-cpu=cortex-m4 $SIZE_FLAGS$REMAP" CARGO_TARGET_DIR=$TDIR \
+RUSTFLAGS="-Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort -C link-arg=-T$SCRIPT -C target-cpu=cortex-m4$REMAP" CARGO_TARGET_DIR=$TDIR \
     cargo build --release -Zbuild-std=core "$@"
 ELF=$TDIR/thumbv7em-none-eabihf/release/opendm40
 
@@ -97,7 +91,9 @@ head -1 $TDIR/stackdepth.txt
 
 BODY=$TDIR/opendm40.body.bin
 rm -f $TDIR/regiona2.warn $TDIR/regionb.warn $TDIR/regionc.warn
-"$OBJCOPY" -O binary --gap-fill=0xff "$ELF" "$BODY"
+# Region D (the overlay, sector 11: src/ovl.rs) is not in the update body.
+"$OBJCOPY" -O binary --gap-fill=0xff -R .ovl "$ELF" "$BODY"
+"$OBJCOPY" -O binary -j .ovl "$ELF" "$TDIR/ovl.bin"
 python3 ../stock/dm40fw.py pack --pad "$BODY" "$OUT"
 python3 - "$BODY" "$ELF" "$TDIR" <<'PY'
 import bisect, os, re, struct, subprocess, sys
@@ -123,14 +119,14 @@ print("  region A2 free   = %d bytes (0x%08x..0x%08x used, zero-wait below the m
 if a2free < 2048:
     open(sys.argv[3] + '/regiona2.warn', 'w').write('%d\n' % a2free)
 bfree = 0x08080000 - syms['__b_end']
-print("  region B free    = %d bytes (zero-wait flash below 0x08080000; link fails below 8 KiB)" % bfree)
+print("  region B free    = %d bytes (zero-wait flash below 0x08080000; link fails below 6 KiB)" % bfree)
 if bfree < 16384:
     # Repeated as a banner at the very end of build.sh (target/native/regionb.warn).
     open(sys.argv[3] + '/regionb.warn', 'w').write('%d\n' % bfree)
 # Region C (.cold, slow flash; the .data load image is in B) ends at the FS-loader:
 # the update file cannot reach above 0x080A0000 (docs/native-boot.md "Memory budget").
 cfree = END - syms['__image_end']
-print("  region C free    = %d bytes (.cold below 0x080A0000; link fails below 4 KiB)" % cfree)
+print("  region C free    = %d bytes (.cold below 0x080A0000; link fails below 2.5 KiB)" % cfree)
 if cfree < 8192:
     open(sys.argv[3] + '/regionc.warn', 'w').write('%d\n' % cfree)
 print("  SRAM free        = %d bytes (above .sram_bss; >= 8 KiB)" % (0x20030000 - syms['__sram_bss_end']))
@@ -246,10 +242,35 @@ fi
 # the one *IDN? and Settings > Device show (src/ident.rs VERSION): Cargo.toml's
 # version as Cargo.toml has it (0.1.0, 0.1.0-pre2).
 # Not for DM40_OUT builds.
+# The full file (docs/overlay.md): the update file, 0xFF to the next 4 KiB,
+# the overlay image with its header (src/ovl.rs: magic, payload bytes,
+# CRC-32, the update header's words 1 and 2, 12 bytes of version text). Its name does not match
+# dm40*.bin, so the vendor FS-loader never takes it; opendm40's receivers
+# (DBG:UPLOAD, the USB volume) cut it into DM40FW.BIN and _DM40OVL.BIN.
+FULL=${OUT%.bin}.full.bin
+python3 - "$OUT" "$TDIR/ovl.bin" "$FULL" "$(tools/fw-version.sh)" <<'PY'
+import struct, sys, zlib
+sys.path.insert(0, '../stock')
+import dm40fw
+upd = open(sys.argv[1], 'rb').read()
+ovl = bytearray(open(sys.argv[2], 'rb').read())
+_, length, w2, _ = dm40fw.split(dm40fw.decode(upd))
+pay = bytes(ovl[32:])
+pay += b'\xff' * (-len(pay) % 4)
+assert 4 <= len(pay) <= 0x080FF000 - 0x080E0000 - 32, 'overlay size %d' % len(pay)
+# Words 5..7: the version text (src/fwlist.rs labels a kept version by it).
+ver = sys.argv[4].encode()[:12].ljust(12, b'\0')
+ovl = struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), length, w2) + ver + pay
+full = upd + b'\xff' * (-len(upd) % 4096) + ovl
+open(sys.argv[3], 'wb').write(full)
+print("  overlay (region D) = %d bytes of %d (sector 11 below 0x080FF000); full file %d bytes"
+      % (len(ovl), 0x080FF000 - 0x080E0000, len(full)))
+PY
 if [ -z "${DM40_OUT:-}" ]; then
     VER=$(tools/fw-version.sh)
     cp "$OUT" "dm40_opendm40_v$VER.bin"
-    echo "install file: dm40_opendm40_v$VER.bin"
+    cp "$FULL" "opendm40_v$VER.bin"
+    echo "install file: dm40_opendm40_v$VER.bin (the overlay: opendm40_v$VER.bin)"
 fi
 # Region A2 (zero-wait, 0x0800460c..0x08008000) below 2 KiB free: a banner
 # (the link fails when A2 reaches the loader marker at 0x08008000).
@@ -281,7 +302,7 @@ if [ -f $TDIR/regionb.warn ]; then
     } >&2
 fi
 # Region C (.cold, 0x08080000..0x080A0000) below 8 KiB free: the same kind of
-# banner (the link fails below 4 KiB). The FS-loader writes the update body
+# banner (the link fails below 2.5 KiB). The FS-loader writes the update body
 # only to 0x08004000..0x080A0000; above are the FS-loader, boot data and
 # calibration (docs/native-boot.md "Flash outside the image").
 if [ -f $TDIR/regionc.warn ]; then
@@ -290,7 +311,7 @@ if [ -f $TDIR/regionc.warn ]; then
         echo
         echo "################################################################################"
         echo "## build.sh: WARNING: region C (.cold, slow flash) has only $c bytes free (< 8 KiB)"
-        echo "## The link fails below 4 KiB. The image may not reach 0x080A0000 (FS-loader)."
+        echo "## The link fails below 2.5 KiB. The image may not reach 0x080A0000 (FS-loader)."
         echo "## Cut code, or move .cold code back to region B while B has room (only what"
         echo "## B's budget allows); see docs/native-boot.md \"Memory budget\"."
         echo "################################################################################"

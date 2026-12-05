@@ -46,7 +46,7 @@ limitations](#known-limitations).
 9. [Inrush current](#inrush-current)
 10. [Recording](#recording): the Record page and the fast recorder.
 11. [USB disk, screenshots and the gallery](#usb-disk-screenshots-and-the-gallery)
-12. [Settings](#settings): every settings item, the Device page and the touch test.
+12. [Settings](#settings): every settings item and the Device page.
 13. [Remote control and connecting from a computer](#remote-control-and-connecting-from-a-computer):
     the phone app, USB and Bluetooth on Linux, Windows and macOS, sigrok.
 14. [Backup, recovery and back to stock](#backup-recovery-and-back-to-stock)
@@ -109,16 +109,36 @@ opendm40:
 1. **Settings > Other > USB disk**: tap until it reads
    **PC can edit (replug)**.
 2. Unplug the USB cable and plug it in again. The disk is now writable.
-3. Copy the update file onto the disk, into the top folder
-   (`dm40_opendm40_v<version>.bin`; any `dm40*.bin` name works).
+3. Copy the update file onto the disk, into the top folder: the **full
+   file** `opendm40_v<version>.bin` (from 0.4.30), or the update file
+   `dm40_opendm40_v<version>.bin` (any `dm40*.bin` name works).
 4. The meter checks the file and asks **Firmware received. Install it
-   now?** Tap **Yes**. The meter restarts into the update loader, installs
-   the file and starts the new firmware. The settings, the multimeter
-   function and the scope settings are kept, as after a restart.
+   now?** Tap **Yes**. The meter first keeps the running version in the
+   [version list](#firmware-versions) (about 10 seconds), then restarts
+   into the update loader, installs the file and starts the new firmware.
+   The settings, the multimeter function and the scope settings are kept,
+   as after a restart.
 
-If you do not answer within 60 seconds, the answer is No and the file is
-deleted. A file that is not a DM40 update file is refused with **Not a DM40
-update file**.
+The full file is the update file plus the **overlay**: the rarely used
+parts of opendm40 (from 0.4.30 the gallery and the version list). The
+meter cuts it in two: the update file for the update loader and
+`_DM40OVL.BIN`, which opendm40 writes into a free area of the internal
+flash (sector 11) at the first start after the install (one or two seconds
+longer). The update loader never takes a file with this name. Without the
+overlay (after an install of `dm40_opendm40_v<version>.bin` alone, from the
+stock firmware or the update loader) opendm40 works, but the gallery says
+**Needs the full update file** and the Device page shows why. Then copy the
+full file of the same version; it is installed once more and the overlay
+written. Firmware 0.4.29 and older does not accept the full file: from them,
+install `dm40_opendm40_v<version>.bin` first, then the full file.
+
+The left button is **Keep**: the file goes to the
+[version list](#firmware-versions) instead, to be installed later from the
+meter (also the stock firmware `dm40_v_2_6.bin`, to go back to it without a
+computer). Without an answer within 60 seconds it is kept too. Without the
+overlay, or with 8 versions kept, or a version that is already kept, the
+button reads **No** or the file is deleted. A file that is not a DM40
+update file is refused with **Not a DM40 update file**.
 
 ![Steps 1 and 4: the USB disk row, the install question](img/update-steps.png)
 
@@ -206,15 +226,22 @@ The top line of the multimeter page shows, from left to right:
 1. the range: **AUTO** or **AUTO+** while the meter picks the range, or
    the fixed range itself, e.g. **6V**, **600mV**, **60mA**, **6kΩ**
    (as the stock firmware shows it);
-2. **RUN**, **HOLD** or **A-HOLD**, or in that place a wrong-connection
-   [alert](#safety-and-alerts);
-3. the time since the meter was switched on (hours:minutes:seconds);
-4. a lock symbol: open, or closed while the touch lock is on;
-5. a red dot and **REC** while a recording to the disk runs; the dot blinks;
-6. the Bluetooth symbol while a phone or a computer is connected over
+2. the temperature inside the measuring chip (its sensor, read once a
+   minute in DC V, mV and Ω), as the
+   [temperature correction](#temperature-correction) uses it; grey in a
+   function where the sensor is not read (and at 30 V or more, or OL), or
+   5 minutes old. A tap turns it off (a grey ℃ stays as the place to tap
+   it on again): then the sensor is not read and the readings have no
+   pause, unless the temperature correction is on;
+3. **RUN**, **HOLD** or **A-HOLD**, or a wrong-connection
+   [alert](#safety-and-alerts), which then also covers the temperature;
+4. the time since the meter was switched on (hours:minutes:seconds);
+5. a lock symbol: open, or closed while the touch lock is on;
+6. a red dot and **REC** while a recording to the disk runs; the dot blinks;
+7. the Bluetooth symbol while a phone or a computer is connected over
    Bluetooth;
-7. the USB symbol while a computer has the meter connected (not with a charger);
-8. the battery level; green on the charger: the top segment blinks while
+8. the USB symbol while a computer has the meter connected (not with a charger);
+9. the battery level; green on the charger: the top segment blinks while
    the battery charges and stays when it is full.
 
 ### Touch lock
@@ -256,15 +283,6 @@ the combined view switches to the next sub-mode of the current function
 ![The warning 30 s before the automatic power-off](img/auto-off.png)
 
 *The warning 30 s before the automatic power-off.*
-
-### On-screen help
-
-**Settings > Other > Help** opens two short help pages: gestures and side
-keys. Tap to turn the page.
-
-![The first help page: gestures](img/help.png)
-
-*The first help page: gestures.*
 
 ## What's new compared with the stock firmware
 
@@ -428,13 +446,12 @@ lightning from 100 V). opendm40 adds:
 #### Other
 
 - A warning 30 s before the automatic power-off.
-- [On-screen help](#on-screen-help).
 - The [Device page](#the-device-page) shows the opendm40 version and the
   board temperature.
 
-![The power-off warning, the help, the Device page](img/new-other.png)
+![The power-off warning, the Device page](img/new-other.png)
 
-*The power-off warning, the help, the Device page.*
+*The power-off warning, the Device page.*
 
 #### What the stock firmware has and opendm40 does not
 
@@ -483,7 +500,9 @@ sub-mode:
 
 A function always starts in autorange. Each button returns to the sub-mode
 it was last in, also after a power-off (new meter: DC, diode, frequency,
-0.90 mA); SCPI `CONF` sets it too. The coupling can
+0.90 mA); SCPI `CONF` sets it too. The button shows that sub-mode: V and A
+their coupling's glyph, the diode / continuity and Hz / °C buttons the
+glyph of the one a tap enters first. The coupling can
 also be chosen on the [range page](#ranges-the-range-page-mf).
 
 Right after a change, the new unit appears at once and the value shows grey
@@ -579,7 +598,7 @@ or mA range, an overload moves the meter to the 10 A shunt and shows
 #### Resistance
 
 - Ranges: 60 Ω, 600 Ω, 6 kΩ, 60 kΩ, 600 kΩ, 6 MΩ, 60 MΩ (and an
-  experimental 600 MΩ, below). 60 Ω shows
+  experimental 600 MΩ and a 60 nS conductance range, below). 60 Ω shows
   milliohms and always uses 0.90 mA; AUTO goes there only with 0.90 mA.
 - Two test currents. **0.90 mA** (the default) and **0.28 mA ON** (second
   tap on Ω, or **0.28 mA ON** on the range page): the smaller one is for
@@ -600,6 +619,16 @@ or mA range, an overload moves the meter to the 10 A shunt and shows
 - While the meter looks for the range, the values are grey.
 - **600MΩ experimental** (range page only, never AUTO): a reading per ~2 s,
   no accuracy spec. After power-up leave the leads open once: it learns its own leakage.
+- **60nS** (range page, bottom row; never AUTO): conductance, the
+  reciprocal of resistance, for very high resistances: 60.00 nS = 16.7 MΩ,
+  1.00 nS = 1 GΩ, 0.01 nS = 100 GΩ. The same source and timing as 600 MΩ
+  (105 nA at most, a reading per ~2 s), no accuracy spec. A leakage across
+  the jacks (the meter's own, your leads, your fingers) adds to the
+  reading, so: leave the leads open, wait for a steady reading and press
+  **REL**; then connect the part. The leakage 600 MΩ has learned is already
+  taken off. Readings a little below 0 are noise. **0L** above 60 nS
+  (below 16.7 MΩ, or shorted leads). Over USB / Bluetooth the reading is in
+  siemens (`FUNC?` stays `RES`).
 - **Null** (range page, beside 600MΩ experimental): the resistance of your
   test leads, taken off every reading. Short the leads, wait for a steady
   reading, tap **Null**: the button shows the value (for example **Null
@@ -615,6 +644,8 @@ or mA range, an overload moves the meter to the 10 A shunt and shows
 | 4.7 kΩ on 6 kΩ: test current 197 µA | The range page with 0.28 mA (ON) on |
 | ![412.3 MΩ on 600 MΩ](img/dmm-ohm-600m.png) | ![The range page with 600 MΩ chosen](img/range-ohm-600m.png) |
 | The experimental 600 MΩ: test current 105 nA | The range page with 600 MΩ chosen |
+| ![2.15 nS on 60 nS](img/dmm-ohm-ns.png) | ![The range page with 60 nS chosen](img/range-ohm-ns.png) |
+| 2.15 nS (465 MΩ) on 60 nS | The range page with 60 nS chosen |
 
 #### Continuity
 
@@ -715,7 +746,10 @@ Tap **Hz / °C** twice. Press **MF** to open the temperature page.
 
 - The value above the reading is the sensor's resistance (resistive
   sensors) or the cold junction (TC K); the chip on the right names the
-  sensor.
+  sensor. Under the chip, small: the current through a resistive sensor,
+  for example **I 88 uA**, an estimate (the range's short-circuit current
+  through the reference resistor and the sensor in series), as with
+  continuity and diode.
 - **Offset**: -20 to +20 °C in 0.1 °C steps, one per sensor. Tap **-** /
   **+**, or tap the value to type it. For TC K the offset corrects the cold
   junction.
@@ -815,8 +849,8 @@ while the input is steady (each time a 0.2 s pause in the readings). A
 reading in the first 2 s on a range can be a little off. FAST is a little
 noisier than MED; for the extra digit use MED or SLOW.
 
-In Ω from 60 Ω to 60 kΩ the averages are longer (MED 6.4 s, SLOW 12.8 s;
-no extra digit on 60 Ω). After a step of the input or a range change the
+In Ω the averages are longer: 6.4 s in MED on every range, in SLOW
+12.8 s from 60 Ω to 60 kΩ and 6.4 s above (no extra digit on 60 Ω). After a step of the input or a range change the
 average restarts, so a change shows at once.
 
 - The **rate chip** on the left of the chart shows the rate and the
@@ -835,9 +869,12 @@ average restarts, so a change shows at once.
 *A tap on the reading steps the rate.*
 
 The extra digit appears after the main digits on these ranges:
-DC 600 mV, 6 V, 60 V, 600 V and Ω 600 Ω, 6 kΩ, 60 kΩ, about 1.6 s (MED in
-DC) or 3.2 s (SLOW, and in Ω) after the input settles. Wherever it can
-appear, the reading starts further left, so the other digits never move.
+DC 600 mV, 6 V, 60 V, 600 V, every DC A, mA and µA range and every Ω range
+from 600 Ω to 60 MΩ, about 1.6 s (MED in DC V and A) or 3.2 s (MED in mA
+and µA, SLOW, and in Ω) after the input settles. From 600 kΩ mains hum and
+leakage dominate it (shielded leads help); on A it is 0.1 µV across the
+shunt, so the shunt's warming moves it. Wherever it
+can appear, the reading starts further left, so the other digits never move.
 
 #### Smoothing
 
@@ -941,8 +978,56 @@ chart's plot switches between them too (not with the power meter).
 Under the unit: the specified accuracy of this reading for the meter's
 model ([details](../../firmware/docs/dmm-accuracy.md)). Digits finer than
 it are grey. Not shown with the History row, in AC+DC, the 60 mV and 60 Ω
-ranges, PT / NTC, the power meter or under REL. **Settings > Multimeter >
+ranges, PT / NTC, the power meter or under REL. **Settings > Display >
 Accuracy** turns it off.
+
+### Temperature correction
+
+The readings of DC mV / V and Ω can be corrected for the meter's own
+temperature, measured by the sensor inside the measuring chip (the
+thermocouple's cold-junction sensor):
+
+reading × (1 − k × 10⁻⁶ × (T − T0))
+
+with a coefficient k in ppm/°C for each range. You measure the
+coefficients yourself (for example: a stable source at room temperature,
+the meter cooled in a refrigerator and warming up, the reading against
+the sensor's temperature) and set them over SCPI, e.g. from Pult:
+`TCOR:VOLT 6,-45` (the 6 V range, −45 ppm/°C), `TCOR:RES 6E3,12`,
+`TCOR:T0 25` (the temperature where the correction is 0); `TCOR:ALL?`
+lists them, `TCOR:TEMP?` gives the sensor's temperature
+([SCPI reference](scpi-reference.md)). A range without a coefficient is
+not corrected. **Settings > Multimeter > Temp correction** turns it on.
+
+The meter reads the sensor once a minute in these functions while the
+correction or the [status bar](#the-status-bar) temperature is on: about
+2.5 s without a new reading (the shown one stays). Not at 30 V or more
+(or OL), so a hazardous voltage is never shown late; not in AC+DC, AUTO
+coupling, the power meter, during recording of the AD2 stream or on the
+600 MΩ range (it keeps the last temperature).
+
+#### Heating of the 10 A shunt
+
+A large current heats the A jack's shunt, and the reading drifts as it
+warms: on one DM40, measured against an electronic load, −0.04 % at 5 A
+(settled in 2–3 minutes), −0.2 % after a minute at 10 A and −0.4 % after
+2.5 minutes. The same switch also corrects this in DC and AC A on the
+A jack: the meter follows the shunt's heating from the measured current
+with two parts, a fast one (about half a minute) growing with I² and a
+slow one (several minutes) that grows steeply above about 6 A. The
+reading is divided by (1 − 10⁻⁶ × (Kf × F + Ks × S)), with F following I²
+and S following (I / 7.5 A)⁵.
+
+The four coefficients differ from meter to meter, so there are none by
+default: measure yours (a stable current, the reading against a
+reference over a few minutes at 5, 7.5 and 10 A) and set them over SCPI,
+e.g. `TCOR:SHUN 0,18.7` (Kf, ppm/A²), `TCOR:SHUN 1,27` (fast time
+constant, s), `TCOR:SHUN 2,1040` (Ks, ppm: the slow part's steady
+value at 7.5 A), `TCOR:SHUN 3,377` (slow time constant, s); Pult has a
+window for them. The meter has no temperature sensor on the shunt: the model
+starts cold when the correction is turned on or after the A jack has
+been unused for a long time. With the correction on, the meter also reads
+its temperature sensor in DC mV / V and Ω, as above.
 
 ### The trend chart
 
@@ -1334,7 +1419,11 @@ in the left or right half of the graph steps), **Off**.
 - Tap the **CH1** title for the channel popup:
   - **Coupling**: DC or AC.
   - **Probe**: ×0.1 to ×1000 (13 steps). It only changes the labels and
-    readings, not the hardware.
+    readings, not the hardware. **Type**: **Vol** (volts) or **Cur**
+    (amperes, for a current probe or shunt: the probe factor then means
+    amperes per volt at the input, so ×10 reads a 100 mV/A clamp). With
+    **Cur** the CH1 V/div, the trigger level, the measurements, the cursors
+    and the CSV are in A (Ip-p, Imax ...). Kept over a restart.
   - **Color** of the trace (the stock nine and cyan; MATH's the same).
 - Tap the **CH1** title again with the popup open to hide CH1: no trace and
   no **A** marker, the block dimmed. CH1 is still recorded, so the trigger
@@ -1376,6 +1465,7 @@ Open the Trigger tab: tap the trigger in the top bar, or **MF**, then **Trigger*
 | **Mode** | **Auto** (shows the signal also without a trigger), **Normal** (waits for a trigger), **Single** (one frame, then STOP). Choosing a mode also starts the scope. |
 | **Type** | **Edge**, **Pulse**, **Runt**. |
 | **Source** | **CH1**, **GEN**: the generator's own output, or **DMM**: the multimeter channel (CH2). |
+| **Counter** | **Off**, **On**: a 6-digit frequency counter on CH1, top right in the graph. |
 
 
 | ![The Trigger tab](img/scope-trig-tab.png) | ![Pulse: wider than 400 µs](img/scope-trig-pulse.png) |
@@ -1392,6 +1482,23 @@ Open the Trigger tab: tap the trigger in the top bar, or **MF**, then **Trigger*
 
 The edge trigger uses the trigger hardware where it can, so it does not miss
 edges between captures.
+
+**Counter On** shows CH1's frequency with 6 digits in the top right corner
+of the graph ("1.00000kHz"), a new value 4 times a second. It counts the
+trigger hardware's edges: where CH1 crosses the trigger level, on the
+trigger edge, so set the level inside the signal (a long press on the T
+marker puts it in the middle). It measures the time between the first and
+the last edge of each quarter second to 5 ns, so it has 6 digits from below
+1 Hz to the top of the input's bandwidth, unlike **Freq** in the
+measurements (one capture). No edges for 2 s: "------Hz". While the counter
+is on, the trigger hardware is the counter's: the edge trigger is searched in
+the samples (as at **Source GEN** / **DMM**), so an edge between two
+captures can be missed. Not in the Wave view. Noise around the level can
+add edges: a slow, noisy signal reads high.
+
+![The frequency counter, top right](img/scope-counter.png)
+
+*The frequency counter, top right.*
 
 **Source GEN** triggers on the generator without a wire: the meter knows
 from the generator's timers when its output crosses the trigger level, and
@@ -1511,6 +1618,10 @@ Y2-1. Drag the **1** / **2** markers. While CH2 is on, **CUR Y** shows two
 Y2-1: the yellow one at the CH1 V/div, the magenta one at the CH2 V/div
 (the **DMM** block's).
 
+A drag down from **CUR** hides the tab (the cursors stay as they are); a
+swipe up from the measurement bar brings it back. In the scope and the
+combined view; not kept over a restart.
+
 
 | ![X cursors: 800 µs apart](img/scope-cur-x.png) | ![Y cursors: 3.01 V apart](img/scope-cur-y.png) |
 |---|---|
@@ -1561,8 +1672,48 @@ shorter); a **Single** capture 44 032, from 100 ms/div 26 624:
 
 ### Display settings
 
-**MF > Display**: **Roll** on / off; **Persist** OFF, MIN, 1S, INF;
-**Brightness** and **Grid** intensity; **GEN trace** on / off.
+**MF > Display**: **Roll** on / off; **Hi-res** on / off; **Persist** OFF,
+MIN, 1S, INF, DPO, HOT; **Brightness** and **Grid** intensity; **GEN trace** on / off.
+
+**Hi-res** draws the mean of the samples in each screen column instead of
+the band from their smallest to their largest: less noise on the trace, the
+more samples a column has (2 or more; not in roll). From 50 µs/div a column
+holds about 62 samples, up to 3 bits more resolution when the signal
+carries some noise; 20 µs/div 25, 10 µs/div 12, 1 µs/div and faster almost
+none. The mean keeps its fraction, so a vertically stretched trace is
+smooth, not in code steps. The level measurements (Vmax, Vmin, Vpp, Vtop,
+Vbas, Vamp, Vrms) are then those of the averaged signal, without the noise;
+Freq, the widths and the duty still use every sample, and a clipped sample
+still shows `--` for Vpp. The averaging lowers the bandwidth (about
+180 kHz at 100 µs/div) and a spike shorter than a column is averaged
+away, so switch it off to look for glitches. The CSV is not changed by it.
+
+**Wide graph.** A swipe right on the right panel hides it: the graph's 10
+divisions stretch over the whole screen and the measurement bar gets a 5th
+cell. A swipe left from the screen's right edge brings the panel back (a
+press on the trigger level marker there still drags it). The same works in
+the combined view: there the meter strip also stretches over the whole width,
+its reading centred. One setting serves both views; it is not kept over a
+restart. MF > Measure takes up to 5 items; the normal bar shows the first 4.
+
+**Persist DPO / HOT** (digital phosphor) draws CH1 as a hit count per cell of
+1 column x 2 rows: bright where the trace runs in most frames, dim where it
+went once in a while (jitter, noise, a rare runt). The brightness follows
+the count on a log scale, so a single hit shows next to a trace hit in every
+frame. The trace's position comes from the 10-bit samples, finer than a
+screen row: a thin trace is drawn smooth, with a soft edge, and a steep edge,
+which the signal crosses fast, is dimmer than a level it holds. **DPO** uses
+CH1's colour in 60 brightness steps, **HOT** blue (rare) through green,
+yellow and orange to white (always). The **- / +**
+next to **Persist:** (shown with DPO / HOT) sets how fast a trace that is
+gone fades: **0.1s**, **0.2s**, **0.3s**, **1s** (default), **3s**, **10s** or **INF** (never).
+On the fast timebases every
+triggered screen of a record is added, not only the shown one, so a rare
+event appears at once. A drag, a pinch, a settings change, roll and STOP
+show the plain trace and start the count over. While DPO / HOT is on the
+scope record is 14 K samples shorter (29 K; 44 220 on the slow timebases):
+the counts use the end of its memory. Roll and the other Persist settings
+have the whole record.
 
 **GEN trace** (or a tap on the **GEN** title) draws the generator's output
 in cyan (**Color** beside it, a tap: the next one) under CH1, on CH1's position and its own V/div (the **GEN** block's
@@ -1581,6 +1732,12 @@ measurements. Its zero line has a **2** marker on the left: drag
 it up or down to move the trace (double tap: back to the centre); the
 position is kept in the settings. It works in V, mV and
 AC A / mA / µA (DC-coupled); in DC A switch the multimeter to AC A. The
+**V** / **A** choice beside **On** / **Off** on the Display tab sets CH2's
+unit and puts the multimeter into that function (V, or AC A) in one tap: V
+and A keep their last DC / AC coupling, except AC+DC and AUTO, which CH2
+cannot stream (V goes to DC, A to AC), and the power meter is left. Neither is
+selected while the multimeter is in another function. It does nothing in the
+Wave view or while a recording runs. The
 multimeter's reading pauses while CH2 is on (the multimeter chip streams
 the waveform instead), and with it the misconnection alerts and the
 Bluetooth link; they return when CH2 is off or you leave the page.
@@ -1601,6 +1758,13 @@ While it is on, the edge trigger does not use the trigger hardware.
   otherwise). The meter shows **Saved SCOP004.DLG**; the USB disk shows it
   as `SCOPE/SCOP004.CSV`.
 - **PriScr**: a [screenshot](#screenshots).
+- **Zero cal**: calibrates the scope's zero. The probe can stay where it
+  is: the scope switches to AC coupling, which keeps the probe's DC out, and
+  measures each hardware range in turn (about 15 s, the screen holds still
+  meanwhile). The correction applies in AC and DC and is kept over a
+  restart. A large AC signal on the input stops it with **Zero cal: signal
+  too large**; repeat it with the probe disconnected or shorted. Your scope
+  settings come back afterwards; **Zero calibrated** when done.
 - **Decode**: the [protocol decoder](#protocol-decoder).
 
 
@@ -1611,7 +1775,7 @@ While it is on, the edge trigger does not use the trigger hardware.
 The CSV starts with comment lines (timebase, V/div, probe, coupling,
 sample rate, trigger), then `time_s,volts`. Time 0 is the trigger point
 (the screen centre if the capture did not trigger); the values are volts at
-the probe tip. A capture saved in the [Wave view](#wave-view-the-scope-on-the-multimeter-inputs)
+the probe tip (with CH1 type **Cur**: `time_s,amperes`, amperes). A capture saved in the [Wave view](#wave-view-the-scope-on-the-multimeter-inputs)
 on the A function has `time_s,amperes`: the current through the A jack.
 
 ### Protocol decoder
@@ -1811,7 +1975,8 @@ an external voltage can destroy the output.
 
 - Top bar: **RUN** (green, output on) or **STOP**, the time since power-on,
   lock, Bluetooth, battery.
-- Left: the waveform box with a preview of two periods.
+- Left: the waveform box with a preview of two periods, under it the
+  [modulation](#modulation) box.
 - Right: **Frequency**, **Vpp**, **Offset**, **Duty**.
 
 To use it:
@@ -1875,6 +2040,44 @@ set as on the stock firmware: square, 2 MHz, 3 Vpp.
 
 *Offset auto, a set offset, a DC output.*
 
+### Modulation
+
+The box under the preview shows the modulation: **Mod: Off**, or for
+example **AM 100.00Hz 50%** / **FM 1000.00Hz 5000Hz**. Tap it to open the
+**Modulation** page:
+
+| Row | What it does |
+|---|---|
+| **Modulation** | Tap to step **Off → AM → FM**. |
+| **Mod frequency** | The modulating sine, Hz (0.1 .. 25000). |
+| **AM depth** | 0 .. 100 %. At 100 % the envelope goes down to the centre level. |
+| **FM deviation** | Peak deviation from the carrier, Hz. |
+
+**< Back** or **MENU** return to the generator page; **RUN** switches the
+output on or off here too.
+
+- The carrier is the waveform and frequency of the generator page (sine,
+  square, triangle or ramp, up to 50 kHz). A square above 50 kHz runs on the
+  logic-level path and cannot be modulated: the box shows **n/a above 50k**.
+- AM keeps the peaks within the set Vpp and offset: at 50 % the carrier
+  swings between a third of the Vpp and the full Vpp.
+- FM: the deviation is limited to the carrier frequency and to what keeps
+  carrier + deviation within 50 kHz; the page then shows the deviation used
+  in brackets, for example **8000 Hz (5000)**.
+- The output plays one modulation period from its table, which holds a
+  whole number of carrier periods, at most 100 (20 samples per carrier
+  period). So the modulation frequency is the carrier divided by a whole
+  number, and at least carrier / 100: 10 kHz modulated at 10 Hz runs at
+  100 Hz. The box then shows the real modulation frequency in orange and
+  the page shows it in brackets.
+- The scope's GEN channel shows nothing while the output is modulated
+  (connect OUT to CH1 to see it).
+- Kept over a power-off.
+
+| ![AM: 10 kHz sine, 100 Hz, 50 %](img/gen-am.png) | ![The Modulation page, FM with the deviation limited](img/gen-mod.png) |
+|---|---|
+| AM: 10 kHz sine, 100 Hz, 50 % | The Modulation page: FM at 45 kHz, the deviation limited to 5 kHz |
+
 ### The keypad
 
 Tap a value box. The keypad opens with the current value selected:
@@ -1883,7 +2086,7 @@ Tap a value box. The keypad opens with the current value selected:
   after that **<** deletes the last character;
 - frequency: type whole numbers and choose the unit with **H** (Hz),
   **K** (kHz) or **M** (MHz). To get 32.768 kHz, type `32768` and **H**;
-- Vpp, offset and duty: digits and a decimal point;
+- Vpp, offset, duty and the modulation values: digits and a decimal point;
 - **OK** applies; a tap outside the keypad cancels.
 
 
@@ -2295,8 +2498,8 @@ Set in **Settings > Other > USB disk**.
   read-only.
 
 A change of the mode takes effect at the next USB plug: unplug the cable
-and plug it in again. Until then the row shows **(replug)**. The meter
-always starts in **Files live**.
+and plug it in again. Until then the row shows **(replug)**. The mode is
+kept over a restart: the meter starts in the mode it was left in.
 
 A file manager usually moves a deleted file to the trash. A file moved to
 the trash is deleted on the meter at the eject, unless you take it out of
@@ -2361,6 +2564,7 @@ straight to the computer ([dm40dbg.py](../../firmware/tools/dm40dbg.py)).
 ### The gallery
 
 To open it: main menu, **Gallery: screenshots and logs** (the top tile).
+It needs the [overlay](#update) (the full update file).
 
 ![The gallery](img/gallery.png)
 
@@ -2407,6 +2611,7 @@ goes back to the main menu.
 | **Dim screen** | 5 min, 10 min, 30 min, Never | 5 min | Dims the backlight after this time without input ([Power, battery and sleep](#power-battery-and-sleep)). |
 | **Start page** | Multimeter, Oscilloscope, Signal, Main menu | Multimeter | The view after power-on. |
 | **DMM row** | Bargraph, History | Bargraph | [The bargraph and the history row](#the-bargraph-and-the-history-row). |
+| **Accuracy** | ON, OFF | ON | Shows the reading's [accuracy](#accuracy). |
 
 ### Alerts tab
 
@@ -2445,8 +2650,8 @@ goes back to the main menu.
 | **Smoothing** | OFF, LOW, HIGH | OFF | [Smoothing](#smoothing). |
 | **Temp unit** | ℃ (Celsius), ℉ (Fahrenheit) | ℃ | Temperature unit everywhere. |
 | **Burden voltage** | OFF (stock), ON (A, mA, uA) | OFF | Shows the [burden voltage](#burden-voltage). |
-| **Accuracy** | ON, OFF | ON | Shows the reading's [accuracy](#accuracy). |
 | **Negative ohm** | OFF (stock), ON | OFF | ON: readings below 0 Ω are shown (e.g. -0.028 Ω with the leads shorted); OFF: 0. |
+| **Temp correction** | OFF, ON | OFF | The [temperature correction](#temperature-correction) of DC mV / V and Ω and of the [10 A shunt's heating](#heating-of-the-10-a-shunt), with the coefficients set over SCPI. |
 
 ### Scope tab
 
@@ -2469,10 +2674,8 @@ goes back to the main menu.
 | Row | Values | Default | What it does |
 |---|---|---|---|
 | **Bluetooth** | ON, OFF | ON | The [Bluetooth](#bluetooth) module. |
-| **USB disk** | Files live, PC can edit | Files live | [Files live and PC can edit](#files-live-and-pc-can-edit). Back to Files live at every power-on. |
+| **USB disk** | Files live, PC can edit | Files live | [Files live and PC can edit](#files-live-and-pc-can-edit). Kept over a restart. |
 | **Device info** | | | Opens the [Device page](#the-device-page). |
-| **Touch test** | | | The [touch test page](#touch-test). |
-| **Help** | | | The [on-screen help](#on-screen-help). |
 
 ### The Device page
 
@@ -2491,87 +2694,41 @@ goes back to the main menu.
 | Software | The opendm40 version |
 | Hardware | The hardware version |
 | Board temp | The temperature of the main chip, as a rough indication |
+| Versions | **List >** opens the [version list](#firmware-versions); without the overlay its state: missing: full file, other version (the overlay is for another firmware), flash error |
 
-Tap anywhere to go back to Settings; **MENU** goes to the main menu.
+Tap the Versions line for the list, anywhere else to go back to Settings;
+**MENU** goes to the main menu.
 
-### Touch test
+### Firmware versions
 
-**Settings > Other > Touch test** shows what the touch screen
-reports, to check where a tap lands:
+**Settings > Other > Device info > Versions** lists the firmware versions
+kept on the meter's disk, so you can go back to one (or forward again)
+without a computer.
 
-![The touch test page](img/touch-test.png)
+![The version list](img/versions.png)
 
-*The touch test page: taps on the targets, MENU held.*
+*The version list.*
 
-| On the page | What it shows |
-|---|---|
-| Crosses (grey) | Nine targets: the corners 20 px in, the middle of each edge, the centre. |
-| Orange dots | Every point the touch screen reports. |
-| Green dots | The points the meter accepts as a touch (after filtering out short contacts and bounce), moved by the [touch calibration](#touch-calibration) if there is one. |
-| Red cross | Where a touch started: where a tap lands. |
-| **Raw** | The last reported point and how many fingers it had. |
-| **Tap**, **Off** | Where the last touch started, and how far that is from the nearest target (`+` = right of / below it). |
-| **Frames**, **max** | Reports read since the page opened; the most fingers in one report. |
-| **Stale**, **Bad** | Reads that found no new report, and reads that failed. |
-| MENU, RUN, AUTO, MF | The four touch keys: a box lights up while the touch screen reports its key; `x` is the reported position along the key strip. |
-| **Cal** (small text) | The touch calibration in use: `none (stock)`, or its two equations (below). |
+- Every install on the meter (a file copied onto the USB disk, or a version
+  from this list) first keeps the running version here: its update file and
+  its overlay, as files `_FWnnn.BIN` and `_FWnnn.OVL` on the disk (about
+  0.65 MB each version). A version that is already in the list is not kept
+  twice. A test build from before the version numbers reads **(no
+  number)**. At most 8 versions; with 8, the running one is not kept: delete
+  one first.
+- Tap a version once (**Install? Tap again**) and once more to install it.
+  The meter restarts into the update loader and installs it, as an update.
+  The installed version leaves the list; it comes back when you install
+  another one.
+- Hold a version (**Delete? Tap again**) and tap it to delete it.
+- A file copied onto the USB disk goes to the list with **Keep** in the
+  install question ([Update](#update)).
+- A version without an overlay (the stock firmware, opendm40 before 0.4.30)
+  reads **stock / other**. Installing it leaves the meter without the
+  version list and the gallery until a full file is installed again; from
+  the stock firmware, opendm40 is installed from a computer as at the first
+  install. The kept versions stay on the disk.
 
-Touch every target and compare the red crosses with them. The touch keys
-do nothing on this page.
-
-- **Clear**: tap it to clear the dots.
-- To leave the page, press the power key, or hold one finger still
-  anywhere for 2 s. Both go back to Settings, the Other tab.
-
-#### Touch calibration
-
-If the green dots land beside the targets, **Calibrate** on the touch test
-page fits a correction for this meter's touch screen. Without a
-calibration the meter uses the touch screen's points unchanged, as the
-stock firmware does.
-
-![The touch calibration walk](img/touch-cal.png)
-
-*The walk: the fifth target, after a second tap that was refused.*
-
-![The touch calibration result](img/touch-cal-result.png)
-
-*The result: the taps (orange) and where the correction moves them
-(green).*
-
-1. Tap **Calibrate**. One target at a time turns yellow.
-2. Tap the yellow cross twice, with a short still tap each time. The
-   line under the centre says what is wrong with a tap that is not taken:
-   - **Too far from the cross**: the tap was more than 60 px away.
-   - **Taps differ: tap again**: the two taps of one target were more
-     than 30 px apart; both taps of that target are asked again.
-   - **Moved: tap again**: the finger slid during the tap.
-3. After the ninth target the result shows:
-
-   | Line | What it shows |
-   |---|---|
-   | **Fit error** | How far the corrected taps are from their targets, mean and largest. What is left is mostly the scatter of the finger. |
-   | **Before** | The mean distance of the taps from their targets without a correction. |
-   | **x' =**, **y' =** | The correction: the point the meter uses (x', y') from the point the touch screen reports (x, y). |
-
-4. **Save** applies the correction at once and keeps it in the settings
-   (also across a power-off). **Cancel** keeps the calibration as it was.
-
-The result offers **Try again** instead of **Save** when the correction
-looks wrong: a scale outside 0.85..1.15, a shift of more than 40 px at a
-target, or a tap more than 25 px from where the correction puts it.
-
-**Reset** on the walk's screen removes the calibration (the stock
-behaviour). During the walk and on the result, holding a finger does not
-leave the page; the power key does, without changing the calibration.
-
-The touch keys (MENU, RUN, AUTO, MF) are not affected by the calibration.
-Over USB, `DBG:TOUCH:CAL?` reads the calibration and `DBG:TOUCH:CAL RESET`
-removes it ([SCPI reference](scpi-reference.md#debug-commands)).
-
-The page does not open during a [fast recording](#fast-recording) or while
-the `LOG:` commands stream readings to a computer
-([other ways to log](#other-ways-to-log)), and closes when one starts.
 
 ## Remote control and connecting from a computer
 
@@ -2981,7 +3138,7 @@ measurement as it was.
 
 | Kept after switching off (preferences) | Back to the defaults after switching off (kept after a restart) | Never kept |
 |---|---|---|
-| All [settings](#settings) except **USB disk**; the danger alarm, the alert choices, the key volume, the brightness, the power-off timer, the start page, Bluetooth | The multimeter function (DC V), the autorange choices, the rate and smoothing, the trend timebase, AutoHold, the limits | **USB disk** (back to Files live); HOLD, REL, MIN/MAX/AVG, the history, a fixed range (the meter starts in autorange; kept with **Mode Remember** ON) |
+| All [settings](#settings), **USB disk** included; the danger alarm, the alert choices, the key volume, the brightness, the power-off timer, the start page, Bluetooth | The multimeter function (DC V), the autorange choices, the rate and smoothing, the trend timebase, AutoHold, the limits | HOLD, REL, MIN/MAX/AVG, the history, a fixed range (the meter starts in autorange; kept with **Mode Remember** ON) |
 | Multimeter: each function button's sub-mode (V and A coupling, diode / continuity, Hz / °C) and the Ω test current, the DMM row, the temperature sensor and unit, the thermocouple offsets and the NTC values, the limits' fail beep; the scope's probe factor | Scope: the timebase, V/div, coupling, trigger settings, positions, measurements and the FFT settings (kept with **Mode Remember** ON) | Scope: the trigger mode (the scope starts running, in trigger mode Auto) |
 | Scope: the display and touch settings (colours, brightness, grid, persistence, tap modes) | The power meter's settings and its zero; the Record page's interval and duration | Generator: the output (off after power-on) |
 | Generator: the waveform, frequency, amplitude, offset and duty | | |

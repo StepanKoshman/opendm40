@@ -445,13 +445,13 @@ const CFG_F13_DISCHARGE: [u8; hy::CFG_LEN] = [
 //   DC V      r3      1000 V (10000 counts)    60.4         6.0         no (HV divider self-heating)
 //   DC mV     r1      600 mV                   60.4         6.0         yes
 //   DC mV     r0      60 mV (OP1 x10)          60.4         6.0         no (0.1 uV step: amp noise, EMF)
-//   DC A      r0, r1  6 A / 10 A (10 mohm)     60.4         6.0         no (0.1 uV across the shunt)
-//   DC mA     r0, r1  60 / 600 mA (0.5 ohm)    30.2         3.0         no
-//   DC uA     r0, r1  600 / 6000 uA (47.5 ohm) 28.7         2.9         no
+//   DC A      r0, r1  6 A / 10 A (10 mohm)     60.4         6.0         yes (owner 2026-11-21; 0.1 uV across the shunt: thermal EMF)
+//   DC mA     r0, r1  60 / 600 mA (0.5 ohm)    30.2         3.0         yes (owner 2026-11-21; window 16)
+//   DC uA     r0, r1  600 / 6000 uA (47.5 ohm) 28.7         2.9         yes (owner 2026-11-21; window 16)
 //   ohm       r0      60 ohm (Rref 0.1k)       75.5 (1 mohm) 7.5        no (already mohm)
 //   ohm       r1..r3  600 ohm .. 60 kohm       75.5         7.5         yes (r1: 600.000 ohm = mohm)
-//   ohm       r4, r5  600 kohm, 6 Mohm         75.5         7.5         no (hum / leakage)
-//   ohm       r6      60 Mohm (Rref 63 M)     119.8        12.0         no (hum / leakage)
+//   ohm       r4, r5  600 kohm, 6 Mohm         75.5         7.5         yes (owner 2026-11-14; hum / leakage: shield the leads)
+//   ohm       r6      60 Mohm (Rref 63 M)     119.8        12.0         yes (owner 2026-11-14; hum / leakage)
 //   continuity 75.5, diode 60.4, AC (AD2/RMS), cap, Hz, temp: no.
 // A single conversion has only 6..7.5 codes per extra-digit step, so the
 // extra digit comes from a moving average of the raw codes at the chopped
@@ -488,8 +488,9 @@ const CFG_F13_DISCHARGE: [u8; hy::CFG_LEN] = [
 //   rate    DC V / mV / A AD1 R22          ohm in range   code window (step reset ~2 counts)    readings
 //   FAST    0x06 OSR 16384 unchopped,       0x16           none                                  10/s DC (2 dropped per offset
 //           offset in firmware (fastvos.rs)                                                       refresh, every 30 s); ohm 5/s
-//   MEDIUM  0x16 OSR 16384 chopped          0x17           V r0..r2 / mV r1: 8 (1.6 s),          5/s DC, ohm 2.5/s
-//   (dflt)                                                 ohm r0..r3: 16 (6.4 s), others none
+//   MEDIUM  0x16 OSR 16384 chopped          0x17           V r0..r2 / mV r1 / A: 8 (1.6 s),      5/s DC, ohm 2.5/s
+//   (dflt)                                                 mA / uA: 16 (3.2 s), ohm r0..r6:
+//                                                          16 (6.4 s), others none
 //   SLOW    0x17 OSR 32768 chopped          0x17           16 every range (6.4 s; ohm r0..r3:    2.5/s
 //                                                          32, 12.8 s)
 // Ohm keeps its own OSR steps (`poll_ohm`): 0x13 on OL, OSR_EARLY within
@@ -566,14 +567,15 @@ fn avg_cfg(rate: Rate, acdc: bool, mode: u8, range: i8) -> Option<(usize, i32, b
         return None;
     }
     let (medium, thr, ext) = match (mode, range) {
-        (1, 0..=2) | (3, 1) => (8, 120, true),
-        (1 | 3 | 7, _) => (1, 120, false),
-        (8, _) => (1, 60, false),
-        (9, _) => (1, 57, false),
+        (1, 0..=2) | (3, 1) | (7, _) => (8, 120, true),
+        (1 | 3, _) => (1, 120, false),
+        // mA / uA: half the codes per count of V, so twice the window.
+        (8, _) => (16, 60, true),
+        (9, _) => (16, 57, true),
         (10, 0) => (16, 150, false),
-        (10, 1..=3) => (16, 150, true),
-        (10, 6) => (1, 240, false),
-        (10, OHM600) => return None,
+        (10, 1..=5) => (16, 150, true),
+        (10, 6) => (16, 240, true),
+        (10, OHM600 | OHMNS) => return None,
         (10, _) => (1, 150, false),
         _ => return None,
     };
@@ -693,6 +695,98 @@ impl Avg {
 // 0.39 C per 0.1 ohm on a PT100 (0.039 C on a PT1000, negligible for NTCs);
 // trim it with the per-sensor offset (or REL).
 
+// ---------------------------------------------------- temperature correction
+//
+// Owner 2026-11-28 (as for the DP100): the readings of DC mV / V and ohm
+// corrected by the HY3131 internal sensor, with coefficients the owner
+// measures per range (fridge / warm-up against a stable source; DC 6 V:
+// -45 ppm / C) and sets over SCPI (TCORrection, scpi.rs); Settings >
+// Multimeter "Temp correction" turns it on. The sensor is the cold
+// junction's (poll_temp): read inside these functions (always, the
+// status bar shows it: owner 2026-11-28) by pointing AD1's
+// input (R33) at it for two conversions and back (`ts_step`, every
+// TS_EVERY_MS: ~2.5 s without a reading, the shown one stays), with the
+// thermocouple row's AGND (R31 SAGND) so the thermocouple formula's scale
+// holds; the AD1 gain (R25 AD1IG) and reference (R28) of the DC V and ohm
+// rows are the thermocouple row's.
+// reading x (1 - ppm 1e-6 (T - T0)).
+
+/// Coefficient slots: 0..1 DC mV 60 / 600 mV, 2..5 DC V 6 / 60 / 600 /
+/// 1000 V, 6..12 ohm 60 ohm .. 60 Mohm, 13 the 600 Mohm range.
+pub const TC_N: usize = 18;
+/// The shunt's 4 slots (`sh_apply`, SCPI TCORrection:SHUNt <i>).
+pub const TC_SH: usize = 14;
+/// 1 / 7.5^5: the slow state's drive (I / 7.5 A)^5.
+const SH_SLOW: f32 = 1.0 / 23730.469;
+/// The sensor read's interval (owner: once a minute).
+const TS_EVERY_MS: u64 = 60_000;
+/// The sensor read's AD1 setup, the thermocouple row's (CFG_F15): R22 rate
+/// (OSR 16384, chopped, 200 ms a result), R23 AD1 enable / buffers, R28
+/// reference PB6 - AGND, R31 AGND and the reference voltage, R33 the
+/// sensor (SAD1I 11; 10 for the second phase). The DC V rows differ in
+/// R22 / R31, the ohm rows also in R23 / R28 (a ratiometric reference)
+/// and R31's low bits (owner 2026-11-29: -90 .. -100 C in ohm).
+const TS_REGS: [(u8, u8); 5] = [(0x22, 0x16), (0x23, 0x83), (0x28, 0x31), (0x31, 0xD7), (0x33, 0xAF)];
+/// The correction uses a sensor value at most this old.
+const TS_MAX_AGE_MS: u64 = 5 * 60_000;
+
+/// The coefficient slot of HY3131 `mode` / `range` (DC mV 3, DC V 1, ohm
+/// 10; not nS).
+pub fn tc_idx(mode: u8, range: i8) -> Option<usize> {
+    let r = range.max(0) as usize;
+    match mode {
+        3 => Some(r.min(1)),
+        1 => Some(2 + r.min(3)),
+        10 if range <= OHM600 => Some(6 + r),
+        _ => None,
+    }
+}
+
+/// `x` rounded half away from zero (no f32::round in no_std).
+fn rnd16(x: f32) -> i16 {
+    (if x < 0.0 { x - 0.5 } else { x + 0.5 }) as i16
+}
+
+/// The correction's factor: 1 - ppm x 10 `k` 1e-7 (T - T0).
+fn tc_factor(k: i16, t: f32, t0: f32) -> f32 {
+    1.0 - k as f32 * 1e-7 * (t - t0)
+}
+
+/// The record words (10): slots two a word, slots 14..17 (the shunt's) in
+/// words 8 / 9; word 7: T0 (C x 100 from 25) | on << 16 | the status bar
+/// temperature OFF << 17 (0: on, the default).
+fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool, bar: bool) -> [u32; 10] {
+    let mut w = [0u32; 10];
+    for (i, k) in c.iter().enumerate() {
+        w[i / 2 + i / TC_SH] |= (*k as u16 as u32) << (16 * (i % 2));
+    }
+    w[7] = t0 as u16 as u32 | (on as u32) << 16 | (!bar as u32) << 17;
+    w
+}
+
+fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool, bool) {
+    let mut c = [0i16; TC_N];
+    for (i, k) in c.iter_mut().enumerate() {
+        *k = (w[i / 2 + i / TC_SH] >> (16 * (i % 2))) as u16 as i16;
+    }
+    (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0, w[7] >> 17 & 1 == 0)
+}
+
+/// The shunt self-heating model's state step (owner 2026-11-29, `sh_apply`):
+/// `x` follows drive `u` with time constant `tau` (s) over `dt` (s), e^-dt/tau
+/// as 1 / (1 + q + q^2 / 2) (no exp in no_std; within 1 % of it to q = 1).
+fn sh_step(x: f32, u: f32, dt: f32, tau: f32) -> f32 {
+    let q = dt / tau.max(1.0);
+    u + (x - u) / (1.0 + q + q * q * 0.5)
+}
+
+/// The shunt correction's ppm (negative: the reading low, device
+/// 2026-11-29): fast state (A^2) x Kf ppm / A^2, slow ((I / 7.5 A)^5) x
+/// Ks ppm (its steady value at 7.5 A).
+fn sh_ppm(k: &[f32; 4], x: &[f32; 2]) -> f32 {
+    -(k[0] * x[0] + k[2] * x[1])
+}
+
 /// The largest ohm null (ohm): a lead pair, not a resistor (Resistor
 /// Settings "Null" takes the reading only up to this).
 pub const OHM_NULL_MAX: f32 = 10.0;
@@ -722,10 +816,26 @@ const OHM_R0_ROW: [u8; hy::CFG_LEN] = {
 // 2026-10-28: FB via OP1 vs FB on AD1 directly 5.7 uV apart).
 // R = Rref * Vx / (Vfb - Vx); a ratio of two conversions on one reference.
 pub const OHM600: i8 = 7;
-/// Whether HY3131 `mode` / `range` is the experimental 600 Mohm.
+/// Ohm r8: conductance, 60.00 nS (owner 2026-11-21). The 600 Mohm hardware
+/// and phases (`is_ohm600` holds for it too), the result as G = I / Vx:
+/// (Vfb - Vx) / (Rref Vx), less the learned leak. It goes to 0 as R goes
+/// up (no division by a vanishing drop), and a parallel leak only adds to
+/// it, so REL on open leads takes the jacks' own leakage off. Manual only,
+/// as 600 Mohm.
+pub const OHMNS: i8 = 8;
+/// Whether HY3131 `mode` / `range` runs the 600 Mohm hardware (600 Mohm or
+/// nS).
 pub fn is_ohm600(mode: u8, range: i8) -> bool {
-    mode == 10 && range == OHM600
+    mode == 10 && (range == OHM600 || range == OHMNS)
 }
+/// Whether HY3131 `mode` / `range` is the nS range.
+pub fn is_ns(mode: u8, range: i8) -> bool {
+    mode == 10 && range == OHMNS
+}
+/// nS full scale, and the floor of the step that restarts its average (nS;
+/// `Ohm600::average`: 2 % of the mean, at least 2 % of this).
+const NS_FS: f32 = 60.0;
+const NS_STEP_FLOOR: f32 = 5.0;
 /// The ohm autorange's top: 60 Mohm (r7 is manual only).
 const OHM_AUTO_TOP: i8 = 6;
 /// Open leads (`Ohm600::learn`): the drop across Rref below this (an Rx
@@ -837,6 +947,15 @@ impl Ohm600 {
         Some(OHM600_R32[self.ph as usize])
     }
 
+    /// nS from the phase codes (may be a little below 0: noise, the leak's
+    /// estimate), None = OL (above `fs`, or the jack at COM: a short).
+    fn ns(&self, a: i32, b: i32, fs: f32) -> Option<f32> {
+        let vx = a as f32 * OHM600_V;
+        let drop = (b - a) as f32 * OHM600_V - self.off;
+        let g = drop / (OHM600_RREF * 1e3 * self.gain * vx) * 1e9 - self.leak * 1e9;
+        (vx > 0.01 && g <= fs).then_some(g)
+    }
+
     /// kohm from the phase codes, None = OL (no drop across Rref, or above
     /// the range).
     fn kohm(&self, a: i32, b: i32, ov: f32) -> Option<f32> {
@@ -851,6 +970,7 @@ impl Ohm600 {
     /// the current through Rref is the node's leak; its conductance (as a
     /// resistor across the jacks, the simplest model; whether it is one is
     /// *unknown*) into a mean over the last ~4.
+    #[inline(never)] // .cold (link-native.x): 600 Mohm / nS only
     fn learn(&mut self, a: i32, b: i32) {
         let (vx, vf) = (a as f32 * OHM600_V, b as f32 * OHM600_V);
         let drop = vf - vx - self.off;
@@ -869,12 +989,14 @@ impl Ohm600 {
         self.leak_n = self.leak_n.saturating_add(1);
     }
 
-    /// The sliding mean with `k` added (restarted on a step).
-    fn average(&mut self, k: f32) -> f32 {
+    /// The sliding mean with `k` added (restarted on a step of more than
+    /// OHM600_STEP of the mean, at least of `floor`).
+    #[inline(never)] // .cold (link-native.x): 600 Mohm / nS only
+    fn average(&mut self, k: f32, floor: f32) -> f32 {
         let n = self.hn as usize;
         if n > 0 {
             let mean = self.hist[..n].iter().sum::<f32>() / n as f32;
-            if (k - mean).abs() > OHM600_STEP * mean.abs().max(1.0) {
+            if (k - mean).abs() > OHM600_STEP * mean.abs().max(floor) {
                 self.hn = 0;
             }
         }
@@ -894,6 +1016,7 @@ impl Ohm600 {
 impl Ohm600 {
     /// Decimals for `mohm` (the decade's 6000-count format, with
     /// hysteresis around 6 / 60 Mohm).
+    #[inline(never)] // .cold (link-native.x): 600 Mohm / nS only
     fn decimals(&mut self, mohm: f32) -> u8 {
         let want = if mohm < 6.0 { 3 } else if mohm < 60.0 { 2 } else { 1 };
         if !self.dec_set {
@@ -914,6 +1037,7 @@ impl Ohm600 {
     /// the readings in it, kohm) is about one such digit or less (as the
     /// other ranges' extra digits: DC V 6 V shows its 10 uV at a ~7 uV mean
     /// sd); on at 0.7 digit, off above 1.3 (no flicker at the edge).
+    // (Plain loops, no iterator chains or table: smaller, for region B.)
     fn ext(&mut self, dec: u8) -> bool {
         let n = self.hn as usize;
         if n < OHM600_AVG {
@@ -921,10 +1045,21 @@ impl Ohm600 {
             return false;
         }
         let h = &self.hist[..n];
-        let m = h.iter().sum::<f32>() / n as f32;
-        let var = h.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / (n - 1) as f32;
+        let mut m = 0.0;
+        for &x in h {
+            m += x;
+        }
+        m /= n as f32;
+        let mut var = 0.0;
+        for &x in h {
+            var += (x - m) * (x - m);
+        }
+        var /= (n - 1) as f32;
         // kohm of one extra digit: 1000 / 10^(dec + 1).
-        let digit = 1000.0 / [10.0, 100.0, 1000.0, 10000.0][(dec as usize).min(3)];
+        let mut digit = 100.0;
+        for _ in 0..dec.min(3) {
+            digit *= 0.1;
+        }
         let k = if self.ext_on { 1.3 } else { 0.7 };
         self.ext_on = var / n as f32 <= k * k * digit * digit;
         self.ext_on
@@ -956,6 +1091,10 @@ fn ohm_row_gain(r: usize, cal_r: f32, cal_r1: f32, mv10: f32, mv1: f32) -> f32 {
 /// `Dmm::write_config`) = r1's default value, inferred: its own row has the
 /// same tap and Rref switches but was not measured. r6 (60 M, the
 /// current-source row): not measured, None.
+/// No higher current (owner, external ammeter, 600 ohm, 2026-11-21): the
+/// tap sets it up to VDS15, AGNDP7 0.28 / AGNDP9 (1.05 V) 0.42 / VDS15
+/// (2.05 V) 0.86 mA, but VDS16 (2.33 V) gives 0.86 mA too (the default rows
+/// with VDS16, and DBG:SRC VDS16,R1K, whose own estimate said 1.24 mA).
 pub const OHM_ISC: [[Option<f32>; 2]; 7] = [
     [Some(8.983e-4), Some(8.983e-4)],
     [Some(8.983e-4), Some(2.795e-4)],
@@ -979,7 +1118,7 @@ pub const CONT_I: f32 = -0.260e-3;
 /// OHM_ISC, the most the range drives through the probes (with R between
 /// them it is less). None where it is not measured (r6).
 pub fn ohm_test_current(r: i8, var: u8) -> Option<f32> {
-    if r == OHM600 {
+    if r == OHM600 || r == OHMNS {
         return Some(OHM600_ISC);
     }
     OHM_ISC[r.clamp(0, 6) as usize][(var & 1) as usize]
@@ -1234,6 +1373,24 @@ fn hypot(a: f32, b: f32) -> f32 {
 /// a pure AC 1 A on the A shunt read hypot(0, ~0) in the DC phase and could
 /// walk down onto the mA / uA shunt (47.5 ohm) with 1 A flowing; 230 V AC
 /// into the 6 V / mV range the same way. Up-ranges never wait.
+/// Autorange in one step (owner 2026-11-21: "ускорить автопереключение"):
+/// the range that repeated single steps would end on, for magnitude `mag`
+/// on chain position `i` (`lims`: full scales, rising), up to `hi`, down to
+/// `lo`, with the single step's own thresholds (up above `ov` x, down below
+/// 0.1 / `ov` x the range), so no new hysteresis.
+fn chain_settle(mag: f32, mut i: usize, lims: &[f32], lo: usize, hi: usize, ov: f32) -> usize {
+    while i < hi && mag > ov * lims[i] {
+        i += 1;
+    }
+    while i > lo && mag < 0.1 * lims[i] / ov {
+        i -= 1;
+    }
+    i
+}
+
+/// AD1 at (or near) its rail: the value is not known, only that it is over.
+const AD1_CLIP: f32 = 0.95 * AD1_DIV;
+
 fn acdc_down_ok(known: u8, other: u8) -> bool {
     known & other != 0
 }
@@ -1966,6 +2123,30 @@ pub struct Dmm {
     t_phase: u8,
     t_code_a: i32,
     t_cj: f32,
+    /// Temperature correction (owner 2026-11-28, `tc_apply`): on / off
+    /// (Settings > Multimeter), ppm / C x 10 per range (`tc_idx`: DC mV 60 m,
+    /// 600 m, DC V 6..1000, ohm 60 .. 60 M, 600 M), T0 (C x 100 from 25 C).
+    pub tc_on: bool,
+    /// The status bar's temperature (a tap on it, owner 2026-11-29): on =
+    /// the sensor read once a minute; off = no read (no gap in the
+    /// readings) unless the correction is on.
+    pub bar_t: bool,
+    /// The last reading was OL or a DC voltage of 30 V or more: no sensor
+    /// read (its ~2.5 s without a new reading) while it may be hazardous.
+    ts_hv: bool,
+    tc_coef: [i16; TC_N],
+    tc_t0: i16,
+    /// The 10 A shunt's self-heating (owner 2026-11-29, `sh_apply`, with
+    /// `tc_on`; coefficients in tc_coef[TC_SH..]): the fast / slow states,
+    /// the last update (ms).
+    sh_x: [f32; 2],
+    sh_t: u64,
+    /// The HY3131 sensor read inside DC V / mV / ohm (`ts_step`): phase
+    /// (0 = idle), next due, the row's R33 to put back.
+    ts_ph: u8,
+    ts_due: u64,
+    /// The row's TS_REGS values, put back after the read.
+    ts_regs: [u8; TS_REGS.len()],
     freq: Freq,
     seq: u32,
     pa_now: Option<u8>,
@@ -2384,7 +2565,14 @@ const ENTRY_MS: u64 = 300;
 /// Manual V range change (MF page, SCPI `<f>:RANGe`, `set_range`): the
 /// stock's range-write deadline (0xfa); the first conversion is still vetted.
 const RANGE_MS: u64 = 250;
-const OHM_SINGLE_MS: u64 = 2500;
+/// Ohm entry: single steps down only this long (the stock's window was
+/// 2500 ms, against the leads' / input capacitance charging on the first
+/// conversions). Owner 2026-11-21 (faster autorange): only the entry's
+/// first conversion, the one most likely charging; after it the step size
+/// follows the reading. A range that is too low reads OL and goes back up
+/// to the one it came from (`ohm_down_r`), and the vet (OHM_VET_*) keeps
+/// unsettled conversions provisional.
+const OHM_SINGLE_MS: u64 = 500;
 
 /// Ohm vet (device 6bc494a new bug 1): after every ohm row write (the
 /// entry, each autorange step, a manual range) a conversion is final only
@@ -2671,6 +2859,16 @@ impl Dmm {
             t_phase: 0,
             t_code_a: 0,
             t_cj: 0.0,
+            tc_on: false,
+            bar_t: true,
+            ts_hv: false,
+            tc_coef: [0; TC_N],
+            tc_t0: 0,
+            sh_x: [0.0; 2],
+            sh_t: 0,
+            ts_ph: 0,
+            ts_due: 0,
+            ts_regs: [0; TS_REGS.len()],
             freq: Freq { next: 0, src_alt: false, fresh: false, seen: [false; 2], zc: [0; 2], shown: false, last: [0.0; 2], lastd: [0.0; 2], change: [0.0; 2], f_khz: 0.0, duty: 0.0, range: 0, t0: 0, lastn: [0; 2], n: 0, prev: f32::NAN, conf: [false; 2], prov: false, hf_ok: false, hf_t: 0 },
             seq: 0,
             pa_now: None,
@@ -2781,7 +2979,7 @@ impl Dmm {
         self.ohm_var = v & 1;
         // 600 Mohm has its own source: the variant waits for the next range
         // (no row rewrite, no restart of its phases).
-        if self.mode == 10 && self.range != OHM600 {
+        if self.mode == 10 && !is_ohm600(self.mode, self.range) {
             // AUTO on 60 ohm and "ON" chosen: the autorange's floor, 600 ohm.
             let r = self.range.clamp(if self.manual { 0 } else { self.ohm_auto_floor() }, 6);
             self.set(clk, 10, r, 300);
@@ -3021,7 +3219,7 @@ impl Dmm {
             8 | 9 => &CFG_F8_9[r.min(1)],
             // r0 (60 ohm) always with the higher-current default variant.
             10 => {
-                if r == OHM600 as usize {
+                if r >= OHM600 as usize {
                     self.o6.restart();
                     &OHM600_ROW
                 } else if r == 0 { &OHM_R0_ROW } else if self.ohm_var == 1 { &CFG_F10_P8SET[r.min(6)] } else { &CFG_F10_P8CLR[r.min(6)] }
@@ -3042,6 +3240,8 @@ impl Dmm {
         self.t_rd = None;
         self.t_conv = None;
         self.ac_over_until = 0;
+        // A sensor read in progress ends: the new row puts R33 back.
+        self.ts_ph = 0;
         let pa = if matches!(m, 0 | 1 | 4..=9) { 0 } else { 1 };
         let pre = self.precond_ms != 0
             && self.a_blind
@@ -3358,6 +3558,60 @@ impl Dmm {
     /// Step down on this DC result (`want`)? Plain DC: at once; AC+DC: once
     /// the DC results asked for it for ACDC_DOWN_MS in a row, and only with
     /// the AC part known since the reset (`acdc_down_ok`).
+    /// Plain DC V / mV autorange in one step (`chain_settle`) on the chain
+    /// 60 mV, 600 mV, 6, 60, 600, 1000 V (`v_auto` bit 0 lets mV go up into
+    /// V, bit 1 V down into mV, as the single steps). `v`: the magnitude in
+    /// V; `clip`: AD1 at its rail, the value unknown: up to the top, the
+    /// next conversion picks the range down from there. Settles as the
+    /// single steps: 250 ms, V -> mV 450, mV -> V 350.
+    fn dcv_jump(&mut self, clk: &mut Clock, v: f32, up: bool, clip: bool) {
+        let f = self.factor();
+        let lims = [f * 0.01, f * 0.1, f, f * 10.0, f * 100.0, (f * 1000.0).min(1000.0)];
+        let (m, r) = (self.mode, self.range.max(0) as usize);
+        let cur = if m == 3 { r.min(1) } else { 2 + r.min(3) };
+        let lo = if cur < 2 || self.v_auto & 2 != 0 { 0 } else { 2 };
+        let top = if cur < 2 && self.v_auto & 1 == 0 { 1 } else { 5 };
+        let to = if !up {
+            chain_settle(v, cur, &lims, lo, cur, self.over())
+        } else if clip {
+            top
+        } else {
+            chain_settle(v, cur, &lims, cur, top, self.over())
+        };
+        if to == cur {
+            return;
+        }
+        let (nm, nr) = if to < 2 { (3, to) } else { (1, to - 2) };
+        let settle = match (m, nm) {
+            (1, 3) => 450,
+            (3, 1) => 350,
+            _ => 250,
+        };
+        self.set(clk, nm, nr as i8, settle);
+    }
+
+    /// Plain DC A down in one step on the chain 600 uA, 6 mA (uA shunt), 60,
+    /// 600 mA (mA shunt), 6, 10 A (`a_auto` 3 down to uA, else mA), only
+    /// onto a shunt the OVERLOAD latch allows (`ovl_allows`). Up stays the
+    /// single step (r0 -> r1; a shunt's top over is OVERLOAD's hop to 6 A).
+    fn dca_down(&mut self, clk: &mut Clock, a: f32) {
+        let f = self.factor();
+        let lims = [f * 1e-4, f * 1e-3, f * 1e-2, f * 0.1, f, (f * 10.0).min(10.0)];
+        let (m, r) = (self.mode, self.range.max(0) as usize);
+        let cur = (9 - m.clamp(7, 9)) as usize * 2 + r.min(1);
+        let lo = if self.a_auto == 3 { 0 } else { 2 };
+        let mut to = chain_settle(a, cur, &lims, lo.min(cur), cur, self.over());
+        // (unit u = 2 - to / 2: 0 A, 1 mA, 2 uA)
+        while to < cur && !self.ovl_allows(2 - (to / 2) as u8) {
+            to += 1;
+        }
+        if to == cur {
+            return;
+        }
+        let nm = 9 - (to / 2) as u8;
+        self.set(clk, nm, (to % 2) as i8, if nm == m { 250 } else { 350 });
+    }
+
     fn acdc_down(&mut self, now: u64, want: bool) -> bool {
         if !self.acdc {
             return want;
@@ -3656,6 +3910,7 @@ impl Dmm {
             4 | 7 => (4 - r.min(1), "A"),
             5 | 8 => (3 - r.min(1), "mA"),
             6 | 9 => (2 - r.min(1), "\u{b5}A"),
+            10 if r == OHMNS as u8 => (2, "nS"),
             10 if r == OHM600 as u8 => (1, "M\u{3a9}"),
             10 => match r {
                 0 | 1 => (3 - r, "\u{3a9}"),
@@ -3908,6 +4163,8 @@ impl Dmm {
     /// the p8clr rows) as Isc * Rref / (Rref + R); inferred (see the
     /// temperature notes). None for the thermocouple and on r6 (no
     /// measured current).
+    /// (Not inlined: App::tick calls it every pass, region B.)
+    #[inline(never)]
     pub fn t_excitation(&self) -> Option<(i8, f32, f32, f32)> {
         if self.t_sensor == 0 {
             return None;
@@ -4386,8 +4643,9 @@ impl Dmm {
                     self.cap_set_range(clk, i);
                 }
             }
-            // 7: the experimental 600 Mohm (`OHM600`), only by this choice.
-            (Button::Ohm, Some(i)) if i <= OHM600 as u8 => {
+            // 7: the experimental 600 Mohm (`OHM600`), 8: nS (`OHMNS`), only
+            // by this choice.
+            (Button::Ohm, Some(i)) if i <= OHMNS as u8 => {
                 self.manual = true;
                 if !self.same_row(10, i as i8) {
                     self.set(clk, 10, i as i8, 150);
@@ -4473,7 +4731,7 @@ impl Dmm {
         }
         // The ohm ranges BT has no code for (60 ohm, 600 Mohm: reported as
         // 600 ohm / 60 Mohm, `mode_byte`): that byte echoed back keeps them.
-        if self.mode == 10 && self.manual && matches!(self.range, 0 | OHM600) && b == self.mode_byte() {
+        if self.mode == 10 && self.manual && matches!(self.range, 0 | OHM600 | OHMNS) && b == self.mode_byte() {
             return false;
         }
         self.ovl_clear(clk.now_ms());
@@ -4685,8 +4943,9 @@ impl Dmm {
         if self.wake_at != 0 {
             return self.wd_slow(clk, now, 0);
         }
-        // (the probe / jack check's row has AD1 off: no reading, no stall)
-        if now.saturating_sub(self.wd_poll) > 500 || self.probe {
+        // (the jack check's row has AD1 off: no reading, no stall; the
+        // A-PROT probe's keeps AD1, sentinel `probe_row`)
+        if now.saturating_sub(self.wd_poll) > 500 || (self.probe && self.jack_mode()) {
             self.wd_t = now;
         }
         self.wd_poll = now;
@@ -4775,6 +5034,9 @@ impl Dmm {
         }
         self.t_poll = now;
         self.avg_n = 0;
+        if (self.ts_ph != 0 || (now >= self.ts_due && (self.bar_t || self.tc_on))) && self.ts_step(now) {
+            return None;
+        }
         if cmp {
             // One byte (CTSTA): CMPHO / CMPLO of the comparator on PB1 /
             // the V tap, on every poll so an AC current is caught whatever
@@ -4905,8 +5167,158 @@ impl Dmm {
             r.avg_n = self.avg_n;
             // OVERLOAD: red for its first seconds, then amber "10A".
             r.alert = self.sent.shown(clk.now_ms());
+            // 30 V and more (or OL): no sensor read until it is gone.
+            self.ts_hv = r.main.ol || (matches!(r.mode, 1 | 3) && !(r.si.abs() < 30.0));
+            if self.tc_on {
+                self.tc_apply(&mut r, now);
+            }
             r
         })
+    }
+
+    /// The sensor is read in this function now (the thermocouple's own
+    /// phases, or `ts_step` and not held off): the status bar's value is
+    /// live, else grey.
+    pub fn temp_live(&self) -> bool {
+        (self.mode == 15 && self.t_sensor == 0) || ((self.bar_t || self.tc_on) && self.ts_ok() && !self.ts_hv)
+    }
+
+    /// The HY3131 sensor read (`ts_step`) can run in this function now.
+    fn ts_ok(&self) -> bool {
+        tc_idx(self.mode, self.range).is_some()
+            && !is_ohm600(self.mode, self.range)
+            && !self.pw.on
+            && !self.acdc
+            && !self.cpl_auto
+            && !self.am_on()
+            && !self.probe
+            && self.fuse_job.is_none()
+            && !src::active()
+            && !hy::streaming()
+    }
+
+    /// One poll of the sensor read: true while it runs (no reading). As
+    /// poll_temp's phases 0 / 1 (datasheet 33H SAD1I: 11 = TS1N / TS2P,
+    /// 10 = TS1P / TS2N; the code difference cancels the sensor's offset),
+    /// with the thermocouple row's AD1 setup (`TS_REGS`: the AGND and
+    /// reference, 31H / 28H; the rate, R22, 200 ms a result: at the DC
+    /// rows' steady 0x17, 400 ms, the result 700 ms after a switch still
+    /// straddled it, device: -92 C for 27.2 C). 700 ms after each switch,
+    /// as poll_temp; the row's values back, one conversion dropped. 600 Mohm (its
+    /// phases write R32) keeps the last value.
+    #[inline(never)]
+    fn ts_step(&mut self, now: u64) -> bool {
+        if self.ts_ph == 0 {
+            if !self.ts_ok() || self.ts_hv {
+                // (looked at again in a second, not every poll)
+                self.ts_due = now + 1000;
+                return false;
+            }
+            for (k, &(a, v)) in TS_REGS.iter().enumerate() {
+                self.ts_regs[k] = hy::read1(a);
+                hy::write(a, &[v]);
+            }
+            self.deadline = now + 700;
+            self.ts_ph = 1;
+            return true;
+        }
+        let Some(c) = self.ad1() else { return true };
+        self.wd_t = now;
+        match self.ts_ph {
+            1 => {
+                self.t_code_a = c;
+                hy::write(0x33, &[0xAE]);
+                self.deadline = now + 700;
+            }
+            2 => {
+                self.t_cj = (self.t_code_a - c) as f32 / 640_000.0 * 314.15 - 289.15 + cal(0x194, 0.0) + self.t_offs(0);
+                self.t_cj_at = now.max(1);
+                for (k, &(a, _)) in TS_REGS.iter().enumerate().rev() {
+                    hy::write(a, &[self.ts_regs[k]]);
+                }
+                self.deadline = now + 700;
+            }
+            _ => {
+                self.ts_ph = 0;
+                self.ts_due = now + TS_EVERY_MS;
+                return true;
+            }
+        }
+        self.ts_ph += 1;
+        true
+    }
+
+    /// The temperature correction of a settled reading (`tc_idx` slot with
+    /// a coefficient, a sensor value at most TS_MAX_AGE_MS old). Not
+    /// inlined: poll grew by 1.3 KB with it.
+    #[inline(never)]
+    fn tc_apply(&mut self, r: &mut Reading, now: u64) {
+        self.sh_apply(r, now);
+        let Some(i) = tc_idx(r.mode, r.range).filter(|_| !r.main.ol && !r.acdc && !r.cpl_auto) else { return };
+        let k = self.tc_coef[i];
+        if k == 0 || self.t_cj_at == 0 || now - self.t_cj_at > TS_MAX_AGE_MS {
+            return;
+        }
+        let f = tc_factor(k, self.t_cj, self.tc_t0());
+        r.main.v *= f;
+        r.si *= f;
+    }
+
+    /// The 10 A shunt's self-heating correction (every reading while
+    /// `tc_on`): the states follow I^2 and (I / 7.5 A)^5 of the A jack (DC /
+    /// AC A, mode 7 / 4; 0 in every other function and after a gap of more
+    /// than 2 s), the A jack's reading / (1 + ppm 1e-6). Coefficients
+    /// tc_coef[TC_SH..] x 0.1: Kf ppm / A^2, fast tau s, Ks ppm, slow tau s.
+    fn sh_apply(&mut self, r: &mut Reading, now: u64) {
+        let dt = now.wrapping_sub(self.sh_t) as f32 * 1e-3;
+        self.sh_t = now;
+        let a = matches!(r.mode, 4 | 7) && !r.main.ol;
+        let i = if a && dt <= 2.0 { r.si.abs() } else { 0.0 };
+        let q = i * i;
+        let k = core::array::from_fn(|j| self.tc_coef[TC_SH + j] as f32 * 0.1);
+        self.sh_x[0] = sh_step(self.sh_x[0], q, dt, k[1]);
+        self.sh_x[1] = sh_step(self.sh_x[1], q * q * i * SH_SLOW, dt, k[3]);
+        if a {
+            let f = 1.0 / (1.0 + sh_ppm(&k, &self.sh_x) * 1e-6);
+            r.main.v *= f;
+            r.si *= f;
+        }
+    }
+
+    /// Coefficient of slot `i` in ppm / C (the shunt's, TC_SH.., in their
+    /// own units: `sh_apply`).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    pub fn tc_coef(&self, i: usize) -> f32 {
+        self.tc_coef[i.min(TC_N - 1)] as f32 / 10.0
+    }
+
+    /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
+    #[inline(never)]
+    pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
+        self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
+    }
+
+    /// T0 in C: the temperature the correction is 0 at.
+    pub fn tc_t0(&self) -> f32 {
+        25.0 + self.tc_t0 as f32 / 100.0
+    }
+
+    #[inline(never)]
+    pub fn set_tc_t0(&mut self, c: f32) {
+        self.tc_t0 = rnd16((c.clamp(-40.0, 85.0) - 25.0) * 100.0);
+    }
+
+    /// The settings record's words (app.rs W_TCOR): the 18 slots, T0 and
+    /// on / off.
+    /// (Region B: persist_words, every 2 s, also under the AD2 stream.)
+    pub fn tc_words(&self) -> [u32; 10] {
+        tc_pack(&self.tc_coef, self.tc_t0, self.tc_on, self.bar_t)
+    }
+
+    #[inline(never)]
+    pub fn set_tc_words(&mut self, w: &[u32]) {
+        (self.tc_coef, self.tc_t0, self.tc_on, self.bar_t) = tc_unpack(w);
     }
 
     /// A provisional reading (`Reading::prov`) as `poll` hands it out: the
@@ -5147,7 +5559,14 @@ impl Dmm {
         let hold = vet && self.acs_dc_step(now, x, lim);
         self.tr_dc(now, ad1, x, lim, vet, hold);
         let up = self.over_ok(mag > ov * lim, vet);
-        if !self.manual {
+        if !self.manual && !acdc {
+            // Plain DC V / mV: straight to the range single steps would
+            // reach (`dcv_jump`); AC+DC keeps its single steps below.
+            let down = vet && mag < 0.1 * lim / ov;
+            if up || down {
+                self.dcv_jump(clk, mag * si_k, up, ad1.unsigned_abs() as f32 > AD1_CLIP);
+            }
+        } else if !self.manual {
             if m == 1 {
                 if up && r < 3 {
                     self.set(clk, 1, r as i8 + 1, 250);
@@ -5292,8 +5711,10 @@ impl Dmm {
         // After a range change (VET_*); the OVERLOAD check below still sees
         // every conversion.
         let vet = self.vet_ad1(ad1);
-        // FR-05 SLOW only (MEDIUM: no window in A, as the stock).
-        let (code, _) = if vet { self.avg_code(ad1, slow) } else { (ad1 as f32, false) };
+        // The window and the extra digit as DC V (avg_cfg; owner
+        // 2026-11-21: in 0.4.24 the digit was enabled in avg_cfg but this
+        // flag was dropped here, so it never showed).
+        let (code, ext) = if vet { self.avg_code(ad1, slow) } else { (ad1 as f32, false) };
         let (m, r) = (self.mode, self.range as usize);
         let before = (m, self.range);
         let u = (m - 7) as usize; // 0 A, 1 mA, 2 uA
@@ -5327,6 +5748,9 @@ impl Dmm {
                 } else if m > 7 && self.a_auto & 1 != 0 {
                     self.set(clk, m - 1, 1, 250);
                 }
+            } else if !self.acdc && vet && mag < 0.1 * lim / ov {
+                // Plain DC A: straight down (`dca_down`).
+                self.dca_down(clk, mag * [1.0, 1e-3, 1e-6][u]);
             } else if self.acdc_down(clk.now_ms(), vet && !hold && mag < 0.1 * lim / ov) {
                 if r == 1 {
                     self.set(clk, m, 0, 250);
@@ -5343,7 +5767,7 @@ impl Dmm {
             1 => ("mA", 3 - r as u8, 1e-3),
             _ => ("\u{b5}A", 2 - r as u8, 1e-6),
         };
-        let mut rd = self.dc_out(clk, a, lim, dec, unit, si_k, before, false, vet)?;
+        let mut rd = self.dc_out(clk, a, lim, dec, unit, si_k, before, ext, vet)?;
         // A held conversion (G2): provisional.
         rd.prov |= !vet;
         if self.burden_show && !self.acdc {
@@ -5640,7 +6064,12 @@ impl Dmm {
                 // phase (600 ms, S+10 = 2); unit changes go to the DC mode.
                 0 => {
                     if (up && r < 3) || (down && r > 0) {
-                        let to = if up { r as i8 + 1 } else { r as i8 - 1 };
+                        let mut to = if up { r as i8 + 1 } else { r as i8 - 1 };
+                        // Plain AC V: down straight to the range single
+                        // steps would reach (`chain_settle`'s rule).
+                        while !up && !acdc && to > 0 && mag < 0.1 * self.factor() * DEC4[to as usize] / ov {
+                            to -= 1;
+                        }
                         if acdc {
                             self.switch_phase(clk, 1, to, 600);
                             self.phase_n = 2;
@@ -5958,7 +6387,12 @@ impl Dmm {
             hy::write(0x23, &[r23]);
         }
         let (a, b) = done?;
-        self.o6.learn(a, b);
+        // The leak is learned on 600 Mohm only: in nS a high resistor (below
+        // ~0.14 nS) would pass for open leads. nS takes the learned one.
+        let ns = self.range == OHMNS;
+        if !ns {
+            self.o6.learn(a, b);
+        }
         // LIVE?: the jack below COM, or driven above OP3's side of Rref.
         self.live = a < -LIVE_CODE || b - a < -LIVE_CODE;
         // Final from the first reading on: each one is already the median of
@@ -5966,9 +6400,23 @@ impl Dmm {
         // the first 5.568 Mohm, then 5.569 .. 5.571), and a provisional one
         // never reaches SCPI (a mains-noisy input restarting the average
         // would have kept it so).
+        if ns {
+            let val = match self.o6.ns(a, b, self.over() * NS_FS) {
+                Some(g) => {
+                    let v = self.o6.average(g, NS_STEP_FLOOR);
+                    Val::new(v, 2, "nS")
+                }
+                None => {
+                    self.o6.hn = 0;
+                    Val::ol(2, "nS")
+                }
+            };
+            let si = if val.ol { 2.0 * NS_FS * 1e-9 } else { val.v * 1e-9 };
+            return Some(self.ohm600_reading(val, si, false));
+        }
         let (val, si, prov) = match self.o6.kohm(a, b, self.over()) {
             Some(k) => {
-                let v = self.o6.average(k);
+                let v = self.o6.average(k, 1.0);
                 let dec = self.o6.decimals(v * 1e-3);
                 let ext = self.o6.ext(dec);
                 (Val::new(v * 1e-3, dec, "M\u{3a9}").with_ext(ext), v * 1e3, false)
@@ -6242,10 +6690,11 @@ impl Dmm {
     /// APROT_GONE_MS. Without hits and without the latch the probe leaves.
     fn aprot_poll(&mut self, clk: &mut Clock, now: u64) {
         let run = self.sent.run_since();
-        // DC mV's V_GATE (`v_side`, from its AD1 results): the probe holds AD1
-        // off, so it goes in only once the gate has a verdict of this run
-        // (DC mV's A-PROT trip needs one anyway), and that verdict stands
-        // while the probe runs.
+        // DC mV's V_GATE (`v_side`, from its AD1 results): the probe goes in
+        // only once the gate has a verdict of this run (DC mV's A-PROT trip
+        // needs one anyway); that verdict stands while the probe runs, and
+        // the row's results (AD1 keeps converting, sentinel `probe_row`)
+        // update it.
         let mv = self.mode == 3;
         if self.probe && mv {
             self.sent.v_side_hold(now);
@@ -8034,6 +8483,50 @@ fn sort_f32(v: &mut [f32]) {
 mod tests {
     use super::*;
 
+    /// Temperature correction (owner 2026-11-28): the slots by mode / range
+    /// (scpi-test: by full scale), the record words, and reading x (1 - ppm 1e-6 (T - T0)).
+    #[test]
+    fn tcor_slots_words_apply() {
+        assert_eq!((tc_idx(3, 1), tc_idx(1, 0), tc_idx(1, 3), tc_idx(10, 0), tc_idx(10, OHM600), tc_idx(10, OHMNS), tc_idx(0, 0)), (Some(1), Some(2), Some(5), Some(6), Some(13), None, None));
+        let mut c = [0i16; TC_N];
+        c[2] = -450;
+        c[9] = 123;
+        let w = tc_pack(&c, -150, true, false);
+        assert_eq!(tc_unpack(&w), (c, -150, true, false));
+        assert_eq!(tc_pack(&[0; TC_N], 0, false, true), [0; 10]);
+        assert_eq!(tc_unpack(&[0; 10]).3, true);
+        // The shunt's slots in words 8 / 9, word 7 kept (a v13 record's 8
+        // words, zero-extended, load as before).
+        c[TC_SH] = 187;
+        c[TC_SH + 3] = 3770;
+        let w = tc_pack(&c, -150, true, false);
+        assert_eq!((w[8], w[9] >> 16), (187, 3770));
+        assert_eq!(tc_unpack(&w), (c, -150, true, false));
+        // 6 V range, T = T0 + 10: -45 ppm / C -> x (1 + 450e-6).
+        assert!((tc_factor(-450, 33.5, 23.5) - 1.00045).abs() < 2e-6);
+        assert!((tc_factor(123, 15.0, 25.0) - (1.0 + 123e-6)).abs() < 2e-6);
+    }
+
+    /// The shunt model (owner 2026-11-29, device fit): 10 A for 60 s from
+    /// cold, the slow state far from steady, the fast one near it; the
+    /// reading 0.27 % low -> the correction lifts it.
+    #[test]
+    fn shunt_model() {
+        let k = [18.7, 27.0, 1040.4, 377.0];
+        let mut x = [0.0f32; 2];
+        for _ in 0..120 {
+            x[0] = sh_step(x[0], 100.0, 0.5, k[1]);
+            x[1] = sh_step(x[1], 1e5 * SH_SLOW, 0.5, k[3]);
+        }
+        assert!(x[0] > 85.0 && x[0] < 92.0, "{}", x[0]);
+        assert!(x[1] > 0.55 && x[1] < 0.66, "{}", x[1]);
+        let p = sh_ppm(&k, &x);
+        assert!(p < -2200.0 && p > -2500.0, "{p}");
+        // A long gap: e^-q within a few % (q = 3: 0.0498).
+        assert!((sh_step(1.0, 0.0, 81.0, 27.0) - 0.118).abs() < 0.01);
+        assert_eq!(sh_step(0.0, 0.0, 0.5, 0.0), 0.0);
+    }
+
     /// The buttons' last sub-modes: each button keeps its own, the default
     /// (0, an older record) is the stock's entries.
     #[test]
@@ -8227,19 +8720,48 @@ mod tests {
     }
 
     #[test]
+    fn ns_conductance() {
+        let code = |v: f32| (v / OHM600_V) as i32;
+        let o = Ohm600::NEW;
+        // 1 Gohm against Rref 10 Mohm at Vfb 1.05 V: Vx = 1.05 * 1000 / 1010,
+        // G = 1 nS.
+        let vf = 1.05;
+        let vx = vf * 1000.0 / 1010.0;
+        let g = o.ns(code(vx), code(vf), 60.0).unwrap();
+        assert!((g - 1.0).abs() < 0.01, "{g}");
+        // 16.67 Mohm: 60 nS; 20 Mohm: 50 nS; above 60 nS: OL.
+        let vx = vf * 20.0 / 30.0;
+        assert!((o.ns(code(vx), code(vf), 60.0).unwrap() - 50.0).abs() < 0.1);
+        let vx = vf * 10.0 / 20.0;
+        assert!(o.ns(code(vx), code(vf), 60.0).is_none());
+        // Open leads: no drop, 0 nS; the jack at COM (a short): OL.
+        assert!(o.ns(code(vf), code(vf), 60.0).unwrap().abs() < 0.01);
+        assert!(o.ns(0, code(vf), 60.0).is_none());
+        // A learned leak (21.6 Gohm = 0.046 nS) comes off.
+        let o = Ohm600 { leak: 1.0 / 21.6e9, ..Ohm600::NEW };
+        let vx = vf * 100_000.0 / 100_010.0; // 100 Gohm: 0.01 nS
+        let g = o.ns(code(vx), code(vf), 60.0).unwrap();
+        assert!((g - (0.01 - 0.0463)).abs() < 0.005, "{g}");
+        // The nS range shares the 600 Mohm hardware; no rate window.
+        assert!(is_ohm600(10, OHMNS) && is_ns(10, OHMNS) && !is_ns(10, OHM600));
+        assert_eq!(avg_cfg(Rate::Medium, false, 10, OHMNS), None);
+        assert_eq!(ohm_test_current(OHMNS, 0), Some(OHM600_ISC));
+    }
+
+    #[test]
     fn ohm600_average() {
         let mut o = Ohm600::NEW;
-        assert_eq!(o.average(100_000.0), 100_000.0);
-        assert_eq!(o.average(101_000.0), 100_500.0);
+        assert_eq!(o.average(100_000.0, 1.0), 100_000.0);
+        assert_eq!(o.average(101_000.0, 1.0), 100_500.0);
         // A step over 2 %: the mean starts over.
-        assert_eq!(o.average(110_000.0), 110_000.0);
+        assert_eq!(o.average(110_000.0, 1.0), 110_000.0);
         assert_eq!(o.hn, 1);
         for k in [110_100.0, 110_200.0, 110_300.0, 110_400.0] {
-            o.average(k);
+            o.average(k, 1.0);
         }
         // The last OHM600_AVG (4) only.
         assert_eq!(o.hn as usize, OHM600_AVG);
-        assert!((o.average(110_500.0) - 110_350.0).abs() < 1.0);
+        assert!((o.average(110_500.0, 1.0) - 110_350.0).abs() < 1.0);
     }
 
     #[test]
@@ -8263,24 +8785,24 @@ mod tests {
         // mean of 4 at 0.1 kohm: shown.
         let mut o = Ohm600::NEW;
         for k in [5570.5, 5570.7, 5570.4, 5570.6] {
-            o.average(k);
+            o.average(k, 1.0);
         }
         assert!(o.ext(3));
         // Twice that spread: not at 3 decimals, at 2 (1 kohm).
         let mut o = Ohm600::NEW;
         for k in [5570.0, 5570.6, 5569.8, 5570.9] {
-            o.average(k);
+            o.average(k, 1.0);
         }
         assert!(!o.ext(3));
         assert!(o.ext(2));
         // Not before the window is full.
         let mut o = Ohm600::NEW;
-        o.average(5570.0);
+        o.average(5570.0, 1.0);
         assert!(!o.ext(1));
         // Hysteresis: a mean sd of 1.0 digit keeps it on, does not turn it on.
         let mut o = Ohm600::NEW;
         for k in [5570.0, 5570.2, 5569.8, 5570.0] {
-            o.average(k);
+            o.average(k, 1.0);
         }
         // sd 0.163 kohm, of the mean 0.082: 0.82 digit at 3 decimals.
         assert!(!o.ext(3));
@@ -8612,15 +9134,20 @@ mod tests {
         assert_eq!(avg_cfg(Rate::Medium, false, 10, 2), Some((16, 150, true)));
         assert_eq!(avg_cfg(Rate::Medium, false, 10, 0), Some((16, 150, false)));
         assert_eq!(avg_cfg(Rate::Medium, false, 1, 3), None);
-        assert_eq!(avg_cfg(Rate::Medium, false, 8, 0), None);
-        assert_eq!(avg_cfg(Rate::Medium, false, 10, 5), None);
+        // Ohm up to 60 Mohm (owner 2026-11-14); A / mA / uA (2026-11-21).
+        assert_eq!(avg_cfg(Rate::Medium, false, 7, 0), Some((8, 120, true)));
+        assert_eq!(avg_cfg(Rate::Medium, false, 8, 0), Some((16, 60, true)));
+        assert_eq!(avg_cfg(Rate::Medium, false, 9, 1), Some((16, 57, true)));
+        assert_eq!(avg_cfg(Rate::Medium, false, 10, 5), Some((16, 150, true)));
+        assert_eq!(avg_cfg(Rate::Medium, false, 10, 6), Some((16, 240, true)));
         // SLOW: every AD1 DC range, longer.
         assert_eq!(avg_cfg(Rate::Slow, false, 1, 0), Some((16, 120, true)));
         assert_eq!(avg_cfg(Rate::Slow, false, 1, 3), Some((16, 120, false)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 8, 1), Some((16, 60, false)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 9, 0), Some((16, 57, false)));
+        assert_eq!(avg_cfg(Rate::Slow, false, 7, 1), Some((16, 120, true)));
+        assert_eq!(avg_cfg(Rate::Slow, false, 8, 1), Some((16, 60, true)));
+        assert_eq!(avg_cfg(Rate::Slow, false, 9, 0), Some((16, 57, true)));
         assert_eq!(avg_cfg(Rate::Slow, false, 10, 3), Some((32, 150, true)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 10, 6), Some((16, 240, false)));
+        assert_eq!(avg_cfg(Rate::Slow, false, 10, 6), Some((16, 240, true)));
         // FAST, AC+DC, other functions: none.
         for m in [1, 3, 7, 8, 9, 10] {
             assert_eq!(avg_cfg(Rate::Fast, false, m, 1), None);
@@ -8658,7 +9185,11 @@ mod tests {
         assert!(!ext_possible(Rate::Slow, false, 1, 3));
         assert!(!ext_possible(Rate::Slow, false, 3, 0));
         assert!(ext_possible(Rate::Slow, false, 10, 3));
-        assert!(!ext_possible(Rate::Slow, false, 10, 4));
+        assert!(ext_possible(Rate::Slow, false, 10, 4));
+        assert!(!ext_possible(Rate::Slow, false, 10, 0));
+        assert!(ext_possible(Rate::Medium, false, 8, 0));
+        assert!(ext_possible(Rate::Medium, false, 7, 1));
+        assert!(!ext_possible(Rate::Fast, false, 7, 0));
     }
 
     #[test]
@@ -8759,6 +9290,42 @@ mod tests {
             ema_ms(&mut acc, &mut last, 1000 + 107 * i);
         }
         assert!((acc - 107.0).abs() < 0.01);
+    }
+
+    #[test]
+    fn chain_settle_ends_where_single_steps_end() {
+        let ov = 1.03;
+        let v = [0.06f32, 0.6, 6.0, 60.0, 600.0, 1000.0];
+        // The single steps, one at a time, as the old autorange.
+        let walk = |mag: f32, mut i: usize, lo: usize, hi: usize| {
+            loop {
+                let n = if i < hi && mag > ov * v[i] {
+                    i + 1
+                } else if i > lo && mag < 0.1 * v[i] / ov {
+                    i - 1
+                } else {
+                    return i;
+                };
+                i = n;
+            }
+        };
+        for &mag in &[0.0f32, 0.001, 0.0058, 0.0059, 0.05, 0.3, 0.62, 1.0, 5.0, 6.2, 30.0, 230.0, 640.0, 900.0] {
+            for i in 0..6 {
+                for (lo, hi) in [(0, 5), (2, 5), (0, 1)] {
+                    if i < lo || i > hi {
+                        continue;
+                    }
+                    assert_eq!(chain_settle(mag, i, &v, lo, hi, ov), walk(mag, i, lo, hi), "{mag} from {i} ({lo}..{hi})");
+                }
+            }
+        }
+        // 1 V from 1000 V: one jump to 6 V; 230 V from 6 V: to 600 V.
+        assert_eq!(chain_settle(1.0, 5, &v, 0, 5, ov), 2);
+        assert_eq!(chain_settle(230.0, 2, &v, 0, 5, ov), 4);
+        // Down only (hi = the current range) never goes up.
+        assert_eq!(chain_settle(30.0, 2, &v, 0, 2, ov), 2);
+        // The mV floor without V -> mV.
+        assert_eq!(chain_settle(0.001, 5, &v, 2, 5, ov), 2);
     }
 
     #[test]

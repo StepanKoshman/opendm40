@@ -432,8 +432,44 @@ Functions:
   resistance, current and dissipated power; with the thermocouple, and on
   the 60 MΩ range (no measured test current), it is a `Settings conflict`.
 - `MEASure:TEMPerature:CJ?` is fresh only while the thermocouple is
-  measured; otherwise it gives the last value with its age and queues
-  `Data stale` (`+9.9E37` if it was never measured).
+  measured (or the temperature correction reads the sensor, below);
+  otherwise it gives the last value with its age and queues `Data stale`
+  (`+9.9E37` if it was never measured).
+
+### Temperature correction
+
+The [temperature correction](README.md#temperature-correction) of DC mV /
+V and Ω: reading × (1 − k × 10⁻⁶ × (T − T0)), T the measuring chip's
+internal sensor (the cold junction's), k per range.
+
+| Command | Parameters | Reply | Link |
+|---|---|---|---|
+| `TCORrection[:STATe][?]` | `ON`, `OFF`, `1`, `0` | `1` or `0` | both |
+| `TCORrection:VOLTage[?]` | `<range V>,<ppm/C>`; the query `<range V>` | `-4.500000E+01` | both |
+| `TCORrection:RESistance[?]` | `<range ohm>,<ppm/C>`; the query `<range ohm>` | `+1.200000E+01` | both |
+| `TCORrection:SHUNt[?]` | `<i>,<value>`; the query `<i>` | `+1.870000E+01` | both |
+| `TCORrection:T0[?]` | T0 in C, -40 .. 85 | `+2.500000E+01` | both |
+| `TCORrection:TEMPerature?` | | `<sensor C>,<age s>` (`+9.9E37` never read) | both |
+| `TCORrection:ALL?` | | `<state>,<T0>,` then 18 coefficients | both |
+
+- Ranges: DC `0.06`, `0.6`, `6`, `60`, `600`, `1000` V; Ω `60` .. `60E6`
+  by decade and `600E6`. The coefficient is signed, in 0.1 ppm/°C steps,
+  ±3000; 0 = no correction on that range. `ALL?` lists 60 mV, 600 mV,
+  6 .. 1000 V, 60 Ω .. 60 MΩ, 600 MΩ.
+- `SHUNt` ([the 10 A shunt's heating](README.md#heating-of-the-10-a-shunt),
+  DC / AC A on the A jack, with the state `ON`): `<i>` 0 Kf in ppm/A², 1
+  the fast time constant in s, 2 Ks in ppm (the slow part's steady value
+  at 7.5 A), 3 the slow time constant in s; the reading / (1 − 10⁻⁶ (Kf F
+  + Ks S)), F → I², S → (I / 7.5 A)⁵. 0.1 steps, ±3000; 0 = no correction
+  (the default). `ALL?` lists them after the 14 range coefficients.
+- Kept over a power-off (a preference). `ON` also in Settings >
+  Multimeter > Temp correction.
+- The sensor is read once a minute in those functions while the
+  correction or the status bar temperature (a tap on it) is on, not at
+  30 V or more or OL (about
+  2.5 s without a new reading; not in AC+DC, AUTO coupling, the power meter,
+  with the AD2 stream running or on 600 MΩ). Temperatures are always in
+  C.
 
 ## Burden voltage
 
@@ -671,6 +707,12 @@ UART (Modbus RTU frames recognised in it) and DALI on the scope page ([the decod
 | `SOURce:VOLTage:OFFSet[?]` | centre level, V, or `AUTO` | `+1.500000E+00` | both |
 | `SOURce:FUNCtion:SQUare:DCYCle[?]` | duty cycle, % (0 .. 100) | the duty produced: `+5.000000E+01` | both |
 | `OUTPut[?]` | `ON` or `OFF` | `1` or `0` | both |
+| `SOURce:AM:STATe[?]` | `ON` or `OFF` (`ON` switches FM off) | `1` or `0` | both |
+| `SOURce:FM:STATe[?]` | `ON` or `OFF` (`ON` switches AM off) | `1` or `0` | both |
+| `SOURce:AM:DEPTh[?]` | AM depth, % (0 .. 100) | `+5.000000E+01` | both |
+| `SOURce:FM:DEViation[?]` | FM peak deviation, Hz | the deviation used (limited around the carrier while FM runs) | both |
+| `SOURce:AM:INTernal:FREQuency[?]` | modulation frequency, Hz (one for AM and FM) | the modulation frequency produced (carrier / a whole number) | both |
+| `SOURce:FM:INTernal:FREQuency[?]` | the same modulation frequency | as `SOURce:AM:INTernal:FREQuency?` | both |
 
 - A frequency of 0 or below, a negative amplitude or a duty outside 0 .. 100
   is `Data out of range`; the setting stays as it was.
@@ -857,8 +899,6 @@ unless shown otherwise.
 | `DBG:CHG:LOG?` | | `<changes>,<ms>:<pins>,…`: the last 8 changes of the charger pins since the start, oldest first; pins bit 0 PB10, bit 1 PB11, bit 2 USB configured | USB |
 | `DBG:CHG:OUT` | `IN\|UP\|DOWN\|LOW\|HIGH\|OD\|DEF` | `DBG:CHG:PIN 10,…` | USB |
 | `DBG:TOUCH[?]` | `0` clears | Touch log text. Only in builds with the `dbg-touch` feature. | USB |
-| `DBG:TOUCH:TEST[?]` | `ON`, `OFF` | `1` while the [touch test page](README.md#touch-test) is shown. `ON` is refused while a recording session runs. | USB |
-| `DBG:TOUCH:CAL[?]` | `RESET`, or `a,b,c,d,e,f` | The [touch calibration](README.md#touch-calibration) x' = a x + b y + c, y' = d x + e y + f; the query returns the six numbers (`1,0,0,0,1,0` without a calibration). `RESET` removes it. A set outside the page's limits (a, e within 0.85..1.15, b, d within ±0.15, at most 40 px of shift at the targets) is refused with -222. Kept in the settings, as the page's **Save**. | USB |
 | `DBG:PROF[?]` | | Main loop timing table. Only in builds with the `dbg-prof` feature. | USB |
 | `DBG:PROF:RESET` | | Clears the timing table. Only in builds with the `dbg-prof` feature. | USB |
 | `DBG:FLASH?` | | `<flash id>,<blocks>,<failed>,` then screenshot and preparation counters | USB |

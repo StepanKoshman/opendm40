@@ -54,8 +54,8 @@ jobs:
         working-directory: firmware
         run: |
           name=dm40_opendm40_$TAG.bin
-          test -f "$name"
-          sha256sum "$name" | tee SHA256SUMS
+          test -f "$name" && test -f "opendm40_$TAG.bin"
+          sha256sum "$name" "opendm40_$TAG.bin" | tee SHA256SUMS
       - name: Release notes
         # The previous v* tag named explicitly: never the pr-builds prerelease
         # (pr-build.yml).
@@ -73,4 +73,4 @@ jobs:
           if [ "$GITHUB_REF_TYPE" = tag ]; then at=--verify-tag; else at="--target $GITHUB_SHA"; fi
           gh release create "$TAG" $at $pre \
               --title "opendm40 $TAG" --notes-file notes.md \
-              "firmware/dm40_opendm40_$TAG.bin" firmware/SHA256SUMS
+              "firmware/dm40_opendm40_$TAG.bin" "firmware/opendm40_$TAG.bin" firmware/SHA256SUMS

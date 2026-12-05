@@ -47,8 +47,11 @@ const BLK: usize = 4096;
 const FPER: u32 = (BLK / 2) as u32;
 /// Largest update file: 12-byte header + the app area 0x08004000..0x080A0000.
 pub const MAX: u32 = 12 + calbackup::FW_MAX_BODY as u32;
+/// Largest full file (ovl.rs, docs/overlay.md): the update file, 0xFF to
+/// the next 4 KiB, the overlay image (sector 11 below 0x080FF000).
+pub const MAX_FULL: u32 = (MAX as usize).div_ceil(BLK) as u32 * BLK as u32 + (crate::ovl::END - crate::ovl::BASE);
 /// Clusters of the largest file (4 KiB clusters).
-const MAXCL: usize = (MAX as usize).div_ceil(BLK);
+const MAXCL: usize = (MAX_FULL as usize).div_ceil(BLK);
 pub const NAME: [u8; 11] = *b"DM40FW  BIN";
 /// An active upload without DATA for this long is dropped.
 pub const TIMEOUT_MS: u64 = 30_000;
@@ -176,7 +179,7 @@ pub fn begin_on(dev: &mut dyn BlockDevice, size: u32, crc: u32, now_ms: u64) -> 
     if crate::screenshot::busy() || crate::csvlog::writing() || staging() || crate::fastlog::holds_disk() {
         return Err("Mass storage busy");
     }
-    if !(128..=MAX).contains(&size) {
+    if !(128..=MAX_FULL).contains(&size) {
         return Err("Illegal parameter value");
     }
     if !dev.present() || dev.block_size() as usize != BLK {
@@ -345,7 +348,26 @@ fn end_inner(dev: &mut dyn BlockDevice) -> R<(u32, u32)> {
     if !c != u.crc {
         return Err("Verify failed");
     }
-    link_and_enter(dev, &v, &u.cl[..u.ncl], u.size, &NAME, 0x20)?;
+    // A full file (ovl.rs): the update part from its header's length, the
+    // overlay from the next 4 KiB on, its header naming this update.
+    let main = 12 + u32::from_le_bytes([hdr[4], hdr[5], hdr[6], hdr[7]]);
+    let nm = (main as usize).div_ceil(BLK);
+    if u.size < main || (u.size > main && (v.spc != 1 || u.size < (nm * BLK + crate::ovl::HDR) as u32)) {
+        return Err("Not an update file");
+    }
+    if u.size > main {
+        if !dev.read_block(v.clba(u.cl[nm] as u32), buf) {
+            return Err(E_IO);
+        }
+        let h = crate::ovl::words(&buf[..crate::ovl::HDR]);
+        let m = [0, main - 12, u32::from_le_bytes([hdr[8], hdr[9], hdr[10], hdr[11]])];
+        if !crate::ovl::hdr_ok(&h, &m) || u.size - (nm * BLK) as u32 != crate::ovl::HDR as u32 + h[1] {
+            return Err("Not an update file");
+        }
+        delete_root(dev, &v, &crate::ovl::NAME)?;
+        link_and_enter(dev, &v, &u.cl[nm..u.ncl], u.size - (nm * BLK) as u32, &crate::ovl::NAME, 0x20)?;
+    }
+    link_and_enter(dev, &v, &u.cl[..nm], main, &NAME, 0x20)?;
     #[cfg(target_os = "none")]
     crate::boot::note_update(&hdr);
     #[cfg(feature = "vdisk")]
@@ -354,11 +376,15 @@ fn end_inner(dev: &mut dyn BlockDevice) -> R<(u32, u32)> {
 }
 
 /// A firmware file copied onto the USB volume (vwrite.rs): its data is
-/// already in the free clusters `cl` (file order, verified by the caller);
-/// every other dm40*.bin in the root is deleted (fatren::delete_updates),
-/// then the chain and the entry DM40FW.BIN as at END.
-pub fn commit_on(dev: &mut dyn BlockDevice, cl: &[u16], size: u32) -> R<()> {
-    if cl.is_empty() || cl.len() > MAXCL || !(128..=MAX).contains(&size) || (size as usize).div_ceil(BLK) != cl.len() {
+/// already in the free clusters `cl` (file order, verified by the caller,
+/// the update part `main` bytes: the whole file, or a full file's update
+/// part before its overlay, ovl.rs); every other dm40*.bin in the root is
+/// deleted (fatren::delete_updates), a full file's overlay becomes
+/// _DM40OVL.BIN (the old one deleted), then the chain and the entry
+/// DM40FW.BIN as at END.
+pub fn commit_on(dev: &mut dyn BlockDevice, cl: &[u16], size: u32, main: u32) -> R<()> {
+    let nm = (main as usize).div_ceil(BLK);
+    if cl.is_empty() || cl.len() > MAXCL || !(128..=MAX_FULL).contains(&size) || (size as usize).div_ceil(BLK) != cl.len() || !(128..=MAX).contains(&main) || main > size || (main < size && cl.len() <= nm) {
         return Err("Illegal parameter value");
     }
     let [buf, tmp, _] = diskbuf::blocks();
@@ -372,7 +398,11 @@ pub fn commit_on(dev: &mut dyn BlockDevice, cl: &[u16], size: u32) -> R<()> {
     if v.spc != 1 {
         return Err(E_IO); // one 4 KiB block per cluster (the stock disk)
     }
-    let r = link_and_enter(dev, &v, cl, size, &NAME, 0x20);
+    let mut r = Ok(());
+    if main < size {
+        r = delete_root(dev, &v, &crate::ovl::NAME).and_then(|_| link_and_enter(dev, &v, &cl[nm..], size - (nm * BLK) as u32, &crate::ovl::NAME, 0x20));
+    }
+    let r = r.and_then(|_| link_and_enter(dev, &v, &cl[..nm], main, &NAME, 0x20));
     #[cfg(feature = "vdisk")]
     crate::dlog::set_stale();
     r
@@ -391,6 +421,69 @@ pub(crate) fn link_named(dev: &mut dyn BlockDevice, cl: &[u16], size: u32, name:
         return Err(E_IO);
     }
     link_and_enter(dev, &v, cl, size, name, attr)
+}
+
+/// Delete root file `name` (8.3), if any: its entry 0xE5 first, then its
+/// chain (a power cut between leaves lost clusters only).
+pub(crate) fn delete_root(dev: &mut dyn BlockDevice, v: &crate::fatren::Vol, name: &[u8; 11]) -> R<()> {
+    let [buf, fat, tmp] = diskbuf::blocks();
+    let per = (BLK / 32) as u32;
+    for blk in 0..v.root_blocks {
+        let lba = v.root_start + blk;
+        if !dev.read_block(lba, buf) {
+            return Err(E_IO);
+        }
+        for k in 0..per {
+            if blk * per + k >= v.root_entries {
+                return Ok(());
+            }
+            let o = (k * 32) as usize;
+            let e = &mut buf[o..o + 32];
+            if e[0] == 0 {
+                return Ok(());
+            }
+            if e[0] == 0xE5 || e[11] & 0x3F == 0x0F || e[11] & 0x18 != 0 || !fatren::sfn_is(e, name) {
+                continue;
+            }
+            let start = le16(e, 0x1A);
+            e[0] = 0xE5;
+            if !(dev.write_block(lba, buf) && verify(dev, lba, buf, tmp)) {
+                return Err(E_IO);
+            }
+            return if start < 2 || fatren::free_chain(dev, v, start, fat, buf, tmp).0 { Ok(()) } else { Err(E_IO) };
+        }
+    }
+    Ok(())
+}
+
+/// Rename root file `old` (8.3, no long name of ours) to `new` in place:
+/// one directory write. Ok(false): no such file.
+pub(crate) fn rename_root(dev: &mut dyn BlockDevice, v: &crate::fatren::Vol, old: &[u8; 11], new: &[u8; 11]) -> R<bool> {
+    let [buf, _, tmp] = diskbuf::blocks();
+    let per = (BLK / 32) as u32;
+    for blk in 0..v.root_blocks {
+        let lba = v.root_start + blk;
+        if !dev.read_block(lba, buf) {
+            return Err(E_IO);
+        }
+        for k in 0..per {
+            if blk * per + k >= v.root_entries {
+                return Ok(false);
+            }
+            let o = (k * 32) as usize;
+            let e = &mut buf[o..o + 32];
+            if e[0] == 0 {
+                return Ok(false);
+            }
+            if e[0] == 0xE5 || e[11] & 0x3F == 0x0F || e[11] & 0x18 != 0 || !fatren::sfn_is(e, old) {
+                continue;
+            }
+            e[..11].copy_from_slice(new);
+            e[12] = 0; // no lower-case flags
+            return if dev.write_block(lba, buf) && verify(dev, lba, buf, tmp) { Ok(true) } else { Err(E_IO) };
+        }
+    }
+    Ok(false)
 }
 
 /// The chain `cl` in every FAT copy (FAT 1 first; per copy one write per

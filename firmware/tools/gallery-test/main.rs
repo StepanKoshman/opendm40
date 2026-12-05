@@ -152,6 +152,9 @@ mod touch;
 mod gesture;
 #[path = "../../src/fatdir.rs"]
 mod fatdir;
+#[path = "../../src/ovl.rs"]
+#[allow(dead_code)]
+mod ovl;
 #[path = "../../src/upload.rs"]
 #[allow(dead_code)]
 mod upload;

@@ -20,8 +20,6 @@ mod hy3131 {
 mod hy3131_tables;
 #[path = "../../src/dbgsrc.rs"]
 mod dbgsrc;
-#[path = "../../src/touchcal.rs"]
-mod touchcal;
 
 mod boot {
     pub fn put_info(_s: &mut crate::scpi::Scpi) {}
@@ -217,6 +215,22 @@ fn set_commands() {
     check(matches!(s.handle(b"TRIG:EDGE:SLOP POS", 1), Out::Instr(Cmd::TrigSlope(Some(true)))), "TRIG:EDGE:SLOP POS");
     check(matches!(s.handle(b"TRIG:EDGE:LEV 1.5", 1), Out::Instr(Cmd::TrigLevel(Some(v))) if v == 1.5), "TRIG:EDGE:LEV 1.5");
     check(matches!(s.handle(b"TRIG:SWE NORM", 1), Out::Instr(Cmd::TrigSweep(Some(1)))), "TRIG:SWE NORM");
+    // DMM temperature correction (owner 2026-11-28).
+    check(matches!(s.handle(b"TCOR ON", 1), Out::Instr(Cmd::Tcor(Some(true)))), "TCOR ON");
+    check(matches!(s.handle(b"tcor:stat off", 1), Out::Instr(Cmd::Tcor(Some(false)))), "tcor:stat off");
+    check(matches!(s.handle(b"TCOR?", 1), Out::Instr(Cmd::Tcor(None))), "TCOR?");
+    check(matches!(s.handle(b"TCOR:VOLT 6,-45", 1), Out::Instr(Cmd::TcorCoef(2, Some(v))) if v == -45.0), "TCOR:VOLT 6,-45");
+    check(matches!(s.handle(b"TCORrection:VOLTage 1000,+3.5", 1), Out::Instr(Cmd::TcorCoef(5, Some(v))) if v == 3.5), "TCOR:VOLT 1000");
+    check(matches!(s.handle(b"TCOR:VOLT? 0.06", 1), Out::Instr(Cmd::TcorCoef(0, None))), "TCOR:VOLT? 0.06");
+    check(matches!(s.handle(b"TCOR:RES 6E6,12", 1), Out::Instr(Cmd::TcorCoef(11, Some(v))) if v == 12.0), "TCOR:RES 6E6");
+    check(matches!(s.handle(b"TCOR:RES? 600E6", 1), Out::Instr(Cmd::TcorCoef(13, None))), "TCOR:RES? 600E6");
+    check(matches!(s.handle(b"TCOR:RES? 60", 1), Out::Instr(Cmd::TcorCoef(6, None))), "TCOR:RES? 60");
+    check(!matches!(s.handle(b"TCOR:VOLT 6", 1), Out::Instr(_)), "TCOR:VOLT without ppm");
+    check(!matches!(s.handle(b"TCOR:RES 6E9,1", 1), Out::Instr(_)), "TCOR:RES out of range");
+    check(matches!(s.handle(b"TCOR:T0 23.5", 1), Out::Instr(Cmd::TcorT0(Some(v))) if v == 23.5), "TCOR:T0 23.5");
+    check(matches!(s.handle(b"TCOR:TEMP?", 1), Out::Instr(Cmd::TcorTemp)), "TCOR:TEMP?");
+    check(matches!(s.handle(b"TCOR:ALL?", 1), Out::Instr(Cmd::TcorAll)), "TCOR:ALL?");
+    let _ = s.handle(b"*CLS", 1);
     check(matches!(s.handle(b"TRIG:SOUR CHAN1", 1), Out::Instr(Cmd::TrigSource(Some(0)))), "TRIG:SOUR CHAN1 (short form with its suffix)");
     check(matches!(s.handle(b"TRIG:SOUR chan", 1), Out::Instr(Cmd::TrigSource(Some(0)))), "TRIG:SOUR chan");
     check(matches!(s.handle(b"TRIG:EDGE:SOUR CHANnel1", 1), Out::Instr(Cmd::TrigSource(Some(0)))), "TRIG:EDGE:SOUR CHANnel1");
@@ -526,20 +540,13 @@ fn idn() {
     check(!want.is_empty() && ident::VERSION == want, &format!("ident::VERSION {:?} = tools/fw-version.sh {want:?}", ident::VERSION));
 }
 
-/// DBG:TOUCH:CAL? / RESET / a,b,c,d,e,f (the values via touchcal.rs).
+/// DBG:TOUCH:CAL is gone with the touch calibration (owner 2026-11-20):
+/// an unknown header now.
 fn touch_cal() {
     let mut s = Scpi::new();
-    check(matches!(s.handle(b"DBG:TOUCH:CAL?", 1), Out::Instr(Cmd::DbgTouchCal(0))), "DBG:TOUCH:CAL?");
-    check(matches!(s.handle(b"DBG:TOUCH:CAL RESET", 1), Out::Instr(Cmd::DbgTouchCal(1))), "DBG:TOUCH:CAL RESET");
-    check(matches!(s.handle(b"dbg:touch:cal res", 1), Out::Instr(Cmd::DbgTouchCal(1))), "dbg:touch:cal res");
-    check(matches!(s.handle(b"DBG:TOUCH:CAL 0.9961,0.0101,-5.65,0.0061,0.9523,0.7", 1), Out::Instr(Cmd::DbgTouchCal(2))), "DBG:TOUCH:CAL six numbers");
-    let c = touchcal::scpi_take();
-    check(c.is_some_and(|c| (c[2] - (-5.65f32 * 65536.0) as i32).abs() <= 1 && c[0] == ((0.9961f32 - 1.0) * 65536.0 - 0.5) as i32), "DBG:TOUCH:CAL values kept");
-    check(touchcal::scpi_take().is_none(), "DBG:TOUCH:CAL values taken once");
-    check(err(&mut s) == "0,\"No error\"", "no error after the good DBG:TOUCH:CAL");
-    for bad in ["DBG:TOUCH:CAL 1,0,0,0,1", "DBG:TOUCH:CAL 1,0,0,0,1,0,0", "DBG:TOUCH:CAL 1,0,x,0,1,0", "DBG:TOUCH:CAL"] {
-        check(!matches!(s.handle(bad.as_bytes(), 1), Out::Instr(_)), &format!("{bad}: refused"));
-        check(err(&mut s).starts_with('-'), &format!("{bad}: an error"));
+    for c in ["DBG:TOUCH:CAL?", "DBG:TOUCH:CAL RESET", "DBG:TOUCH:CAL 1,0,0,0,1,0"] {
+        check(!matches!(s.handle(c.as_bytes(), 1), Out::Instr(_)), &format!("{c}: refused"));
+        check(err(&mut s).starts_with('-'), &format!("{c}: an error"));
     }
 }
 

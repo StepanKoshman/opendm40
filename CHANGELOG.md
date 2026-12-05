@@ -5,7 +5,611 @@ User-facing changes of opendm40 per release. The release workflow
 section named after the tag as the release notes; how to cut a release:
 [firmware/README.md, Releasing](firmware/README.md#releasing).
 
+## Unreleased
+
+### Added
+
+- **Keep a received firmware file in the version list** (owner: the stock
+  firmware on the disk, to go back without a computer). The USB disk's
+  install question has **Keep** instead of No (with a valid overlay): the
+  file (and its overlay) is renamed into the list (`_FWnnn.BIN` /
+  `.OVL`); the 60 s timeout keeps it too. A full list or an equal kept
+  version: deleted as before. Versions without an overlay read "stock /
+  other", test builds without a number "(no number)".
+- **Combined view: hide the right panel with a swipe** (owner), as in the
+  scope view: a swipe right on the panel, back with a swipe left from the
+  screen's right edge. The meter strip then spans the whole width, its
+  reading centred.
+- **Scope and combined view: hide the CUR tab** (owner): a drag down from
+  it; a swipe up from the measurement bar brings it back.
+
+### Changed
+
+- **Scope: Persist DPO / HOT with finer cells and smooth shades** (owner).
+  Cells of 1 column x 2 rows instead of x 8, each a 4-bit logarithmic
+  counter (random rounding: unbiased); the hits from the 10-bit samples'
+  own positions (1/16 row), a steep edge dimmer than a held level; 60
+  shades (was 15) with an anti-aliased edge row. Same memory (27.9 KB of
+  the record's tail). DPO's brightness curve: the held trace at full colour
+  (Display > Brightness at 100 %), the rare hits still dim (owner: too dim
+  even at full Brightness).
+
+Кратко: кнопка Keep в вопросе об установке кладёт файл (например, стоковую
+прошивку) в список версий, чтобы установить его потом прямо с прибора.
+DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифмические счётчики,
+субпиксельные попадания из 10-битных отсчётов, 60 оттенков вместо 15.
+
+## v0.4.30-S2084 (2026-11-29)
+
+### Added
+
+- **Overlay in flash sector 11: +124 KB for rarely used code, without
+  touching the vendor bootloader, the FS-loader or the calibration**
+  (owner). Sector 11 (0x080E0000..0x080FF000) is free apart from the stock
+  app's boot word, and the FS-loader erases it at every install, so
+  opendm40 programs it itself: at every start the overlay there is used
+  when it belongs to the installed firmware and its CRC holds, else it is
+  programmed from `_DM40OVL.BIN` on the SPI disk. The release now has two
+  files: `dm40_opendm40_v….bin` (the update file, as before: for the stock
+  firmware and the recovery) and **`opendm40_v….bin`** (the same plus the
+  overlay: copy it to the meter's USB disk or upload it with `DBG:UPLOAD`;
+  opendm40 cuts it into `DM40FW.BIN` and `_DM40OVL.BIN`; the vendor
+  FS-loader never takes this name). The gallery is the first part moved
+  there (17 KB of region C freed); without the overlay the menu says
+  "Needs the full update file". Settings > Device shows the overlay's
+  state.
+
+- **Firmware versions on the meter** (owner; Settings > Other > Device info
+  > Versions, in the overlay): every install on the meter first keeps the
+  running version (update file + overlay, `_FWnnn.BIN` / `_FWnnn.OVL` on
+  the SPI disk, at most 8); a kept version is installed with two taps (its
+  files renamed to `DM40FW.BIN` / `_DM40OVL.BIN`, then the update loader as
+  after the USB disk's Yes) or deleted (hold, tap). No computer needed to go
+  back or forward.
+
+Кратко: оверлей в секторе 11 (+124 КБ под редкий код, загрузчики и
+калибровка не трогаются); полный файл `opendm40_v….bin`; галерея перенесена
+в оверлей; список версий прошивки на приборе (Settings > Device > Versions):
+откат и переход между версиями без компьютера.
+
+## v0.4.29-S2084 (2026-11-29)
+
+### Added
+
+- **DMM: correction of the 10 A shunt's self-heating** (owner, measured
+  on the device against an EL15 load: at 10 A the reading drops 0.2 % in a
+  minute and 0.4 % in 2.5 minutes, at 5 A 0.04 %). A two-part heating
+  model (a fast part with I², a slow one that grows steeply above ~6 A)
+  corrects DC and AC A on the A jack. It works together with the
+  temperature correction (Settings > Multimeter > Temp correction); the
+  four coefficients are set from the pult (`TCORrection:SHUNt`, also
+  listed by `TCORrection:ALL?`), none by default.
+
+Кратко: поправка на нагрев шунта 10 A током (коэффициенты из пульта,
+включается вместе с температурной коррекцией).
+
+## v0.4.28-S2084 (2026-11-29)
+
+### Added
+
+- **DMM: the current through a resistive temperature sensor** (owner:
+  PT100, PT1000, the NTCs, NTC user), small under the sensor's name, as
+  continuity and diode show their test current (an estimate from the
+  range's short-circuit current, as the temperature page's).
+
+### Changed
+
+- **DMM: the status bar temperature turns on / off with a tap** (owner).
+  Off: no sensor read and no pause in the readings (unless the temperature
+  correction is on). Grey in a function that does not read the sensor.
+  The sensor is never read at 30 V or more (or OL), so a hazardous voltage
+  is never shown up to 2.5 s late.
+
+- Memory reserve of region C 2.5 KiB (was 3), by the owner's earlier
+  decision to give the reserves to these features.
+
+### Fixed
+
+- **DMM: the status bar temperature in Ω** (owner: −90…−100 °C after
+  switching to Ω, and the same value kept in the power meter). The ohm
+  rows use another reference for the converter; the sensor read now sets
+  the thermocouple row's whole converter setup and puts the row's back.
+
+Кратко: температура в строке состояния правильная и в режиме Ω; касание по
+ней включает и выключает её; при 30 V и выше датчик не читается. Ток через резистивный датчик температуры
+под названием датчика.
+
+## v0.4.27-S2084 (2026-11-28)
+
+### Added
+
+- **DMM: temperature correction** (owner, as for the DP100). DC mV / V
+  and Ω readings × (1 − k × 10⁻⁶ × (T − T0)), T the HY3131 internal
+  sensor (the cold junction's), read once a minute inside those functions
+  (about 2.5 s without a new reading); k per range, measured by the owner
+  (DC 6 V: about −45 ppm/°C) and set over SCPI: `TCORrection[:STATe]`,
+  `:VOLTage`, `:RESistance`, `:T0`, `:TEMPerature?`, `:ALL?`. Settings >
+  Multimeter > **Temp correction** ON / OFF (default OFF; **Accuracy**
+  moved to Settings > Display). Settings record v13 (8 words).
+- **DMM: the measuring chip's temperature in the status bar** (owner),
+  between the range and RUN (RUN moved right for it; an alert in that slot
+  covers it). The sensor is read once a minute in DC V / mV / Ω whether
+  the correction is on or not.
+
+### Changed
+
+- **Scope: DPO / HOT draw the trace's own shape** (owner: "квадратики,
+  лесенка"). A cell is 8 rows with a "lit" bit per row: a thin trace stays
+  one pixel thin instead of a 4-row block, and the brightness still
+  blends between cells. Same memory.
+- **Scope: Display > Decay 0.2s** (owner), between 0.1s and 0.3s.
+- **DMM: the buttons show the sub-mode a tap enters** (owner). V / A show
+  the coupling they return to (AC, AC+DC, AUTO), continuity / diode and
+  Hz / temperature the glyph of the last used one first. The memory itself
+  was already there (0.4.0).
+
+### Fixed
+
+- **Scope: DPO / HOT at 0.1s on slow timebases** (owner): the trace did not
+  show (the decay ran after the new frame's hits, and a frame interval
+  longer than the decay erased them). The old counts decay first now.
+- Memory reserves: region B 6 KiB (was 8), region C 3 KiB (was 4), by
+  the owner's decision, for the changes above.
+- **Scope: the trigger lost the sync with the DMM channel shown** (owner,
+  video: 100 Hz at 10 ms/div). With CH2 (or the GEN trace) the software
+  trigger is used; a crossing found before its post part was in waited one
+  main-loop pass, and a pass longer than the ring's slack (17 ms with the
+  phosphor's memory lent) overwrote its pre part: the record restarted,
+  the next crossing went the same way, and Auto showed untriggered screens.
+  Such a crossing is now dropped and the search goes on in the running
+  ring.
+- **DMM: MIN / MAX / AVG / σ took the autorange's transitions** (owner, Ω
+  AUTO: MIN 0, MAX 36 MΩ with a short on the leads). The first reading
+  after a range step or OL (the leads touching or leaving the part, the
+  new range's first conversion) stays out of the statistics.
+- **Generator: the output stopped after a few seconds** with CH2 (DMM) and
+  the GEN trace in the scope (owner, checked with another instrument). The
+  DAC's DMA runs at the highest priority through its FIFO, and an output
+  stalled by a DMA underrun is restarted.
+
+Кратко: DPO и HOT рисуют форму сигнала по строкам (тонкий луч без квадратиков и
+лесенки); затухание 0.2s; исправлено пропадание луча в DPO при 0.1s на медленных
+развёртках. Кнопки мультиметра показывают подрежим, в который они переключат
+(VAC, Прозвонка, Темп.). Генератор больше не выключается при CH2 и следе GEN. Синхронизация
+осциллографа не срывается при включённом канале DMM. MIN / MAX / AVG
+мультиметра не ловят переходные показания автодиапазона. Новое:
+температурная коррекция DC mV / V и Ω по датчику HY3131 с коэффициентами
+из Пульта (SCPI TCOR), включается в Settings > Multimeter > Temp correction. Температура
+измерительной микросхемы в строке состояния между диапазоном и RUN.
+
+## v0.4.26-S2084 (2026-11-22)
+
+On v0.4.25-S2084. A release of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release.
+
+### Added
+
+- **Generator: AM and FM** (owner). The box under the preview opens the
+  Modulation page: Off / AM / FM, the modulating sine's frequency, AM depth,
+  FM deviation; SCPI `SOUR:AM:*`, `SOUR:FM:*`. The table holds one
+  modulation period with a whole number of carrier periods (at most 100),
+  so the output still runs from DMA alone; the modulation frequency is the
+  carrier / a whole number. Kept over a power-off.
+- **DMM: 60 nS conductance range** (owner). Ω range page, bottom row
+  **60nS**: G = 1/R on the 600 MΩ source and phases, 60.00 nS (16.7 MΩ)
+  down to 0.01 nS (100 GΩ). The jacks' leakage only adds to it, so REL on
+  open leads takes it off. The unit fonts got an S.
+
+### Changed
+
+- **DMM: a grey trend chart grid** (owner): the chart's frame, grid lines
+  and dots in grey instead of the near-white of before, so the trace
+  stands out.
+- **DMM: the extra digit on DC A, mA and µA** (owner). The averaging that
+  gives DC V its sixth digit now runs on current too (MED: 1.6 s in A,
+  3.2 s in mA / µA; SLOW: 6.4 s). In 0.4.24 it was switched on but the
+  current path dropped the flag, so the digit never showed.
+- **DMM: faster autorange** (owner). DC V / mV, DC A and AC V step down
+  straight to the range one-at-a-time steps would end on (1 V after 600 V:
+  one change instead of two), with the same thresholds. DC V / mV steps up
+  the same way; when the converter clips (the value unknown) it goes to the
+  top range and picks the right one from there. Ω steps one range at a
+  time only for the first conversion after entering Ω (was 2.5 s), then by
+  as many ranges as the reading says. AC+DC, AC mV / A and the up steps of
+  current are unchanged.
+- **Scope: DPO / HOT without steps, and faster drawing** (owner). A pixel
+  row's brightness is blended between the two nearest 4-row cells, so a
+  slope no longer shows 4-row steps (the record is as long as before); the
+  decay goes by cells scattered over the graph, not every 4th column (no
+  vertical stripes). Faster drawing (device profile,
+  HOT at 200 µs/div): 24.7 -> 43 frames/s. The columns' min / max (and
+  Hi-res mean) and the measurements read the record four samples at a
+  time (columns 5.1 -> 2.0 ms, measurements 16 -> 9 ms); the graph skips
+  the columns with no change and its "nothing changed" test is cheaper;
+  the phosphor's decay uses a level table. Display > Decay has **0.1s**
+  as well (owner).
+
+### Removed
+
+- **Touch test page** (owner, to free memory): **Settings > Other > Touch
+  test** and `DBG:TOUCH:TEST`. The touch log behind it is now only in a
+  `dbg-touch` build (`DBG:TOUCH?`).
+- **On-screen help** (owner, to free memory): **Settings > Other > Help**
+  and its two pages (gestures, side keys). The manual covers them.
+
+Кратко: страница проверки сенсора (Settings > Other > Touch test) и справка
+на экране (Settings > Other > Help) удалены, чтобы освободить память. На токе (DC A, mA, µA)
+появился шестой разряд, как на вольтметре. Новый диапазон проводимости 60 nS
+(страница диапазонов Ω) для сопротивлений до 100 ГОм. В генераторе появились AM и FM
+(поле под предпросмотром). Автовыбор диапазона быстрее: DC V / mV, DC A, AC V и Ω
+переходят сразу на нужный диапазон, а не по одному. DPO и HOT в осциллографе без ступенек
+(яркость смешивается между соседними ячейками) и без вертикальных полос, и кадр строится быстрее; затухание
+можно поставить 0.1s.
+
+## v0.4.25-S2084 (2026-11-20)
+
+On v0.4.24-S2084. A release of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release.
+
+### Fixed
+
+- **DMM: DC V / mV with a current in the A jack** (owner). The A-jack
+  protection's probe switched the reading's converter off while a current
+  flowed in A, so the readout stopped (dimmed) and, since an alert reaches
+  the screen and the danger alarm with a reading, A-JACK / A-PROT stayed
+  silent unless the alert happened to come before the probe. The converter
+  now keeps running next to the probe: the reading goes on and the alarm
+  sounds. While the current flows the reading is about 80 ppm off (the
+  probe's converter next to it), under the red alert.
+
+- **"No disk" on newer units** (BoyaMicro BY25Q128ES flash, a user's
+  report): they come with a FAT12 disk, opendm40 needs the DM40 FAT16 one.
+  The first boot converts it in place (fat16conv.rs): the files (LOGO.JPG,
+  CONFIG.BIN, ...) are kept, only the boot sector, FATs and root are
+  rewritten; screenshots, records and logs then work. DBG:FLASH? reports the
+  result.
+
+### Changed
+
+- **Scope: 8-bit digital phosphor** (owner). Persist DPO / HOT count hits
+  per cell up to 255 instead of 15, shown on a log scale (15 brightness
+  steps in DPO), and fade in time, set by the new **- / +** next to
+  **Persist:** (0.3 s, 1 s default, 3 s, 10 s, INF; kept in the settings).
+  HOT runs blue .. green .. yellow .. orange .. white, no red (owner). The
+  counts take 27 KB of the record memory while DPO / HOT is on: the record
+  is 29 K samples then (36 K before; 43 K without the phosphor, as before).
+
+- **Scope: Hi-res for real** (owner). The column mean keeps its fraction
+  (a smooth trace when stretched vertically, no code steps), and the level
+  measurements (Vmax, Vmin, Vpp, Vtop, Vbas, Vamp, Vrms) come from the
+  means of the samples one screen column covers (about 62 from 50 us/div):
+  no noise in Vpp. Freq, widths and duty still use every sample; a clipped
+  sample still voids Vpp / Vamp.
+
+### Added
+
+- **Scope: frequency counter** (owner). MF > Trigger > **Counter On**: CH1's
+  frequency with 6 digits in the top right corner of the graph, 4 values a
+  second, from the trigger comparator's edges at the trigger level
+  (reciprocal: TIM2 captures the edge times at 5 ns, TIM5 counts them).
+  While it is on the edge trigger is the software one. Kept in the
+  settings.
+
+### Removed
+
+- **Touch calibration** (owner, to free flash): **Calibrate** on the touch
+  test page, its walk and result screens and `DBG:TOUCH:CAL`. The touch
+  screen's points are used unchanged again, as in the stock firmware; a
+  calibration saved by an earlier build is ignored (its settings words are
+  kept, written 0). The touch test page stays.
+
+Кратко: в DC V / mV при токе через клемму A показания больше не замирают,
+а сигнализация A-JACK / A-PROT срабатывает. Калибровка сенсорного экрана
+удалена, страница проверки сенсора осталась. DPO / HOT: 8-битный счётчик,
+логарифмическая яркость, настраиваемое затухание, в HOT вместо красного
+белый; запись в этом режиме 29 K точек. Hi-res: гладкая линия с дробным
+средним, измерения уровней (Vpp и др.) по усреднённому сигналу без шума. Новый
+6-разрядный частотомер (MF > Trigger > Counter) в правом верхнем углу
+графика.
+На новых приборах с флешкой BY25Q128ES (диск FAT12) первая загрузка
+переводит диск в FAT16 с сохранением файлов: больше нет «No disk», работают
+скриншоты, записи и логи.
+
+## v0.4.24-S2084 (2026-11-14)
+
+On v0.4.23-S2084. A release of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release.
+
+### Added
+
+- **Scope: Zero cal** (MF > Settings, owner: a 1.5 mV offset on a shorted
+  probe, the same in AC and DC). Measures each hardware range's zero in AC
+  coupling, so the probe stays connected; the offset PWM then aims that much
+  lower and 0 V lands on the factory zero code (AC and DC). Kept over a
+  restart and power-off (settings record v12, 73 words: p[70..73]). The
+  offset PWM's compare value is now rounded, not truncated.
+- **DMM: the extra digit on Ω 600 kΩ .. 60 MΩ** (owner): MED / SLOW
+  average them over 16 conversions (6.4 s), as 600 Ω .. 60 kΩ. Ω 60 Ω,
+  60 mV and the current ranges go without it (tried on DC A, mA and µA:
+  the digit never came, owner).
+
+### Changed
+
+- **Scope: faster frames with the hardware trigger.** A running record
+  with the comparator trigger is now only its screen and the trigger search
+  window (a short ring of screen + 1.9 K samples) instead of the whole
+  43 K buffer: at 50 MS/s a record took ~0.9 ms to fill and was then packed
+  whole, every frame. The comparator is armed and the stop awaited within
+  the same main-loop pass (up to 250 us), so a fast signal gives a frame per
+  pass instead of one per three or more. STOP still takes a full-length
+  capture, and Single / DIGitize and Persist DPO / HOT keep the whole buffer.
+- **Diode: the resistance on the SHORT / BEEP band is outlined in black**,
+  so the orange reads clearly on the green. The band is 1 px taller at the
+  top and at the bottom (y 37..64) to fit the outline.
+
+### Fixed
+
+- **Scope: one screen shows one record.** A trace that changes in every
+  column (a sine at 100-500 ns/div) is painted in 1.5 ms slices over several
+  main-loop passes; a new record was taken between the slices, so the
+  screen showed parts of several records and an AM / FM signal looked
+  broken where they met (owner, tinySA at 1 and 10 MHz). Now the next record
+  is taken only when the last one is fully painted (linear records and the
+  comparator ring; the stream, roll and wave view keep polling).
+
+Кратко: калибровка нуля осциллографа (MF > Settings > Zero cal) без
+замыкания щупа, сохраняется после выключения. Шестой разряд в Ω от 600 kΩ
+до 60 MΩ. Осциллограф: на экране всегда одна запись, без разрывов линии на
+AM / FM сигнале; с аппаратным триггером кадры идут чаще (STOP по-прежнему
+снимает полную глубину). Сопротивление на зелёной полосе SHORT / BEEP в
+режиме диода обведено чёрным контуром.
+
+## v0.4.23-S2084 (2026-11-12)
+
+The release of the test builds 0.4.18 .. 0.4.23 of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40) (on
+v0.4.17-S2084); not an official opendm40 release. Checked on the meter by
+the owner (2026-11-12). The per-build details: CHANGELOG.md, v0.4.18 .. v0.4.22.
+
+### New
+
+- **Digital phosphor: MF > Display > Persist DPO / HOT.** CH1 drawn as a
+  hit count per graph cell (1 column x 4 rows): bright where the trace runs
+  in most frames, dim where it went once in a while. DPO: CH1's colour in
+  12 steps; HOT: blue (rare) .. red (always). Up to 16 more triggered
+  screens of every record are added (edge trigger on CH1), so a rare event
+  shows at once; a trace that is gone fades in about 40 frames.
+- **Hi-res: MF > Display > Hi-res.** A screen column shows the mean of its
+  samples instead of their min .. max band: less noise, a thin trace. A
+  spike shorter than a column is averaged away (switch it off for
+  glitches); the measurements and the CSV are not changed by it.
+- **Wide graph.** A swipe right on the scope's right panel hides it and the
+  10 divisions stretch over the whole screen; a swipe left from the right
+  edge brings it back.
+- **A 5th automatic measurement**: MF > Measure takes up to 5 items, the
+  wide graph's bar shows all 5.
+
+### Changed
+
+- **The scope record:** the full depth (44 032 samples, 65 520 on the slow
+  timebases and in roll) everywhere the phosphor is not shown; with Persist
+  DPO / HOT 36 864 / 55 688 (the phosphor's counts use the end of the
+  record's memory then).
+- **Diode:** the resistance stays readable on the green SHORT / BEEP band,
+  in orange.
+- **Settings > Other > USB disk** (Files live / PC can edit) is kept over a
+  restart.
+
+### Notes
+
+- Flash is nearly full: region B has 9 400 B free (8 KiB floor), region C
+  4 824 B (4 KiB floor).
+- The `acdc-meth` and `memprobe` build variants (developer tools, never in a
+  shipped image) are not built by this fork's CI any more.
+
+Кратко: цифровой люминофор (Persist DPO / HOT), Hi-res, широкий график
+(свайп по правой панели), 5-е автоматическое измерение, полная глубина
+записи без DPO, сопротивление на полосе SHORT в режиме диода, режим USB-диска
+сохраняется после перезапуска.
+
+## v0.4.22-S2084 (2026-11-12)
+
+On v0.4.21-S2084. A test build of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release. Not yet run on a real meter.
+
+### Changed
+
+- **The phosphor catches rare events sooner.** A record holds tens of
+  screens on the fast timebases, and DPO / HOT added only the shown one.
+  Now up to 16 more triggered screens of every record light their cells
+  (edge trigger on CH1; not with a pulse / runt trigger or the GEN / DMM
+  source), so a glitch that is in one screen of twenty shows at once.
+- **The phosphor fades faster.** A trace that is gone took about 240 frames
+  to disappear; now about 40 (about a second). The count is linear now: the
+  shown frame adds one, every 4th frame a column loses a quarter (the
+  columns in four interleaved groups, so the fade is even). A part of the
+  trace hit in half of the frames is at half brightness; the rare parts are
+  dim and short-lived.
+- A cell is repainted only when its colour changes.
+
+Кратко: в фосфор (DPO / HOT) попадают все экраны записи, где сработала
+синхронизация (до 16 сверх показанного), поэтому редкие события видны сразу;
+исчезнувший след гаснет примерно за 40 кадров вместо 240.
+
+## v0.4.21-S2084 (2026-11-12)
+
+On v0.4.20-S2084. A test build of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release. Not yet run on a real meter.
+
+### Changed
+
+- **The full record depth is back wherever the phosphor is not shown.** The
+  DPO test builds (0.4.18 .. 0.4.20) had a 7 K samples shorter record all
+  the time. The phosphor's counts now take the end of the record buffer
+  only while Persist is DPO or HOT and the phosphor is drawn: with Persist
+  OFF / MIN / 1S / INF, in roll, in the wave view and for the decoder's log
+  the record is 44 032 samples (65 520 on the slow timebases and in roll)
+  as in 0.4.17. With DPO / HOT on it stays 36 864 / 55 688. Switching
+  Persist to or from DPO / HOT restarts the acquisition.
+- **The USB disk mode is kept over a restart.** Settings > Other > USB disk
+  (Files live / PC can edit) came back to Files live at every power-on; the
+  meter now starts in the mode it was left in.
+
+Кратко: полная глубина записи осциллографа (44 K, в ROLL и на медленных
+развёртках 65 520) возвращена везде, где не показывается DPO; с Persist DPO /
+HOT запись по-прежнему 36 K / 55 688. Режим USB-диска (Files live / PC can
+edit) сохраняется после перезапуска.
+
+## v0.4.20-S2084 (2026-11-07)
+
+On v0.4.19-S2084. A test build of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release. Not yet run on a real meter.
+
+### Changed
+
+- **Diode: the resistance stays readable under the SHORT / BEEP band.** The
+  green beeper band over the aux row hid the diode's resistance reading
+  (top right); it is now drawn on the band in its orange, right of the
+  SHORT / BEEP text, and follows the reading.
+
+Кратко: в режиме диода сопротивление справа вверху видно оранжевым поверх
+зелёной полосы SHORT / BEEP.
+
+## v0.4.19-S2084 (2026-11-07)
+
+On v0.4.18-S2084: the scope's panel hides for a wider graph. A test build
+of [StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not
+an official opendm40 release. Not yet run on a real meter.
+
+### New
+
+- **Wide graph: swipe the right panel away.** In the scope view a swipe
+  right on the channel panel (CH1 / DMM / GEN / FFT; 25 px of travel are
+  enough) hides it; the graph's
+  10 divisions then stretch over the whole screen (48 px instead of 39 per
+  division: some columns are 2 px wide). A swipe left from the screen's
+  right edge brings the panel back. The trigger level marker there still
+  drags as before. Not kept over a restart; the combined DMM + scope view
+  keeps the panel.
+- **A 5th automatic measurement.** MF > Measure takes up to 5 items; the
+  wide graph's measurement bar shows all 5, the normal bar the first 4.
+  Kept over a restart.
+
+Кратко: свайп вправо по правой панели осциллографа скрывает её, и 10
+делений растягиваются на весь экран; свайп влево от правого края экрана
+возвращает панель. В MF > Measure можно выбрать 5 измерений, в широком
+режиме видны все 5.
+
+## v0.4.18-S2084 (2026-11-07)
+
+On v0.4.17-S2084: a digital phosphor for CH1. A test build of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release. Not yet run on a real meter.
+
+### New
+
+- **Digital phosphor: MF > Display > Persist DPO / HOT.** CH1 is drawn as a
+  hit count per graph cell (1 column x 4 rows): where the trace runs in most
+  frames it is bright, where it went once in a while it is dim, so jitter,
+  noise and a rare runt show how often they happen. **DPO**: CH1's colour in
+  12 brightness steps; **HOT**: blue (rare) .. red (always). The counts are
+  logarithmic and fade by a step every 16 frames (about 0.3 s at 50 frames/s,
+  longer on slow timebases), so a change of the signal fades out within some
+  seconds. A drag, a pinch, a settings change, roll and STOP show the plain
+  trace and start the count over. Kept over a restart.
+- **The cost:** the scope record is 7 K samples shorter (36 K instead of
+  43 K; on the slow timebases' packed record 55 688 samples instead of
+  65 520), which pays for the 14 KB of counts.
+
+Кратко: цифровой люминофор для CH1 (MF > Display > Persist **DPO** — яркость
+цвета канала, **HOT** — синий → красный по частоте попаданий). Запись
+осциллографа короче на 7 K отсчётов (36 K вместо 43 K).
+
+## v0.4.17-S2084 (2026-11-06)
+
+On v0.4.16-S2084: USB works in a browser on Windows with no driver install. A
+build of [StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40);
+not an official opendm40 release. Not yet run on a real meter.
+
+### New
+
+- **USBTMC with no driver on Windows.** The meter now carries MS OS 2.0
+  descriptors, so Windows binds WinUSB to the USBTMC interface by itself. WebUSB
+  pages, libusb and pyvisa-py open it without Zadig. The USB disk is not touched.
+  NI-VISA and Keysight users who want their own driver can still install it.
+
+## v0.4.16-S2084 (2026-11-04)
+
+On v0.4.15-S2084 (the code that ran on the meter): the scope's current unit
+and the DMM channel's unit. A build of
+[StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40); not an
+official opendm40 release.
+
+### New
+
+- **CH1 type Vol / Cur** (CH1 popup > **Probe** > **Type**, back as in the
+  stock). **Cur** shows CH1 in amperes: the V/div, the trigger level badge,
+  the measurements (Ip-p, ...), the cursors, the math scale and the CSV
+  (`time_s,amperes`). The probe factor then means amperes per volt at the
+  input (x10 reads a 100 mV/A clamp). Kept over a restart.
+- **CH2 (DMM) unit V / A** (MF > **Display**, beside **On** / **Off**). A tap
+  puts the multimeter into that function: V, or AC A (DC-coupled, what CH2
+  can stream); AC+DC and AUTO, which CH2 cannot stream, become DC (V) or AC
+  (A), and the power meter is left. The trace restarts on the new row at once.
+  There are no watts here: the power meter measures P from two inputs one
+  after the other, so there is no waveform of P on one input.
+
+### Fixed
+
+- **The T marker at the top** (the trigger position) and **its vertical guide
+  line** take the colour of the trigger source (CH1, DMM / CH2, GEN) like the
+  level marker, its line and the badge; they were always CH1's colour.
+
+### Кратко по-русски
+
+- **CH1: Type Vol / Cur** (окно CH1 > Probe > Type, как в стоке): в режиме
+  **Cur** CH1 показан в амперах (V/div, уровень синхронизации, измерения,
+  курсоры, CSV). Множитель щупа тогда означает амперы на вольт на входе.
+- **Канал DMM (CH2): единица V / A** (MF > Display рядом с On / Off): касание
+  переключает и мультиметр (V или AC A). Ватт нет: ваттметр считает мощность
+  по очереди на двух входах, формы сигнала мощности на одном входе нет.
+- **Метка T сверху** (положение синхронизации) и **её вертикальная линия**
+  теперь цвета источника синхронизации (CH1, DMM, GEN), как метка уровня; были
+  всегда цвета CH1.
+
+## v0.4.15-S2084 (2026-11-03)
+
+Replaces v0.4.12-sk1, which froze after being installed on a meter and then
+restarted. A build of [StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40);
+not an official opendm40 release.
+
+### Fixed
+
+- **The freeze after installing v0.4.12-sk1, then a restart.** This build is
+  the code that ran on the meter before v0.4.12-sk1's last changes (the size
+  work called region B audit #11: the linker's merging of identical functions,
+  a second outliner pass, the CRC table, functions moved out of line). Those
+  changes are taken out; the cause inside them was not found. The features
+  are those of v0.4.12-sk1 below, nothing else is new. Region B has the 14.1 KB
+  free it had before that work.
+
+### Кратко по-русски
+
+- Заменяет v0.4.12-sk1: после установки она зависала и перезагружалась. Это
+  код, который работал на приборе до последних правок v0.4.12-sk1 (работа с
+  размером области B убрана, причину зависания в ней не искали). Функции те же,
+  что в v0.4.12-sk1 ниже.
+
 ## v0.4.12-sk1 (2026-11-03)
+
+**Withdrawn:** this build froze after installing and then restarted the
+meter; use v0.4.15-S2084.
 
 A build of [StepanKoshman/opendm40](https://github.com/StepanKoshman/opendm40)
 on v0.4.0: the scope's DMM channel (CH2) as a full channel, colours, the ohm
@@ -376,7 +980,7 @@ null and fixes. Not an official opendm40 release.
   > More > Touch test) fits a correction to taps on its nine targets,
   shows the remaining error and applies it on Save; kept in the settings.
   Without one the touch points are used unchanged, as the stock does
-  ([manual](docs/manual/README.md#touch-calibration); `DBG:TOUCH:CAL`).
+  (`DBG:TOUCH:CAL`; removed in v0.4.25-S2084).
 - Multimeter: a 60 mV range (on the range page, and first in the mV AUTO).
 - Ohm and diode: the test current is shown next to the reading, from
   currents measured on the meter (e.g. 0.756 mA for the diode test).
@@ -396,8 +1000,8 @@ null and fixes. Not an official opendm40 release.
   file `dm40_opendm40_v<version>.bin` show the same string.
 - Settings > More > More > Touch test: a page that shows every touch the
   controller reports, the points after the debounce and the touch keys,
-  against crosshair targets, to check the touch calibration
-  ([manual](docs/manual/README.md#touch-test)).
+  against crosshair targets, to check the touch calibration (removed in
+  0.4.26).
 
 ### Changed
 
