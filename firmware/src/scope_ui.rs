@@ -209,6 +209,10 @@ static WIDE: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::ne
 /// Right frame column of the wide graph (the screen's last).
 const WIDE_R: i32 = 479;
 
+/// The wide graph's right edge zone (x EDGE_X..): a swipe left from it
+/// brings the panel back.
+pub const EDGE_X: u16 = 466;
+
 /// The wide graph is on.
 #[inline]
 pub fn wide() -> bool {
@@ -4372,8 +4376,26 @@ impl StripData {
     };
 }
 
-pub const STRIP: Rect = rect(GX, 21, GW + 1, 54);
-const ST_INNER: Rect = rect(GX + 1, 22, GW - 1, 52);
+/// The strip's right column: the graph frame's, the screen's last on the
+/// wide graph (owner 2026-12-05: the combined view's panel hidden, the
+/// strip over the whole width, its reading centred).
+#[inline]
+fn st_r() -> i16 {
+    if wide() { WIDE_R as i16 } else { GR }
+}
+/// The reading's shift on the wide strip: value + unit (x 69..240 on the
+/// narrow strip) centred on the screen.
+const ST_WIDE_DX: i16 = 85;
+#[inline]
+fn st_dx() -> i16 {
+    if wide() { ST_WIDE_DX } else { 0 }
+}
+fn st_rect() -> Rect {
+    rect(GX, 21, st_r() + 1 - GX, 54)
+}
+fn st_inner() -> Rect {
+    rect(GX + 1, 22, st_r() - 1 - GX, 52)
+}
 /// The badge column: 62 px from 6 px inside the strip; with the frame at
 /// the screen edge (GX 0) 60 px from x 4 (the widest badge text is 52 px),
 /// for the sub rows' room beside GEN on the 39 px divisions' strip.
@@ -4383,24 +4405,37 @@ const ST_FUNC: Rect = rect(ST_COL_X, 25, ST_COL_W, 17);
 const ST_BADGE: Rect = rect(ST_COL_X, 46, ST_COL_W, 17);
 /// Reading: right-aligned, ends 4 px before the unit (the widest values,
 /// "-444.44" / "1562.00", are 105 / 107 px of ink in SC_DIGITS); from 3 px
-/// after the badge column.
+/// after the badge column (+ `st_dx`).
 const ST_VALUE: Rect = rect(ST_COL_X + ST_COL_W + 3, 24, 108, 30);
-/// Unit: from x 196, as wide as its text (`st_unit`): SC_DIGITS up to
-/// ST_UNIT_W px ("mW", "MHz", "VAh" 54..59), else SC_F20, the panel
-/// buttons' 20 px face (device check 92fb8fa: a 40 px box cut "mW" to "mV";
-/// "mWh" is 76 px in SC_DIGITS, 32 in SC_F20).
+fn st_value() -> Rect {
+    rect(ST_VALUE.x + st_dx(), ST_VALUE.y, ST_VALUE.w, ST_VALUE.h)
+}
+/// Unit: from x 196 (+ `st_dx`), as wide as its text (`st_unit`):
+/// SC_DIGITS up to ST_UNIT_W px ("mW", "MHz", "VAh" 54..59), else SC_F20,
+/// the panel buttons' 20 px face (device check 92fb8fa: a 40 px box cut
+/// "mW" to "mV"; "mWh" is 76 px in SC_DIGITS, 32 in SC_F20).
 const ST_UNIT_X: i16 = ST_VALUE.x + ST_VALUE.w + 4;
 const ST_UNIT_W: i16 = 59;
 const ST_UNIT_Y: i16 = 24;
 const ST_UNIT_H: i16 = 30;
+fn st_unit_x() -> i16 {
+    ST_UNIT_X + st_dx()
+}
 /// Sub rows: left-aligned from 4 px after the unit's box, to 4 px before
 /// the GEN column while it shows, else to 4 px inside the strip (`st_sub`).
 pub const ST_SUB_Y: [i16; 2] = [25, 43];
 const ST_SUB_H: i16 = 14;
-const ST_SUB_END: i16 = GR - 4;
-/// GEN column: 64 px, the widest frequency ("10.00MHz", "999.9kHz").
-const ST_GEN: Rect = rect(GR - 69, 25, 64, 17);
-const ST_GEN_T: Rect = rect(GR - 69, 46, 64, 17);
+fn st_sub_end() -> i16 {
+    st_r() - 4
+}
+/// GEN column: 64 px, the widest frequency ("10.00MHz", "999.9kHz"), 5 px
+/// inside the strip's right edge.
+fn st_gen() -> Rect {
+    rect(st_r() - 69, 25, 64, 17)
+}
+fn st_gen_t() -> Rect {
+    rect(st_r() - 69, 46, 64, 17)
+}
 const C_HV: Color = 0xc9a0;
 const C_GEN: Color = 0x0400;
 
@@ -4418,7 +4453,7 @@ pub fn strip_invalidate() {
 /// SC_F12 word spaces, so a sub row and the GEN frequency do not read as
 /// one line.
 pub fn st_sub(i: usize, gen: bool, x0: i16) -> Rect {
-    rect(x0, ST_SUB_Y[i & 1], if gen { ST_GEN.x - 15 - x0 } else { ST_SUB_END - x0 }, ST_SUB_H)
+    rect(x0, ST_SUB_Y[i & 1], if gen { st_gen().x - 15 - x0 } else { st_sub_end() - x0 }, ST_SUB_H)
 }
 
 /// The unit's font, spacing and box: SC_DIGITS (LETTERS for a unit it
@@ -4437,7 +4472,7 @@ pub fn st_unit(unit: &str, letters: bool) -> (Font, Rect, u8) {
     // Smaller fonts: bottom-aligned 4 px above the box end, near the
     // digits' baseline.
     let (h, align) = if f.0 == big.0 { (ST_UNIT_H, 1) } else { (ST_UNIT_H - 4, 2) };
-    (f, rect(ST_UNIT_X, ST_UNIT_Y, w, h), align)
+    (f, rect(st_unit_x(), ST_UNIT_Y, w, h), align)
 }
 
 /// x of the sub rows for a unit box `u` (4 px after it).
@@ -4479,12 +4514,13 @@ pub fn meter_strip(d: &StripData) {
         _ => {
             // Ring (0xad55, red at >= 100 V) and the dark box, one shape.
             let ring = if d.hv { C_HV } else { C_FRAME };
-            lcd::fill_rect(GX as u16, 20, GW as u16 + 1, 1, C_BAR);
-            lcd::fill_rect(GX as u16, 75, GW as u16 + 1, 1, C_BAR);
-            paint(STRIP, &[(K_SHAPE, C_BAR)], |x, y| {
-                if in_rbox(ST_INNER, 5, 0x0f, x, y) {
+            let (sr, si) = (st_rect(), st_inner());
+            lcd::fill_rect(GX as u16, 20, sr.w as u16, 1, C_BAR);
+            lcd::fill_rect(GX as u16, 75, sr.w as u16, 1, C_BAR);
+            paint(sr, &[(K_SHAPE, C_BAR)], |x, y| {
+                if in_rbox(si, 5, 0x0f, x, y) {
                     (C_FILL, tag(1, 0))
-                } else if in_rbox(STRIP, 5, 0x0f, x, y) {
+                } else if in_rbox(sr, 5, 0x0f, x, y) {
                     (ring, tag(1, 0))
                 } else {
                     (C_BAR, 0)
@@ -4504,7 +4540,7 @@ pub fn meter_strip(d: &StripData) {
     if changed(ol.value == d.value && ol.dim == d.dim && ol.grey == d.grey && ol.short == d.short) {
         // The DMM page's value colour (orange), not the stock strip's yellow.
         let c = if d.dim { C_DIS } else if d.short { crate::ui::SHORT_FG } else { crate::ui::VALUE };
-        st_text_grey(ST_VALUE, sf::SC_DIGITS, d.value.as_str(), c, 4, 1, d.grey);
+        st_text_grey(st_value(), sf::SC_DIGITS, d.value.as_str(), c, 4, 1, d.grey);
     }
     // The unit's box follows its text and the sub rows follow the unit: on
     // a change of their x (or of the GEN column) clear from the unit to
@@ -4515,13 +4551,14 @@ pub fn meter_strip(d: &StripData) {
     let moved = changed((ol.gen.n > 0) == gen_on && ol.unit == d.unit && ol.unit_letters == d.unit_letters);
     if moved {
         if o.is_some() {
-            lcd::fill_rect(ST_UNIT_X as u16, ST_UNIT_Y as u16, (ST_SUB_END + 1 - ST_UNIT_X) as u16, (ST_GEN_T.y + ST_GEN_T.h - ST_UNIT_Y) as u16, C_FILL);
+            let (ux, gt) = (st_unit_x(), st_gen_t());
+            lcd::fill_rect(ux as u16, ST_UNIT_Y as u16, (st_sub_end() + 1 - ux) as u16, (gt.y + gt.h - ST_UNIT_Y) as u16, C_FILL);
         }
         st_text(ur, uf, d.unit.as_str(), crate::ui::VALUE, ua, 1);
     }
     if changed(ol.gen == d.gen) || moved {
-        st_badge(ST_GEN, if gen_on { "GEN" } else { "" }, C_GEN);
-        st_text(ST_GEN_T, sf::SC_F12, d.gen.as_str(), C_GREEN, 8, 1);
+        st_badge(st_gen(), if gen_on { "GEN" } else { "" }, C_GEN);
+        st_text(st_gen_t(), sf::SC_F12, d.gen.as_str(), C_GREEN, 8, 1);
     }
     for i in 0..2 {
         if changed(ol.sub[i] == d.sub[i] && ol.dim == d.dim && ol.acc == d.acc) || moved {
@@ -4559,9 +4596,9 @@ pub fn meter_strip(d: &StripData) {
             // One word (no space, e.g. after the squeeze) may run up to 5 px
             // before the GEN column (the word-gap rule is for two words);
             // the row is painted that far for any text (no stale ink).
-            let room = if gen_on && !t.contains(' ') { r.w.max(ST_GEN.x - 5 - r.x) } else { r.w };
+            let room = if gen_on && !t.contains(' ') { r.w.max(st_gen().x - 5 - r.x) } else { r.w };
             if gen_on {
-                r.w = r.w.max(ST_GEN.x - 5 - r.x);
+                r.w = r.w.max(st_gen().x - 5 - r.x);
             }
             let sp = if sf::text_width(sf::SC_F12, t, 1) > room { 0 } else { 1 };
             st_text(r, sf::SC_F12, t, if d.dim || acc { C_DIS } else { C_WHITE }, 1, sp);
@@ -4607,7 +4644,9 @@ pub fn panel_hit(x: u16, y: u16) -> Option<usize> {
 
 /// Strip touch areas: the badge column (REL) and the rest (function band).
 pub fn strip_hit(x: u16, y: u16) -> Option<bool> {
-    if (20..76).contains(&y) && (x as i16) < PANEL_X { Some((x as i16) < ST_COL_X + ST_COL_W + 5) } else { None }
+    // The wide strip: up to the edge zone (EDGE_X.., the panel's swipe).
+    let end = if wide() { EDGE_X as i16 } else { PANEL_X };
+    if (20..76).contains(&y) && (x as i16) < end { Some((x as i16) < ST_COL_X + ST_COL_W + 5) } else { None }
 }
 
 // ------------------------------------------------------------------ pinch

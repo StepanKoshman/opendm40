@@ -58,4 +58,49 @@ pub fn run(ck: &mut Checker, out: &str) {
     if panel == 0 {
         ck.fail("wide/back", "the panel did not come back".into());
     }
+    // The combined view, panel hidden (owner 2026-12-05): the meter strip
+    // and the graph over the whole width.
+    let cases = strip_cases();
+    scope_ui::set_wide(true);
+    for (i, (name, r, label)) in cases.iter().enumerate() {
+        combined(r, *label, 0, 0, false, false, false, if i % 3 == 1 { "10.00MHz" } else { "" });
+        if matches!(i, 0 | 1 | 4) {
+            save(out, &format!("wide-combined-{i}-{name}"));
+        }
+        // Nothing of the strip beyond the screen, the ring at x 479.
+        let fb = &emu().fb;
+        let ring = (25..70).filter(|&y| fb[y * W + 479] == scope_ui::C_FRAME || fb[y * W + 479] == 0xc9a0).count();
+        if ring < 40 {
+            ck.fail(&format!("wide/combined/{name}"), format!("strip ring at x 479: {ring} rows"));
+        }
+    }
+    // The cursor tab hidden (owner 2026-12-05): an update from the shown
+    // tab equals a fresh draw without it, narrow and wide, both views.
+    for wide in [false, true] {
+        for combined in [false, true] {
+            let sc = all.iter().find(|s| s.name == "st03-auto-square").unwrap();
+            scope_ui::set_wide(wide);
+            let mut m = sc.m;
+            m.combined = combined;
+            let fresh = |m: &scope_ui::Model| {
+                host::reset(0);
+                scope_ui::invalidate();
+                stock::load(sc);
+                scope_ui::update(m);
+                scope_ui::cells(m, &sc.cells);
+            };
+            m.cur_tab = scope_ui::CUR_OFF;
+            fresh(&m);
+            m.cur_tab = 0;
+            scope_ui::update(&m);
+            let inc = emu().fb.clone();
+            fresh(&m);
+            ck.same_as(&format!("wide/cur-hide/{}/{}", wide as u8, combined as u8), &inc);
+        }
+    }
+    scope_ui::set_wide(true);
+    let (_, r, label) = &cases[0];
+    combined(r, *label, 0, 0, false, false, true, "");
+    save(out, "wide-combined-band");
+    scope_ui::set_wide(false);
 }

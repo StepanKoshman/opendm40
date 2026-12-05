@@ -618,9 +618,12 @@ pub fn func_band(button: Button, mode: u8, acdc: bool, ohm_on: bool) {
     // in the panel column the band runs from the block's top to the screen
     // bottom, so no half block shows while the band is open (band_close
     // repaints the page).
-    let py = crate::scope_ui::panel_rect(3 * crate::scope_ui::BLK_MATH).y as u16;
-    lcd::fill_rect(BAND_PANEL_X, py, lcd::W - BAND_PANEL_X, lcd::H - py, S_BAR);
-    lcd::fill_rect(BAND_PANEL_X, py, lcd::W - BAND_PANEL_X, 1, S_FRAME);
+    // (The panel hidden, the wide graph: no panel column.)
+    if !crate::scope_ui::wide() {
+        let py = crate::scope_ui::panel_rect(3 * crate::scope_ui::BLK_MATH).y as u16;
+        lcd::fill_rect(BAND_PANEL_X, py, lcd::W - BAND_PANEL_X, lcd::H - py, S_BAR);
+        lcd::fill_rect(BAND_PANEL_X, py, lcd::W - BAND_PANEL_X, 1, S_FRAME);
+    }
     lcd::fill_rect(0, FUNC_Y, lcd::W, 1, S_FRAME);
     let sel = button_index(button);
     // Power meter: the V / A buttons with their plain DC glyphs.

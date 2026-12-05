@@ -1618,6 +1618,10 @@ Y2-1. Drag the **1** / **2** markers. While CH2 is on, **CUR Y** shows two
 Y2-1: the yellow one at the CH1 V/div, the magenta one at the CH2 V/div
 (the **DMM** block's).
 
+A drag down from **CUR** hides the tab (the cursors stay as they are); a
+swipe up from the measurement bar brings it back. In the scope and the
+combined view; not kept over a restart.
+
 
 | ![X cursors: 800 µs apart](img/scope-cur-x.png) | ![Y cursors: 3.01 V apart](img/scope-cur-y.png) |
 |---|---|
@@ -1687,9 +1691,10 @@ away, so switch it off to look for glitches. The CSV is not changed by it.
 **Wide graph.** A swipe right on the right panel hides it: the graph's 10
 divisions stretch over the whole screen and the measurement bar gets a 5th
 cell. A swipe left from the screen's right edge brings the panel back (a
-press on the trigger level marker there still drags it). The combined view
-keeps the panel; the setting is not kept over a restart. MF > Measure takes
-up to 5 items; the normal bar shows the first 4.
+press on the trigger level marker there still drags it). The same works in
+the combined view: there the meter strip also stretches over the whole width,
+its reading centred. One setting serves both views; it is not kept over a
+restart. MF > Measure takes up to 5 items; the normal bar shows the first 4.
 
 **Persist DPO / HOT** (digital phosphor) draws CH1 as a hit count per cell of
 1 column x 2 rows: bright where the trace runs in most frames, dim where it

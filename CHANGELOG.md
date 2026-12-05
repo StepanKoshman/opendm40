@@ -16,6 +16,12 @@ section named after the tag as the release notes; how to cut a release:
   `.OVL`); the 60 s timeout keeps it too. A full list or an equal kept
   version: deleted as before. Versions without an overlay read "stock /
   other", test builds without a number "(no number)".
+- **Combined view: hide the right panel with a swipe** (owner), as in the
+  scope view: a swipe right on the panel, back with a swipe left from the
+  screen's right edge. The meter strip then spans the whole width, its
+  reading centred.
+- **Scope and combined view: hide the CUR tab** (owner): a drag down from
+  it; a swipe up from the measurement bar brings it back.
 
 ### Changed
 

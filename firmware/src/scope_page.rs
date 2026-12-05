@@ -356,6 +356,13 @@ pub(super) struct Sp {
     /// A touch that began on the panel / the wide graph's right edge: its
     /// touch-down x (the panel's own swipe, by the drag's travel).
     edge_x0: Option<u16>,
+    /// The cursor tab hidden (a drag down from it; back with a swipe up
+    /// from the measurement bar).
+    pub cur_hide: bool,
+    /// A touch that began on the measurement bar with the cursor tab
+    /// hidden, at `edge_p0`.
+    edge_y0: bool,
+    edge_p0: Point,
     pub press_fx: bool,
     pressed: u8,
     pressed_until: u64,
@@ -447,6 +454,9 @@ impl Sp {
             swipes: false,
             wide: false,
             edge_x0: None,
+            cur_hide: false,
+            edge_y0: false,
+            edge_p0: Point { x: 0, y: 0 },
             press_fx: true,
             pressed: 0,
             pressed_until: 0,
@@ -855,10 +865,16 @@ impl App {
         crate::scope_dpo::set_fed();
     }
 
-    /// The wide graph shown: wanted, in the scope view (not the combined
-    /// one).
+    /// The wide graph shown: wanted, in the scope view or the combined one
+    /// (owner 2026-12-05; one setting for both).
     fn sp_wide_on(&self) -> bool {
-        self.sp.wide && self.view == View::Scope
+        self.sp.wide && matches!(self.view, View::Scope | View::DmmScope)
+    }
+
+    /// Show (`on`) or hide the cursor tab.
+    fn sp_cur_show(&mut self, on: bool, now: u64) {
+        self.beep(now, 30);
+        self.sp.cur_hide = !on;
     }
 
     /// Hide (`on`) or bring back the right panel.
@@ -1635,6 +1651,10 @@ impl App {
         if self.sp.popup != su::Popup::None {
             return self.sp_popup_gesture(clk, g);
         }
+        if let Gesture::Down(_) = g {
+            self.sp.edge_x0 = None;
+            self.sp.edge_y0 = false;
+        }
         if self.view == View::DmmScope {
             // Combined view: DMM keys; the strip and the function band keep
             // their own handling (app.rs); the strip is not a drag area (a
@@ -1661,24 +1681,28 @@ impl App {
                         return Some(true);
                     }
                 }
-                Gesture::SwipeLeft | Gesture::SwipeRight => return None,
+                // A view change, but not the panel's own swipe (below).
+                Gesture::SwipeLeft if !(su::wide() && crate::gesture::swipe_x0() >= su::EDGE_X) => return None,
+                Gesture::SwipeRight if !(!su::wide() && crate::gesture::swipe_x0() >= su::PANEL_X as u16) => return None,
                 _ => {}
             }
         }
         // opendm40 (owner 2026-11-07): the right panel hides with a swipe
         // right on it and comes back with a swipe left from the screen's
         // right edge (EDGE_X.., where no marker is grabbed: not a graph
-        // touch there, so its release is a swipe).
-        if self.view == View::Scope {
-            const EDGE_X: u16 = 466;
+        // touch there, so its release is a swipe). The combined view too
+        // (owner 2026-12-05). The cursor tab (owner 2026-12-05): hidden by
+        // a drag down from it (`sp_move`), back with a swipe up from the
+        // measurement bar (CUR_EDGE_Y..).
+        if matches!(self.view, View::Scope | View::DmmScope) {
+            const EDGE_X: u16 = su::EDGE_X;
             // The panel is 89 px wide: by the drag's travel (25 px right on
             // the panel, 30 px left from the edge), not gesture.rs's swipe
             // (60 px within 800 ms).
             const HIDE_DX: u16 = 25;
             const SHOW_DX: u16 = 30;
-            if let Gesture::Down(_) = g {
-                self.sp.edge_x0 = None;
-            }
+            const CUR_EDGE_Y: u16 = su::MEAS_BAR.y as u16;
+            const CUR_SHOW_DY: u16 = 25;
             match g {
                 Gesture::Down(p) if su::wide() && p.x >= EDGE_X => {
                     let m = self.sp_model(now);
@@ -1688,6 +1712,28 @@ impl App {
                     }
                 }
                 Gesture::Down(p) if !su::wide() && p.x >= su::PANEL_X as u16 => self.sp.edge_x0 = Some(p.x),
+                Gesture::Down(p) if self.sp.cur_hide && p.y >= CUR_EDGE_Y && (p.x as i16) < su::gr() => {
+                    let m = self.sp_model(now);
+                    if !matches!(su::graph_press(&m, su::TAP_OFF, self.sp.sel_v, self.sp.sel_h, self.sp.last_h, p.x as i16, p.y as i16), su::Press::Marker(..)) {
+                        self.sp.edge_y0 = true;
+                        self.sp.edge_p0 = p;
+                        return Some(false);
+                    }
+                }
+                Gesture::Drag(_, p, _) | Gesture::Move(_, p) if self.sp.edge_y0 => {
+                    if p.y + CUR_SHOW_DY <= self.sp.edge_p0.y {
+                        self.sp.edge_y0 = false;
+                        self.sp_cur_show(true, now);
+                        return Some(true);
+                    }
+                    return Some(false);
+                }
+                Gesture::Tap(_) if self.sp.edge_y0 => return Some(false),
+                Gesture::SwipeUp if self.sp.edge_y0 => {
+                    self.sp.edge_y0 = false;
+                    self.sp_cur_show(true, now);
+                    return Some(false);
+                }
                 Gesture::Drag(_, p, _) | Gesture::Move(_, p) if self.sp.edge_x0.is_some() => {
                     let x0 = self.sp.edge_x0.unwrap_or(0);
                     if !su::wide() && p.x >= x0 + HIDE_DX {
@@ -1864,6 +1910,17 @@ impl App {
     /// One move report of the scope touch.
     fn sp_move(&mut self, p: Point, now: u64) {
         let Some(mut t) = self.sp.touch else { return };
+        // A press on the cursor tab moves nothing: a drag down from it
+        // hides the tab (owner 2026-12-05; the tab is 20 px above the
+        // measurement bar).
+        if self.sp.cur_press {
+            if p.y as i32 >= t.p0.y as i32 + 12 {
+                self.sp.cur_press = false;
+                self.sp.touch = None;
+                self.sp_cur_show(false, now);
+            }
+            return;
+        }
         t.last = p;
         let d0 = (p.x as i32 - t.p0.x as i32).abs().max((p.y as i32 - t.p0.y as i32).abs());
         t.far = t.far.max(d0);
@@ -2208,6 +2265,9 @@ impl App {
 
     /// Cursor tab state from the measurement selection.
     fn sp_cur_state(&self) -> u8 {
+        if self.sp.cur_hide {
+            return 0;
+        }
         let sel = &self.meas_sel[..self.meas_n];
         let has = |id: u8| sel.iter().any(|&s| crate::scope_meas::item(s) == id);
         let x = has(7) || has(8);
