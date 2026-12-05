@@ -296,6 +296,12 @@ SECTIONS
         /* The power page after a coupling change (once per change). */
         *(.text.*8opendm403app9app_power*3App15pw_coup_changed*);
         *(.text.*8opendm403app9app_power*3App15pw_pending_draw*);
+        /* The power meter's side column (MIN / MAX / AVG / range), per
+         * reading on the power page only: no stream runs there (the host
+         * logger and the fast logger refuse the power meter, CH2 streams
+         * in the scope view only). Owner 2026-12-05: room in B for the
+         * combined view's wide strip. */
+        *(.text.*8opendm402ui2pw4side*);
         *(.text.*8opendm402ui8settings*);
         *(.text.*8opendm402ui9temp_page*);
         /* Its info line, once a second while the temperature page is open
@@ -717,4 +723,4 @@ ASSERT(__bkp_bss_end <= 0x40024FE8, ".bkp_bss reaches the settings sequence word
 ASSERT(__usbhs_bss_start >= 0x40060000 && __usbhs_bss_end <= 0x40061000, ".usbhs_bss outside the 4 KiB USBHS FIFO RAM");
 ASSERT(_stack_top - __bss_end >= 42K, "TCM stack below 42 KiB (worst path ~21.5 KiB + 20 KiB headroom): move CPU-only statics to .sram_bss");
 ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 8K, "less than 8 KiB of SRAM free: overlay or shrink a buffer (docs/native-boot.md memory map)");
-ASSERT(0x08080000 - __b_end >= 0K, "less than 6 KiB of zero-wait flash (region B) free: move rarely run code to .cold");
+ASSERT(0x08080000 - __b_end >= 6K, "less than 6 KiB of zero-wait flash (region B) free: move rarely run code to .cold");
