@@ -20,7 +20,7 @@
 //! by this code): expect several C of offset per chip.
 //! External NTC (owner 2026-12-12, hw/README.md "Debug header"): a 10 kohm
 //! resistor from the SWD pad C (PA14) to the RX pad (PA3, ADC0 channel 3),
-//! the NTC (10 kohm, B 3435) from RX to GND. Every 2 s with the battery
+//! the NTC (10 kohm, B 3950) from RX to GND. Every 2 s with the battery
 //! (`ntc_read`): PA14 low and PA3's pull-up first (connected: PA3 low,
 //! else high), then PA14 high for ~0.4 ms, PA3 read 8 times against VDD
 //! read as VBAT / 4 (channel 18: the VBAT pin is on VDD, the backup
@@ -114,7 +114,7 @@ const TS_SLOPE: f32 = 0.0043;
 /// R25 and B.
 const NTC_RTOP: f32 = 10_000.0;
 const NTC_R25: f32 = 10_000.0;
-const NTC_B: f32 = 3435.0;
+const NTC_B: f32 = 3950.0;
 const GPIOA: u32 = 0x4002_0000;
 
 /// The last NTC read for DBG:NTC?: detected, PA3 sum of 8, VBAT x 4 raw
@@ -149,7 +149,7 @@ fn convert(ch: u32) -> u32 {
 
 /// One read of the external NTC (module comment): its temperature in C,
 /// NaN when none is connected or the divider is out of range (-35..+105 C
-/// for 10 k / B 3435). ~0.4 ms; PA14 is SWCLK again after it.
+/// for 10 k / B 3950). ~0.4 ms; PA14 is SWCLK again after it.
 /// Region C: never while the AD2 stream runs (`poll` keeps the last value).
 #[inline(never)]
 #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]

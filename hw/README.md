@@ -314,7 +314,7 @@ the header pulls it low.
 opendm40 reads an optional NTC on this header (owner 2026-12-12,
 [`firmware/src/power.rs`](../firmware/src/power.rs) `ntc_read`): a 10 kΩ
 resistor (0.1 %) from **C** (PA14) to **RX** (PA3, ADC0 channel 3), a 10 kΩ
-NTC (B 3435) from **RX** to **GND** (or **G**). Every 2 s the firmware
+NTC (B 3950) from **RX** to **GND** (or **G**). Every 2 s the firmware
 drives PA14 low with PA3's pull-up to detect it (PA3 low = connected),
 then PA14 high for ~0.4 ms and reads PA3 against VDD (VBAT / 4,
 channel 18); PA14 is SWCLK again after each read. `DBG:NTC?` shows the

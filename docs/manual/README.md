@@ -1008,7 +1008,7 @@ coupling, the power meter, during recording of the AD2 stream or on the
 
 #### External NTC sensor
 
-A 10 kΩ NTC (B 3435) on the debug header gives a temperature without
+A 10 kΩ NTC (B 3950) on the debug header gives a temperature without
 these pauses: a 10 kΩ resistor from pad **C** to pad **RX**, the NTC from
 **RX** to **GND** ([wiring photo](../../hw/README.md#external-ntc-sensor)).
 Keep the sensor and its wires on the MCU side, away from the shield over
