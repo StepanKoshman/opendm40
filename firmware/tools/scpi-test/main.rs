@@ -37,6 +37,7 @@ mod power {
         pub ev: [u32; 8],
     }
     pub static mut CHG_LOG: ChgLog = ChgLog { n: 0, ev: [0; 8] };
+    pub static NTC_DIAG: [core::sync::atomic::AtomicU32; 4] = [const { core::sync::atomic::AtomicU32::new(0) }; 4];
     pub fn dbg_state() -> [u32; 8] {
         [0; 8]
     }

@@ -2828,15 +2828,7 @@ impl Scpi {
                         // `ntc_read`): <detected 0|1>,<PA3 sum of 8>,<VDD
                         // counts (VBAT x 4)>,<C or 9.9E37>.
                         b"NTC" if query => {
-                            self.len = 0;
-                            let d = &crate::power::NTC_DIAG;
-                            let o = core::sync::atomic::Ordering::Relaxed;
-                            for k in 0..3 {
-                                self.put_u32(d[k].load(o));
-                                self.put_bytes(b",");
-                            }
-                            let t = f32::from_bits(d[3].load(o));
-                            if t.is_finite() { self.put_f32(t) } else { self.put_bytes(b"+9.90000000E+37") }
+                            self.put_ntc();
                             continue;
                         }
                         b"BOOT" => {
@@ -3384,6 +3376,21 @@ impl Scpi {
         Some(e)
     }
 
+
+    /// DBG:NTC?: power.rs NTC_DIAG (region C, a debug query).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn put_ntc(&mut self) {
+        self.len = 0;
+        let d = &crate::power::NTC_DIAG;
+        let o = core::sync::atomic::Ordering::Relaxed;
+        for k in 0..3 {
+            self.put_u32(d[k].load(o));
+            self.put_bytes(b",");
+        }
+        let t = f32::from_bits(d[3].load(o));
+        if t.is_finite() { self.put_f32(t) } else { self.put_bytes(b"+9.90000000E+37") }
+    }
 
     /// Append a number in NR3.
     pub fn put_f32(&mut self, v: f32) {

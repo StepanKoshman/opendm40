@@ -150,7 +150,9 @@ fn convert(ch: u32) -> u32 {
 /// One read of the external NTC (module comment): its temperature in C,
 /// NaN when none is connected or the divider is out of range (-35..+105 C
 /// for 10 k / B 3435). ~0.4 ms; PA14 is SWCLK again after it.
+/// Region C: never while the AD2 stream runs (`poll` keeps the last value).
 #[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 fn ntc_read() -> f32 {
     unsafe {
         // PA14 output low (no pull), PA3 input with pull-up.
@@ -235,7 +237,9 @@ impl Power {
         let v = convert(16) as f32 * 3.0 / 4096.0;
         unsafe { w32(ADC0 + 0x34, 15) };
         self.mcu_t = (TS_V25 - v) / TS_SLOPE + 25.0;
-        let t = ntc_read();
+        // (Not under the AD2 stream: region C code; the correction does
+        // not run then.)
+        let t = if crate::hy3131::streaming() { self.ntc_t } else { ntc_read() };
         // Two reads in a row agree before the state changes (a wire
         // touched, a contact bouncing).
         if t.is_finite() != self.ntc_t.is_finite() && self.ntc_n == 0 {
