@@ -182,7 +182,7 @@
 //!     s; reading / (1 - 1e-6 (Kf F + Ks S)), F -> I^2, S -> (I / 7.5 A)^5
 //!     (0: none; 0.1 steps, +-3000)
 //!   TCORrection:T0 <C> / ?   the temperature the correction is 0 at (25)
-//!   TCORrection:TEMPerature?   the sensor: C,age_s (+9.9E37 never read)
+//!   TCORrection:TEMPerature?   the correction's sensor (the external NTC while connected, else the HY3131 one): C,age_s (+9.9E37 never read)
 //!   TCORrection:ALL?   state,T0, then the 18 coefficients (60 mV, 600 mV,
 //!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm, the shunt's 4)
 //!   SYSTem:RAIL AUTO|BOTH / ?   analog rail policy (default AUTO, persisted)
@@ -703,6 +703,7 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///   DBG:HWTRIG:STAT:RESET   clear the statistics
 ///   DBG:LCD? x,y,w,h,n      n raw GRAM words after RAMRD (#4 block)
 ///   DBG:TE?                 panel TE probe (lcd.rs te_probe, ~0.3 s)
+///   DBG:NTC?                external NTC: detected, PA3 sum, VDD counts, C
 ///   DBG:SCANLINE?           panel Get Scanline + press sync state (scanline.rs)
 ///   DBG:SCANLINE:DIR n | :SYNC 0|1   scan axis 0..3 / press sync off, on
 ///   DBG:CHG?                charger pins: PB10,PB11,mode,pud,omode,octl,usb,adc16
@@ -1032,7 +1033,7 @@ pub enum Cmd {
     TcorCoef(u8, Option<f32>),
     /// TCORrection:T0 <C> / ?
     TcorT0(Option<f32>),
-    /// TCORrection:TEMPerature? (the HY3131 sensor: C, age s)
+    /// TCORrection:TEMPerature? (the external NTC while connected, else the HY3131 sensor: C, age s)
     TcorTemp,
     /// TCORrection:ALL? (state, T0, the 18 slots)
     TcorAll,
@@ -2821,6 +2822,21 @@ impl Scpi {
                                     self.put_u32(h);
                                 }
                             }
+                            continue;
+                        }
+                        // DBG:NTC? = the external NTC's last read (power.rs
+                        // `ntc_read`): <detected 0|1>,<PA3 sum of 8>,<VDD
+                        // counts (VBAT x 4)>,<C or 9.9E37>.
+                        b"NTC" if query => {
+                            self.len = 0;
+                            let d = &crate::power::NTC_DIAG;
+                            let o = core::sync::atomic::Ordering::Relaxed;
+                            for k in 0..3 {
+                                self.put_u32(d[k].load(o));
+                                self.put_bytes(b",");
+                            }
+                            let t = f32::from_bits(d[3].load(o));
+                            if t.is_finite() { self.put_f32(t) } else { self.put_bytes(b"+9.90000000E+37") }
                             continue;
                         }
                         b"BOOT" => {

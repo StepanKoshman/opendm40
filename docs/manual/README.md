@@ -1006,6 +1006,23 @@ correction or the [status bar](#the-status-bar) temperature is on: about
 coupling, the power meter, during recording of the AD2 stream or on the
 600 MΩ range (it keeps the last temperature).
 
+#### External NTC sensor
+
+A 10 kΩ NTC (B 3435) on the debug header gives a temperature without
+these pauses: a 10 kΩ resistor from pad **C** to pad **RX**, the NTC from
+**RX** to **GND** ([wiring photo](../../hw/README.md#external-ntc-sensor)).
+Keep the sensor and its wires on the MCU side, away from the shield over
+the measuring part and everything past the isolation strip: that part
+can be at the voltage you measure.
+
+The meter detects the sensor by itself, every 2 s. While it is
+connected, the correction uses only its temperature, the chip's sensor
+is not read (no pauses in the readings) and the status bar shows the
+NTC's temperature in every function. Without it (or with an open or
+shorted NTC) everything works as above. Coefficients and T0 measured
+against the chip's sensor should be measured again with the NTC.
+`TCOR:TEMP?` gives the temperature the correction uses.
+
 #### Heating of the 10 A shunt
 
 A large current heats the A jack's shunt, and the reading drifts as it

@@ -1796,11 +1796,15 @@ impl App {
             self.note_host_activity(now);
         }
         self.power.poll(now);
+        // The external NTC (power.rs, every 2 s; NaN without it).
+        self.dmm.set_ntc(self.power.ntc_t, now);
         self.gen.watch();
-        // The HY3131 sensor for the DMM status bar (ui::bar_temp; grey when
-        // this function does not read it or 5 min without a new value).
-        let tc = self.dmm.t_cj(now);
-        let grey = !self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000);
+        // The DMM status bar's temperature (ui::bar_temp): the external NTC
+        // while connected (live in every function, owner 2026-12-12), else
+        // the HY3131 sensor (grey when this function does not read it or 5
+        // min without a new value).
+        let tc = self.dmm.tc_temp(now);
+        let grey = self.dmm.ntc(now).is_none() && (!self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000));
         ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), grey, !self.dmm.bar_t);
         ui::set_sensor_i(self.dmm.t_excitation().map_or(f32::NAN, |e| e.2));
         self.persist(now);
@@ -5009,7 +5013,7 @@ impl App {
                 true
             }
             C::TcorTemp => {
-                match self.dmm.t_cj(now) {
+                match self.dmm.tc_temp(now) {
                     Some((t, age)) => {
                         out.put_f32(t);
                         out.put_bytes(b",");

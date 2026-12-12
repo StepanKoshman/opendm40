@@ -729,6 +729,11 @@ const TS_EVERY_MS: u64 = 60_000;
 const TS_REGS: [(u8, u8); 5] = [(0x22, 0x16), (0x23, 0x83), (0x28, 0x31), (0x31, 0xD7), (0x33, 0xAF)];
 /// The correction uses a sensor value at most this old.
 const TS_MAX_AGE_MS: u64 = 5 * 60_000;
+/// With the external NTC (power.rs `ntc_read`, owner 2026-12-12): the
+/// correction and the status bar use the NTC only (read every 2 s, fresh
+/// for NTC_MAX_AGE_MS), the HY3131 sensor is not read (no gaps in the
+/// readings; owner: its values are poor).
+const NTC_MAX_AGE_MS: u64 = 10_000;
 
 /// The coefficient slot of HY3131 `mode` / `range` (DC mV 3, DC V 1, ohm
 /// 10; not nS).
@@ -2134,6 +2139,10 @@ pub struct Dmm {
     /// The last reading was OL or a DC voltage of 30 V or more: no sensor
     /// read (its ~2.5 s without a new reading) while it may be hazardous.
     ts_hv: bool,
+    /// The external NTC (App::tick from power.rs; NaN = none), its time
+    /// (ms).
+    ntc_t: f32,
+    ntc_at: u64,
     tc_coef: [i16; TC_N],
     tc_t0: i16,
     /// The 10 A shunt's self-heating (owner 2026-11-29, `sh_apply`, with
@@ -2862,6 +2871,8 @@ impl Dmm {
             tc_on: false,
             bar_t: true,
             ts_hv: false,
+            ntc_t: f32::NAN,
+            ntc_at: 0,
             tc_coef: [0; TC_N],
             tc_t0: 0,
             sh_x: [0.0; 2],
@@ -4132,6 +4143,28 @@ impl Dmm {
         if self.t_cj_at == 0 { None } else { Some((self.t_cj, now - self.t_cj_at)) }
     }
 
+    /// The external NTC's temperature (power.rs; NaN = none), every 2 s.
+    pub fn set_ntc(&mut self, t: f32, now: u64) {
+        self.ntc_t = t;
+        if t.is_finite() {
+            self.ntc_at = now.max(1);
+        }
+    }
+
+    /// The external NTC's last temperature (C) while it is connected.
+    pub fn ntc(&self, now: u64) -> Option<f32> {
+        (self.ntc_t.is_finite() && now.wrapping_sub(self.ntc_at) < NTC_MAX_AGE_MS).then_some(self.ntc_t)
+    }
+
+    /// The temperature correction's temperature and its age (ms): the NTC
+    /// while connected, else the HY3131 sensor's last value.
+    pub fn tc_temp(&self, now: u64) -> Option<(f32, u64)> {
+        match self.ntc(now) {
+            Some(t) => Some((t, now - self.ntc_at)),
+            None => self.t_cj(now),
+        }
+    }
+
     /// R25 / Beta of a resistive sensor, R0 for an RTD (sensor 1..6).
     fn t_params(&self) -> (f32, f32) {
         match self.t_sensor {
@@ -5034,7 +5067,9 @@ impl Dmm {
         }
         self.t_poll = now;
         self.avg_n = 0;
-        if (self.ts_ph != 0 || (now >= self.ts_due && (self.bar_t || self.tc_on))) && self.ts_step(now) {
+        // With the NTC: no sensor read (the NTC serves the status bar and
+        // the correction).
+        if (self.ts_ph != 0 || (now >= self.ts_due && (self.bar_t || self.tc_on) && self.ntc(now).is_none())) && self.ts_step(now) {
             return None;
         }
         if cmp {
@@ -5256,10 +5291,11 @@ impl Dmm {
         self.sh_apply(r, now);
         let Some(i) = tc_idx(r.mode, r.range).filter(|_| !r.main.ol && !r.acdc && !r.cpl_auto) else { return };
         let k = self.tc_coef[i];
-        if k == 0 || self.t_cj_at == 0 || now - self.t_cj_at > TS_MAX_AGE_MS {
+        let Some((t, age)) = self.tc_temp(now).filter(|_| k != 0) else { return };
+        if age > TS_MAX_AGE_MS {
             return;
         }
-        let f = tc_factor(k, self.t_cj, self.tc_t0());
+        let f = tc_factor(k, t, self.tc_t0());
         r.main.v *= f;
         r.si *= f;
     }
