@@ -61,6 +61,12 @@ mod ad2exp {
 mod fastvos;
 #[path = "../../src/dmm.rs"]
 mod dmm;
+#[path = "../../src/cold.rs"]
+#[allow(unused_macros)]
+mod cold;
+#[path = "../../src/tcorpage.rs"]
+#[allow(dead_code)]
+mod tcorpage;
 #[path = "../../src/gen.rs"]
 mod gen;
 #[path = "../../src/gesture.rs"]

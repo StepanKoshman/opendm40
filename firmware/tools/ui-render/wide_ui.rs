@@ -113,6 +113,18 @@ pub fn run(ck: &mut Checker, out: &str) {
         }
         scope_ui::set_wide(false);
     }
+    // Settings > Multimeter > Temp correction (tcorpage.rs): every slot
+    // at its widest, the page.
+    {
+        let mut d = crate::dmm::Dmm::new();
+        d.tc_on = true;
+        for i in 0..crate::dmm::TC_N {
+            d.set_tc_coef(i, if i % 3 == 0 { -2999.9 } else if i % 3 == 1 { -45.0 } else { 0.0 });
+        }
+        host::reset(0);
+        crate::tcorpage::draw(&d, 0);
+        save(out, "tcor-page");
+    }
     // The cursor tab hidden (owner 2026-12-05): an update from the shown
     // tab equals a fresh draw without it, narrow and wide, both views.
     for wide in [false, true] {

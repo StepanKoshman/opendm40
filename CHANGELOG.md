@@ -22,6 +22,10 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **Temperature correction page** (owner): Settings > Multimeter > Temp
+  correction opens a page with ON / OFF, the temperature in use, T0 (held:
+  T0 = now) and every coefficient (a tap: keypad; a shunt cell held: the
+  measured set) — what Pult's TCOR window sets.
 - **Scope: statistics of a measurement** (owner): a tap on a measurement
   cell shows Max / Min / Avg of its last n values (MF > Settings n, 2..100)
   in a translucent box.

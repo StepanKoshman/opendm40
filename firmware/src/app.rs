@@ -164,6 +164,7 @@ fn is_page(v: View) -> bool {
             | View::Record
             | View::Gallery
             | View::Firmware
+            | View::Tcor
             | View::Inrush
             | View::Decode
             | View::GenMod
@@ -193,6 +194,9 @@ const KP_NTC_BETA: u8 = 8;
 const KP_MOD_F: u8 = 9;
 const KP_AM_D: u8 = 10;
 const KP_FM_DEV: u8 = 11;
+/// The temperature correction page's keypad: slot KP_TCOR + i (dmm::TC_N:
+/// T0; tcorpage.rs).
+const KP_TCOR: u8 = 40;
 
 /// "10.000" -> "10", "4.700" -> "4.7" (keypad prefill).
 // The Record page's interval list: csvlog's indices, then "Fast".
@@ -365,6 +369,8 @@ pub struct App {
     hold_shown: u32,
     /// Time of the last tick (ms), for the reading path (AutoHold windows).
     now: u64,
+    /// The second the temperature correction page last showed.
+    status_sec_tcor: u64,
     /// RUN key went down at this time in a DMM view, or AUTO in a function
     /// with ranges (`run_key` 1 / 2), not released yet (long press = AutoHold
     /// toggle / default autorange, see RUN_LONG_MS).
@@ -744,6 +750,7 @@ impl App {
             beep_seen: 0,
             beep_drawn: 0,
             hold_shown: 0,
+            status_sec_tcor: 0,
             now: 0,
             run_down: None,
             run_key: 1,
@@ -1081,6 +1088,7 @@ impl App {
             View::Device => self.device_draw(),
             // Only opened with a valid overlay (Device page tap below).
             View::Firmware => crate::fwlist::draw(),
+            View::Tcor => crate::tcorpage::draw(&self.dmm, self.now),
         }
         self.draw_reading();
     }
@@ -1112,6 +1120,19 @@ impl App {
         let d = [b'0' + (n / 100 % 10) as u8, b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8];
         t.push(core::str::from_utf8(&d).unwrap_or(""));
         self.toast(now, t.as_str(), true);
+    }
+
+    /// A tap / long press on the temperature correction page (tcorpage.rs).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a page tap
+    fn tcor_tap(&mut self, clk: &mut Clock, x: u16, y: u16, long: bool) {
+        let now = clk.now_ms();
+        match crate::tcorpage::touch(&mut self.dmm, x, y, long, now) {
+            crate::tcorpage::Out::Back => self.show(View::Settings, clk),
+            crate::tcorpage::Out::Edit(i) => self.kp_open(KP_TCOR + i as u8, clk),
+            crate::tcorpage::Out::None => {}
+        }
+        self.beep(now, if long { 200 } else { 30 });
     }
 
     /// A tap on the Device page, a tap / long press on its Versions page
@@ -1627,7 +1648,7 @@ impl App {
     /// The keypad edits a DMM setting (limits, temperature page): DMM
     /// rails, no generator status, back to that page.
     fn kp_dmm(&self) -> bool {
-        matches!(self.kp_target, 3 | 4 | KP_T_OFFS | KP_NTC_R25 | KP_NTC_BETA)
+        matches!(self.kp_target, 3 | 4 | KP_T_OFFS | KP_NTC_R25 | KP_NTC_BETA) || self.kp_target >= KP_TCOR
     }
 
     /// The function has a range page (MF opens it; its Limits button
@@ -1658,6 +1679,7 @@ impl App {
             3 | 4 => View::Limits,
             KP_T_OFFS | KP_NTC_R25 | KP_NTC_BETA => View::Range,
             KP_MOD_F | KP_AM_D | KP_FM_DEV => View::GenMod,
+            k if k >= KP_TCOR => View::Tcor,
             _ => View::Gen,
         }
     }
@@ -2015,6 +2037,11 @@ impl App {
             self.status_next = 0;
         }
         // Gallery (FR-16): one bounded disk / drawing slice per pass.
+        // The temperature correction page: its temperature each second.
+        if self.view == View::Tcor && now / 1000 != self.status_sec_tcor {
+            self.status_sec_tcor = now / 1000;
+            crate::tcorpage::top(&self.dmm, now);
+        }
         if self.view == View::Gallery {
             crate::gallery::get().poll();
             // A scope record loaded as REF (the viewer's REF): the scope
@@ -2292,6 +2319,11 @@ impl App {
             KP_MOD_F => trim_zeros(crate::dmm::format(&mut t, s.mod_hz, 2)),
             KP_AM_D => crate::dmm::format(&mut t, s.am_depth as f32, 0),
             KP_FM_DEV => crate::dmm::format(&mut t, s.fm_dev_hz, 0),
+            k if k >= KP_TCOR => {
+                let i = (k - KP_TCOR) as usize;
+                let v = if i >= crate::dmm::TC_N { self.dmm.tc_t0() } else { self.dmm.tc_coef(i) };
+                crate::dmm::format(&mut t, v, 1)
+            }
             _ => "",
         };
         let n = pre.len().min(self.kp_buf.len() - 1);
@@ -2318,6 +2350,7 @@ impl App {
             KP_MOD_F => ("Mod freq", "Hz"),
             KP_AM_D => ("AM depth", "%"),
             KP_FM_DEV => ("FM dev", "Hz"),
+            k if k >= KP_TCOR => crate::tcorpage::kp_labels((k - KP_TCOR) as usize),
             3 => ("Upper", kp_unit_text(self.kp_unit)),
             _ => ("Lower", kp_unit_text(self.kp_unit)),
         }
@@ -2335,6 +2368,15 @@ impl App {
         }
         let Some(v) = crate::scpi::parse_num(&self.kp_buf[..n]) else { return };
         match self.kp_target {
+            k if k >= KP_TCOR => {
+                let i = (k - KP_TCOR) as usize;
+                if i >= crate::dmm::TC_N {
+                    self.dmm.set_tc_t0(v);
+                } else {
+                    self.dmm.set_tc_coef(i, v);
+                }
+                return;
+            }
             KP_T_OFFS => {
                 let k = self.dmm.t_sensor();
                 self.dmm.set_t_offs(k, v);
@@ -3465,6 +3507,12 @@ impl App {
                 self.ohm_null_tap(now, true);
                 self.redraw = true;
             }
+            // Long press on the temperature correction page (tcorpage.rs):
+            // T0 = now, the shunt's measured set.
+            Gesture::LongPress(p) if self.view == View::Tcor => {
+                captured = true;
+                self.tcor_tap(clk, p.x, p.y, true);
+            }
             // Long press on a kept version: its delete question (fwlist.rs).
             Gesture::LongPress(p) if self.view == View::Firmware => {
                 self.device_tap(clk, p.y, true);
@@ -3885,6 +3933,7 @@ impl App {
                 let v = match self.view {
                     View::Device => View::Menu,
                     View::Firmware => View::Device,
+                    View::Tcor => View::Settings,
                     View::Settings => View::Menu,
                     View::Keypad if self.kp_dmm() => self.kp_back(),
                     View::Record => self.rec_back,
@@ -4053,6 +4102,7 @@ impl App {
             // (The frame log handles its own taps: app_log.rs.)
             View::Decode => {}
             View::Device | View::Firmware => self.device_tap(clk, y, false),
+            View::Tcor => self.tcor_tap(clk, x, y, false),
             View::Keypad => {
                 let freq = self.kp_target == 0;
                 let back = self.kp_back();
@@ -4533,8 +4583,13 @@ impl App {
                         self.dmm.ohm_neg = !self.dmm.ohm_neg;
                     }
                     ui::S_TCOR => {
-                        // Temperature correction: from the next reading on
-                        // (the sensor read starts at the next poll).
+                        // Its page (tcorpage.rs, the overlay); without one
+                        // the row toggles it, from the next reading on (the
+                        // sensor read starts at the next poll).
+                        if crate::ovl::ok() {
+                            self.show(View::Tcor, clk);
+                            return;
+                        }
                         self.dmm.tc_on = !self.dmm.tc_on;
                     }
                     ui::S_REMEMBER => {

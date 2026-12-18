@@ -2611,6 +2611,7 @@ mod fastlog;
 mod gallery;
 mod ovl;
 mod fwlist;
+mod tcorpage;
 mod fatdir;
 mod setfile;
 mod upload;

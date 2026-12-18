@@ -128,6 +128,9 @@ pub enum View {
     /// Settings > Device > Versions: the kept firmware versions (fwlist.rs,
     /// in the overlay).
     Firmware,
+    /// Settings > Multimeter > Temp correction (tcorpage.rs, in the
+    /// overlay).
+    Tcor,
 }
 
 impl View {
@@ -3698,6 +3701,12 @@ fn set_row(i: usize) -> sf::Rect {
     rect(8, SET_Y0 + i as i16 * SET_PITCH, 464, SET_ROW_H)
 }
 
+/// The menu-page title bar (`page_title`) for pages drawn elsewhere
+/// (tcorpage.rs).
+pub fn page_head(title: &str) {
+    page_title(title);
+}
+
 /// Draw the shared menu-page title bar with a left "< Back" affordance; the
 /// whole bar is the back target (`title_back_hit`).
 fn page_title(title: &str) {
@@ -4075,6 +4084,7 @@ pub fn view_name(v: View) -> &'static str {
         View::Record => "Record",
         View::Gallery => "Gallery",
         View::Firmware => "Device",
+        View::Tcor => "Temp correction",
         View::Inrush => "Inrush",
         View::Decode => "Decode log",
     }

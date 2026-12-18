@@ -1000,7 +1000,19 @@ the sensor's temperature) and set them over SCPI, e.g. from Pult:
 `TCOR:T0 25` (the temperature where the correction is 0); `TCOR:ALL?`
 lists them, `TCOR:TEMP?` gives the sensor's temperature
 ([SCPI reference](scpi-reference.md)). A range without a coefficient is
-not corrected. **Settings > Multimeter > Temp correction** turns it on.
+not corrected.
+
+**Settings > Multimeter > Temp correction** opens its page (with the
+[overlay](#update); without it the row turns the correction on and off):
+
+- **ON** / **OFF**: the correction; beside it the temperature it uses now
+  (**NTC** or **chip**: the [external NTC](#external-ntc-sensor) or the
+  HY3131's sensor).
+- **T0**: tap to type it; hold to take the temperature now.
+- One cell per range (60 mV .. 1000 V, 60 Ω .. 600 MΩ, ppm/°C) and the four
+  of the [10 A shunt's heating](#heating-of-the-10-a-shunt) (**Kf**, **tau
+  f**, **Ks**, **tau s**): tap one to type its value (signed). Holding a
+  shunt cell sets the measured values of 29.11.2026 (18.7, 27, 1040, 377).
 
 The meter reads the sensor once a minute in these functions while the
 correction or the [status bar](#the-status-bar) temperature is on: about
@@ -2714,7 +2726,7 @@ goes back to the main menu.
 | **Temp unit** | ℃ (Celsius), ℉ (Fahrenheit) | ℃ | Temperature unit everywhere. |
 | **Burden voltage** | OFF (stock), ON (A, mA, uA) | OFF | Shows the [burden voltage](#burden-voltage). |
 | **Negative ohm** | OFF (stock), ON | OFF | ON: readings below 0 Ω are shown (e.g. -0.028 Ω with the leads shorted); OFF: 0. |
-| **Temp correction** | OFF, ON | OFF | The [temperature correction](#temperature-correction) of DC mV / V and Ω and of the [10 A shunt's heating](#heating-of-the-10-a-shunt), with the coefficients set over SCPI. |
+| **Temp correction** | OFF, ON | OFF | The [temperature correction](#temperature-correction) of DC mV / V and Ω and of the [10 A shunt's heating](#heating-of-the-10-a-shunt), with the coefficients set on its page or over SCPI. |
 
 ### Scope tab
 
