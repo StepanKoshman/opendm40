@@ -1603,9 +1603,8 @@ impl Gallery {
     /// whole record, scope_ref::N points (each the mean of its samples).
     fn load_ref(&mut self, io: &mut Io) {
         let e = self.cur;
-        let mut chain = Chain::new(e.start);
-        let src = GSrc { io, chain: &mut chain, size: e.size };
-        let Some(mut g) = dlog::Gen::open(src, e.size) else {
+        let _ = io;
+        let Some(mut g) = dlog::open(&e.name) else {
             return;
         };
         let (a, b, dt, t0, n) = g.scope_par();
@@ -2106,9 +2105,12 @@ impl Gallery {
         }
         if j.csv.scope {
             // A scope record: up to 2000 of its samples (x = sample index),
-            // the whole pass at once (the CRC check reads the file).
+            // the whole pass at once (the CRC check reads the file). Through
+            // the USB volume's generator (dlog::open: its code is in region
+            // B already, a gallery instance would be another copy there).
             let csv = &mut j.csv;
-            if let Some(mut g) = dlog::Gen::open(src, e.size) {
+            let _ = src;
+            if let Some(mut g) = dlog::open(&e.name) {
                 let (a, b, _, _, n) = g.scope_par();
                 let step = (n / 2000).max(1);
                 let mut k = 0;
