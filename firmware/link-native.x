@@ -166,6 +166,10 @@ SECTIONS
         *(.text.*8opendm403app*3App7restore*);
         /* The keypad's OK (a tap on the Keypad view). */
         *(.text.*8opendm403app*3App8kp_apply*);
+        /* Its open and its labels (a page tap / the Keypad page's draw:
+         * no stream runs on the pages; owner 2026-12-18, room in B). */
+        *(.text.*8opendm403app*3App7kp_open*);
+        *(.text.*8opendm403app*3App9kp_labels*);
         /* Feature memprobe (DBG:PEEK? etc., debug builds only); its timing
          * loop and asm are `.text.a2.*` (zero-wait region A2). */
         *(.text.*8opendm408memprobe*);
