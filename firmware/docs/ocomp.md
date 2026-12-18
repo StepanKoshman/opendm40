@@ -159,9 +159,12 @@ The warm junction moves the ordinary reading by −0.63 Ω and the
 compensated one by +0.01 Ω (the thermocouple wires' own resistance rises
 with the heat too). The ordinary reading's wander at room temperature
 (drafts on the junction) is gone with OCOMP. The first reading after
-enabling, ~2 s in, came from the early OSR and was 0.3 .. 1.6 Ω off:
-since then OCOMP gives none at that OSR, the first one comes ~7 s after
-enabling. `RES:OCOM? DIAG` (the codes, 1e3bd69 .. 8ede470) is gone again.
+enabling, ~2 s in, came from the early OSR and was 0.3 .. 1.6 Ω off.
+0653aef gave no reading at that OSR, and the display froze grey: `poll_ohm`
+moves R22 to the steady OSR only on a reading. Since then the early OSR's
+readings are the stock ones (the row as written, no plan; provisional as
+after any row write) and OCOMP starts at the steady OSR, its first reading
+~7 s after enabling. `RES:OCOM? DIAG` (the codes, 1e3bd69 .. 8ede470) is gone again.
 
 To do:
 

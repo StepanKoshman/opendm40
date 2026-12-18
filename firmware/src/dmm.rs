@@ -4146,22 +4146,39 @@ impl Dmm {
     fn oc_step(&mut self, code: i32, now: u64) -> Option<i32> {
         self.wd_t = now;
         let osr = hy::read1(0x22);
+        // The early OSR after a row write (the first 2 s): the stock
+        // reading of the row as written, no plan. (Its unchopped
+        // conversions gave a first OCOMP reading 0.3 .. 1.6 ohm off, device
+        // 8ede470; and `poll_ohm` moves R22 to the steady OSR only on a
+        // reading: giving none froze it there, 0653aef.)
+        if osr == OSR_EARLY {
+            if self.oc.fresh() {
+                return Some(code);
+            }
+            self.oc_write(self.oc.regs_of(ocomp::PH_A));
+            self.oc.restart();
+            return None;
+        }
         if self.oc.fresh() {
             self.oc.begin([hy::read1(0x23), hy::read1(0x24), hy::read1(0x28), hy::read1(0x31)], osr);
             return None;
         }
         let (w, out) = self.oc.step(code, osr);
-        if let Some([r23, r24, r28, r31]) = w {
-            hy::write(0x23, &[r23 & !0x80]);
-            hy::write(0x24, &[r24]);
-            hy::write(0x28, &[r28]);
-            hy::write(0x31, &[r31]);
-            hy::write(0x23, &[r23]);
+        if let Some(r) = w {
+            self.oc_write(r);
         }
-        // None from the early OSR after a row write (the first 2 s): its
-        // unchopped conversions gave a first reading 0.3 .. 1.6 ohm off on
-        // 114.6 ohm (device 8ede470); the steady OSR's comes ~7 s after.
-        if osr == OSR_EARLY { None } else { out }
+        out
+    }
+
+    /// R23 (ENAD1 off), R24, R28, R31, R23 again: AD1 restarts.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
+    fn oc_write(&self, [r23, r24, r28, r31]: [u8; 4]) {
+        hy::write(0x23, &[r23 & !0x80]);
+        hy::write(0x24, &[r24]);
+        hy::write(0x28, &[r28]);
+        hy::write(0x31, &[r31]);
+        hy::write(0x23, &[r23]);
     }
 
     /// The null cells (ohm, 0 = empty) and the active one (1..3, 0 = off).
