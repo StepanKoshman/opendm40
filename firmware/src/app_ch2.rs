@@ -336,7 +336,23 @@ impl App {
                 }
             }
         }
+        // CH1 to REF: region C, not under the AD2 stream (CH2 on: "--").
         if wantr && crate::scope_ref::r().ok {
+            if crate::hy3131::streaming() {
+                self.meas_res2.v[20..23].fill(f32::NAN);
+            } else {
+                self.meas_inter_ref(f, ta, per, ppa);
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn meas_inter_ref(&mut self, f: &scope::Frame, ta: Option<f32>, per: f32, ppa: f32) {
+        let fs = f.fs as f32;
+        let n = f.data.len();
+        let db = |b: f32| if ppa > 0.0 && b > 0.0 { crate::fft::ln(b / ppa) * 8.685_89 } else { f32::NAN };
+        {
             let r = crate::scope_ref::r();
             let (_, t0i, _) = self.scope.record_info();
             if let Some(off) = self.scope.record().offset_of(&f.data) {
