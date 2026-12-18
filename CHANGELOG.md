@@ -22,6 +22,9 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **Scope: statistics of a measurement** (owner): a tap on a measurement
+  cell shows Max / Min / Avg of its last n values (MF > Settings n, 2..100)
+  in a translucent box.
 - **Scope: Phase, Delay, Ratio between CH1 and CH2 or REF** (owner): a 4th
   row in MF > Measure with a B:CH2 / B:REF cell.
 - **Scope reference trace (REF)** (owner): hold RUN (or the run badge)

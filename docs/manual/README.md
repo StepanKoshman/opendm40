@@ -1636,6 +1636,12 @@ the multimeter channel ([CH2 (DMM)](#display-settings), magenta) or the
 the middle between the trace's lowest and highest value, upwards. B = CH2
 has CH2's time resolution (38.4 k samples/s at most).
 
+**Statistics**: tap a measurement in the row under the graph: a box above
+it shows its **Max**, **Min** and **Avg** over the last *n* values and how
+many it holds (**n 12/20**); the graph shows through it. Tap it again to
+hide it. *n* is set in **MF > Settings** (**-** / **+**: 2, 5, 10, 20, 50 or
+100; kept over a restart). While CH2 (DMM) is on the statistics pause.
+
 The measurements use the part of the signal on screen and update up to
 about three times a second. While the trace rolls, and on a stopped
 record zoomed out beyond its length, they show **--**.
@@ -1789,6 +1795,7 @@ While it is on, the edge trigger does not use the trigger hardware.
   otherwise). The meter shows **Saved SCOP004.DLG**; the USB disk shows it
   as `SCOPE/SCOP004.CSV`.
 - **PriScr**: a [screenshot](#screenshots).
+- **- n=20 +**: the length of the [measurement statistics](#measurements).
 - **Zero cal**: calibrates the scope's zero. The probe can stay where it
   is: the scope switches to AC coupling, which keeps the probe's DC out, and
   measures each hardware range in turn (about 15 s, the screen holds still
