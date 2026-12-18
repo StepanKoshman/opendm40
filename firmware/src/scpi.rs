@@ -3192,7 +3192,7 @@ impl Scpi {
                         Cmd::DispBurden(v)
                     } else if kw(p0, "MEMory") {
                         Cmd::ModeRemember(v)
-                    } else if kw(parts[parts.len() - 1], "OCOMpensated") {
+                    } else if parts.last().is_some_and(|p| kw(p, "OCOMpensated")) {
                         Cmd::ResOcomp(v)
                     } else {
                         Cmd::ResNeg(v)

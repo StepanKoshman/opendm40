@@ -6391,7 +6391,8 @@ impl Dmm {
         }
         // OCOMP: an A / B pair's compensated code; none from the phases
         // between (ocomp.rs).
-        let ad1 = if self.ocomp_active() { self.oc_step(ad1, now)? } else { ad1 };
+        // (`ocomp_active` here: mode 10, not 600 Mohm.)
+        let ad1 = if self.ocomp && (self.range as u8) <= 3 && self.fuse_job.is_none() { self.oc_step(ad1, now)? } else { ad1 };
         // Autorange r0..r6, r1..r6 with the "ON" variant (`ohm_auto_floor`).
         let r = self.range.clamp(0, 6) as usize;
         let r22 = hy::read1(0x22);

@@ -2165,7 +2165,7 @@ pub fn range_hit(b: Button, sel: Option<usize>, x: u16, y: u16) -> Option<Result
     }
     if (179..223).contains(&y) && b == Button::Ohm && ohm_vars_shown(sel) {
         // Three columns (`ohm_btn_rect`), the 5 px gaps split.
-        return Some(Err([0, 1, 9][((x.max(8) - 8 + 2) / 155).min(2) as usize]));
+        return Some(Err(if x < 161 { 0 } else if x < 316 { 1 } else { 9 }));
     }
     if (179..223).contains(&y) && matches!(b, Button::Volt | Button::Amp) {
         // Coupling row (cpl_rect): DC / AC / AC+DC / AUTO -> Err 0 / 1 / 3 /
