@@ -3157,23 +3157,27 @@ pub fn stat_rect(k: usize) -> Rect {
 
 /// The statistics box: its lines over the graph seen through it (dimmed
 /// to ~40 %), a ring in the bar's frame colour.
+/// Not inlined, one line (band of 15 rows) at a time: one Ink on the
+/// stack (tools/stack-depth: `update` is on the deepest path).
+#[inline(never)]
 fn stat_box(r: Rect, txt: &[Txt; 4]) {
-    let ink = [0, 1, 2, 3].map(|j| Ink::new(sf::SC_F12, rect(r.x + 4, r.y + 3 + 14 * j as i16, r.w - 8, 13), txt[j].as_str(), 1, 0));
     let g = graph_ref();
-    paint(r, &[(K_SHAPE, C_BAR), (K_TEXT, C_BAR)], |x, y| {
-        for i in &ink {
-            if let Some(gl) = i.at(x, y) {
+    for j in 0..4i16 {
+        let band = rect(r.x, r.y + 15 * j, r.w, if j == 3 { r.h - 45 } else { 15 });
+        let ink = Ink::new(sf::SC_F12, rect(r.x + 4, r.y + 2 + 15 * j, r.w - 8, 13), txt[j as usize].as_str(), 1, 0);
+        paint(band, &[(K_SHAPE, C_BAR), (K_TEXT, C_BAR)], |x, y| {
+            if let Some(gl) = ink.at(x, y) {
                 return (C_WHITE, tag(2, gl));
             }
-        }
-        if !in_rbox(r, 5, 0x0f, x, y) {
-            (g.bg_at(x, y), 0)
-        } else if on_ring(r, 5, 0x0f, x, y) {
-            (C_FRAME, tag(1, 0))
-        } else {
-            (blend565(g.px_at(x, y), 0x0000, 110), 0)
-        }
-    });
+            if !in_rbox(r, 5, 0x0f, x, y) {
+                (g.bg_at(x, y), 0)
+            } else if on_ring(r, 5, 0x0f, x, y) {
+                (C_FRAME, tag(1, 0))
+            } else {
+                (blend565(g.px_at(x, y), 0x0000, 110), 0)
+            }
+        });
+    }
 }
 
 pub fn ctr_rect(m: &Model) -> Rect {
