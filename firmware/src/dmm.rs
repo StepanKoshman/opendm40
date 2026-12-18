@@ -4117,14 +4117,6 @@ impl Dmm {
         self.ohm_null
     }
 
-    /// OCOMP runs: on, ohm r0..r3 (not 600 Mohm, whose own two phases
-    /// already take the jack and FB apart; not the higher ranges, whose
-    /// nodes settle slowly), not during the fuse check.
-    #[inline(always)]
-    pub fn ocomp_active(&self) -> bool {
-        self.ocomp && self.mode == 10 && (0..=3).contains(&self.range) && self.fuse_job.is_none()
-    }
-
     /// OCOMP on / off (the row is written again: the stock tap back).
     /// Region D (the overlay): the app calls it only with `ovl::ok()`, so
     /// `ocomp` is never on without the overlay.
@@ -4167,21 +4159,6 @@ impl Dmm {
             hy::write(0x23, &[r23]);
         }
         out
-    }
-
-    /// DBG:OCOMp?: active, rho, then the last pair as ohms: A (the stock
-    /// reading of this pair), B, compensated; NaN where not known. Region D
-    /// (the app asks only with `ovl::ok()`).
-    #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
-    pub fn ocomp_diag(&self) -> (bool, [f32; 4]) {
-        let r = self.range.clamp(0, 6) as usize;
-        let g = ohm_row_gain(r, cal(0x124 + 4 * r as u32, 1.0), cal(0x128, 1.0), cal(0x24, 1.0), cal(0x28, 1.0)) * OHM_RREF[r] / 0.9 / AD1_DIV;
-        let k0 = cal(0x144, 0.0);
-        let ohm = |c: i32| if c == 0 { f32::NAN } else { (c.unsigned_abs() as f32 * g - k0) * 1e3 };
-        let (a, b) = self.oc.last;
-        let on = self.ocomp_active();
-        (on, [self.oc.rho, ohm(a), ohm(b), if a == 0 { f32::NAN } else { ohm(self.oc.eff(a, b)) }])
     }
 
     /// The null cells (ohm, 0 = empty) and the active one (1..3, 0 = off).
@@ -6390,8 +6367,9 @@ impl Dmm {
             return None;
         }
         // OCOMP: an A / B pair's compensated code; none from the phases
-        // between (ocomp.rs).
-        // (`ocomp_active` here: mode 10, not 600 Mohm.)
+        // between (ocomp.rs). Ohm r0..r3 only (not 600 Mohm, whose own two
+        // phases already take the jack and FB apart; not the higher ranges,
+        // whose nodes settle slowly), not during the fuse check.
         let ad1 = if self.ocomp && (self.range as u8) <= 3 && self.fuse_job.is_none() { self.oc_step(ad1, now)? } else { ad1 };
         // Autorange r0..r6, r1..r6 with the "ON" variant (`ohm_auto_floor`).
         let r = self.range.clamp(0, 6) as usize;

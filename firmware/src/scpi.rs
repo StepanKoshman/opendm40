@@ -588,9 +588,6 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///   DBG:PING? [ms]          uptime_ms,flags,keepalive_left_ms (extends keepalive;
 ///                           keepalive_left 4294967295 = no limit, see
 ///                           keepalive_left)
-///   DBG:OCOMp?              OCOMP's last pair (Dmm::ocomp_diag): active 0|1,
-///                           rho, R_A (the uncompensated reading), R_B, R
-///                           (ohm; 9.91E37 = none)
 ///   DBG:OHM6 g,off,skip,keep,leak | DBG:OHM6?  600 Mohm range tuning (RAM
 ///                           only, dmm::Ohm600): Rref gain, offset uV subtracted
 ///                           from Vfb - Vx, conversions dropped / kept per phase,
@@ -1135,8 +1132,6 @@ pub enum Cmd {
     /// [SENSe:]RESistance:OCOMpensated ON|OFF / ?: offset-compensated ohms
     /// (Resistor Settings "OCOMP", Dmm::ocomp, ocomp.rs).
     ResOcomp(Option<bool>),
-    /// DBG:OCOMp?: the last OCOMP pair (Dmm::ocomp_diag).
-    DbgOcomp,
     /// MEMory:STATe:RECall:AUTO ON|OFF / ?: Settings > Power "Mode Remember".
     ModeRemember(Option<bool>),
     /// [SENSe:]<f>:RANGe[:AUTO] / <f>:RESolution (`range_cmd`): the
@@ -2556,7 +2551,6 @@ impl Scpi {
                     }
                 }
                 _ if p0 == b"DBG" && query && parts.get(1).is_some_and(|p| kw(p, "SENTinel")) && parts.get(2).is_some_and(|p| kw(p, "LOG")) => out = Out::Instr(Cmd::DbgSentLog),
-                _ if p0 == b"DBG" && query && parts.len() == 2 && kw(parts[1], "OCOMp") => out = Out::Instr(Cmd::DbgOcomp),
                 #[cfg(feature = "dbg-sent")]
                 _ if p0 == b"DBG" && query && parts.get(1).is_some_and(|p| kw(p, "SENTinel")) && parts.get(2).is_some_and(|p| kw(p, "REG")) => out = Out::Instr(Cmd::DbgSentReg),
                 #[cfg(feature = "dbg-src")]

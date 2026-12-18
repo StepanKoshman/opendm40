@@ -3,9 +3,9 @@
 Owner request 2026-12-18 (with the Keithley 2001 manual's OCOMP pages): a
 thermo-EMF compensation for the ohm function "as serious meters do it".
 Code: [src/ocomp.rs](../src/ocomp.rs) (plan and arithmetic, host tests in
-meter-test), `Dmm::oc_step` / `set_ocomp` / `ocomp_diag` in
-[src/dmm.rs](../src/dmm.rs). User side: Resistor Settings **OCOMP**, SCPI
-`RES:OCOM ON|OFF`, `DBG:OCOMp?` (USB).
+meter-test), `Dmm::oc_step` / `set_ocomp` in [src/dmm.rs](../src/dmm.rs),
+all in region D (the overlay: OCOMP stays off without it). User side:
+Resistor Settings **OCOMP**, SCPI `RES:OCOM ON|OFF`.
 
 ## The problem
 
@@ -95,6 +95,6 @@ one value for r1..r6: a resistance, not a voltage, *inferred*) should stay.
    (within the noise; a constant difference = the input offset's e / I_A,
    then compare with shorted leads).
 2. OCOMP on, the junction warmed: the reading stays (the stock one moves
-   by ~1 Ω). `DBG:OCOMp?` shows R_A (the stock value of the pair) and R.
+   by ~1 Ω) and comes back to the cold value.
 3. 6 kΩ and 60 kΩ (manual range), the 0.28 mA ON variant: the same.
 4. Open leads, a short, AUTO across 600 Ω / 6 kΩ: OL, ~0 Ω, no hunting.

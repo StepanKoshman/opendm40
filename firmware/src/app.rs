@@ -5114,30 +5114,20 @@ impl App {
         }
     }
 
-    /// RES:OCOM ON|OFF / ? and DBG:OCOMp? (scpi_dmm): true = a reply was
-    /// put. Region D: called with `ovl::ok()` only (without the overlay
-    /// the headers are unknown).
+    /// RES:OCOM ON|OFF / ? (scpi_dmm): true = a reply was put. Region D:
+    /// called with `ovl::ok()` only (without the overlay the header is
+    /// unknown).
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
-    fn scpi_ocomp(&mut self, clk: &mut Clock, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> bool {
-        use crate::scpi::Cmd as C;
-        match cmd {
-            C::ResOcomp(Some(on)) => {
+    fn scpi_ocomp(&mut self, clk: &mut Clock, v: Option<bool>, out: &mut crate::scpi::Scpi) -> bool {
+        match v {
+            Some(on) => {
                 self.dmm.set_ocomp(clk, on);
                 self.redraw = true;
                 false
             }
-            C::ResOcomp(None) => {
+            None => {
                 out.put_bytes(if self.dmm.ocomp { b"1" } else { b"0" });
-                true
-            }
-            _ => {
-                let (on, v) = self.dmm.ocomp_diag();
-                out.put_bytes(if on { b"1" } else { b"0" });
-                for x in v {
-                    out.put_bytes(b",");
-                    out.put_f32(if x.is_finite() { x } else { 9.91e37 });
-                }
                 true
             }
         }
@@ -5257,7 +5247,7 @@ impl App {
                 }
             },
             c @ (C::Tcor(_) | C::TcorCoef(..) | C::TcorT0(_) | C::TcorTemp | C::TcorNtc | C::TcorAll) => self.scpi_tcor(c, out, now),
-            c @ (C::ResOcomp(_) | C::DbgOcomp) if crate::ovl::ok() => self.scpi_ocomp(clk, c, out),
+            C::ResOcomp(v) if crate::ovl::ok() => self.scpi_ocomp(clk, v, out),
             C::TempUnit(Some(f)) => {
                 self.set_temp_f(f);
                 false

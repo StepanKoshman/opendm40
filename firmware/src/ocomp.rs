@@ -61,12 +61,10 @@ pub struct Ocomp {
     pairs: u8,
     /// I_B / I_A; NaN until measured.
     pub rho: f32,
-    /// The last pair's codes (A, B), for DBG:OCOMp?.
-    pub last: (i32, i32),
 }
 
 impl Ocomp {
-    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, da: 0, pairs: 0, rho: f32::NAN, last: (0, 0) };
+    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, da: 0, pairs: 0, rho: f32::NAN };
 
     /// The row was (re)written (Dmm::write_config): start over.
     #[inline(always)]
@@ -121,7 +119,6 @@ impl Ocomp {
                 (Some(self.enter(PH_B)), None)
             }
             PH_B => {
-                self.last = (self.ca, code);
                 let eff = self.eff(self.ca, code);
                 self.pairs += 1;
                 let next = if self.pairs >= RHO_EVERY || !self.rho.is_finite() {
