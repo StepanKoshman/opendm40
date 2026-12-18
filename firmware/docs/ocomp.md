@@ -34,7 +34,8 @@ The ohm row stays; only R31 SFUVR (OP3's reference tap) changes:
   600 Ω with 114.6 Ω).
 
 Per reading three conversions (each after a dropped one: AD1 restarts at
-every register change and its first result comes out about half):
+every register change and its first result comes out about half;
+device, `RES:OCOM? DIAG` of the test builds):
 
 - c_A: the stock ratiometric conversion at A (OP1O − PB3 against FB − RLU,
   R28 = 0x00), the normal reading's code: c_A = K · (Rx + e / I_A) / Rref,
@@ -145,11 +146,25 @@ block was 20 s). With the z of the steady OSR (34 codes) the same run
 read 114.650 .. 114.656 Ω on, 114.65 off. Since then an R22 change
 restarts the reading and measures d_B and z again.
 
-To do with the fixed-reference reading:
+8ede470 (z again at each R22 change), same 20 s blocks, the junction in
+the fingers from ~159 s (FETC? means; on: the readings from 6.7 s after
+enabling):
 
-1. OCOMP off / on at room temperature: the two readings agree (within
-   ~0.05 Ω on 600 Ω: rho's accuracy).
-2. OCOMP on, the junction warmed: the reading stays (the stock one moves
-   by ~0.7 Ω) and comes back to the cold value.
-3. 6 kΩ and 60 kΩ (manual range), the 0.28 mA ON variant: the same.
-4. Open leads, a short, AUTO across 600 Ω / 6 kΩ: OL, ~0 Ω, no hunting.
+| | off | on |
+|---|---|---|
+| room temperature | 114.67 .. 114.70 Ω (sd 0.05 .. 0.08) | 114.651 .. 114.654 Ω (sd 0.001) |
+| junction in the fingers | 114.03 .. 114.05 Ω | 114.658 .. 114.666 Ω |
+
+The warm junction moves the ordinary reading by −0.63 Ω and the
+compensated one by +0.01 Ω (the thermocouple wires' own resistance rises
+with the heat too). The ordinary reading's wander at room temperature
+(drafts on the junction) is gone with OCOMP. The first reading after
+enabling, ~2 s in, came from the early OSR and was 0.3 .. 1.6 Ω off:
+since then OCOMP gives none at that OSR, the first one comes ~7 s after
+enabling. `RES:OCOM? DIAG` (the codes, 1e3bd69 .. 8ede470) is gone again.
+
+To do:
+
+1. 6 kΩ and 60 kΩ (manual range), the 0.28 mA ON variant: off / on agree,
+   a warm junction leaves the OCOMP reading.
+2. Open leads, a short, AUTO across 600 Ω / 6 kΩ: OL, ~0 Ω, no hunting.

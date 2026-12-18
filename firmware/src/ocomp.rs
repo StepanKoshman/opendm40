@@ -75,14 +75,12 @@ pub struct Ocomp {
     /// The row's R23, R24, R28, R31 as the chip has them; R23 = 0: not
     /// read yet (`fresh`; the ohm rows' R23 has ENAD1, bit 7, set).
     regs: [u8; 4],
-    /// The last codes (`RES:OCOM? DIAG`); `db` 0 = not measured yet.
+    /// The last codes; `db` 0 = not measured yet.
     pub ca: i32,
     pub va: i32,
     pub vb: i32,
     pub db: i32,
     pub z: i32,
-    /// The dropped conversion of each phase.
-    pub sk: [i32; 5],
     /// (v_A - z) / c_A; NaN until a pair with |c_A| >= IA_MIN.
     pub ia: f32,
     reads: u8,
@@ -93,7 +91,7 @@ pub struct Ocomp {
 }
 
 impl Ocomp {
-    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, va: 0, vb: 0, db: 0, z: 0, sk: [0; 5], ia: f32::NAN, reads: 0, osr: 0, wait: false };
+    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, va: 0, vb: 0, db: 0, z: 0, ia: f32::NAN, reads: 0, osr: 0, wait: false };
 
     /// The row was (re)written (Dmm::write_config): start over.
     #[inline(always)]
@@ -152,7 +150,6 @@ impl Ocomp {
         }
         self.n = self.n.saturating_add(1);
         if self.n <= SKIP {
-            self.sk[(self.ph as usize).min(4)] = code;
             return (None, None);
         }
         match self.ph {
@@ -214,10 +211,6 @@ impl Ocomp {
         ((va - vb) as f32 / (ia * (1.0 - rho))) as i32
     }
 
-    /// I_B / I_A as last used (NaN: not known), `RES:OCOM? DIAG`.
-    pub fn rho(&self) -> f32 {
-        (self.db - self.z) as f32 / (K * self.ia)
-    }
 }
 
 #[cfg(test)]

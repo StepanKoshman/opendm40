@@ -3025,11 +3025,6 @@ impl Dmm {
         self.ohm_var
     }
 
-    /// OCOMP's state (`RES:OCOM? DIAG`).
-    pub fn oc(&self) -> &ocomp::Ocomp {
-        &self.oc
-    }
-
     /// The Resistor Settings page's `sub`: the variant (bit 0), OCOMP on
     /// (bit 1).
     pub fn ohm_sub(&self) -> u8 {
@@ -4163,7 +4158,10 @@ impl Dmm {
             hy::write(0x31, &[r31]);
             hy::write(0x23, &[r23]);
         }
-        out
+        // None from the early OSR after a row write (the first 2 s): its
+        // unchopped conversions gave a first reading 0.3 .. 1.6 ohm off on
+        // 114.6 ohm (device 8ede470); the steady OSR's comes ~7 s after.
+        if osr == OSR_EARLY { None } else { out }
     }
 
     /// The null cells (ohm, 0 = empty) and the active one (1..3, 0 = off).
