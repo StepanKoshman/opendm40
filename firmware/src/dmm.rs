@@ -3025,6 +3025,11 @@ impl Dmm {
         self.ohm_var
     }
 
+    /// OCOMP's state (`RES:OCOM? DIAG`).
+    pub fn oc(&self) -> &ocomp::Ocomp {
+        &self.oc
+    }
+
     /// The Resistor Settings page's `sub`: the variant (bit 0), OCOMP on
     /// (bit 1).
     pub fn ohm_sub(&self) -> u8 {

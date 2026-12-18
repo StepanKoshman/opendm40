@@ -230,7 +230,8 @@
 //!   [SENSe:]RESistance:OCOMpensated ON|OFF / ?   offset-compensated ohms
 //!     (ocomp.rs: two source levels per reading, a series thermo-EMF
 //!     cancelled) on 60 ohm .. 60 kohm; Resistor Settings "OCOMP",
-//!     persisted, default OFF
+//!     persisted, default OFF. `? DIAG`: rho, then the AD1 codes c_A, c_B,
+//!     v_A, v_B and the dropped conversions of the four phases
 //!   MEMory:STATe:RECall:AUTO ON|OFF / ?   Settings > Power "Mode Remember"
 //!     (the stock's switch; the header is the Keysight 34461A's "recall the
 //!     power-down state at power-on"): ON = a power-on continues the
@@ -1129,9 +1130,10 @@ pub enum Cmd {
     /// [SENSe:]RESistance:NEGative ON|OFF / ?: ohm readings below 0
     /// (Settings > Multimeter "Negative ohm", Dmm::ohm_neg).
     ResNeg(Option<bool>),
-    /// [SENSe:]RESistance:OCOMpensated ON|OFF / ?: offset-compensated ohms
-    /// (Resistor Settings "OCOMP", Dmm::ocomp, ocomp.rs).
-    ResOcomp(Option<bool>),
+    /// [SENSe:]RESistance:OCOMpensated ON|OFF / ? / ? DIAG: offset-
+    /// compensated ohms (Resistor Settings "OCOMP", Dmm::ocomp, ocomp.rs):
+    /// 0 / 1 set, 2 query, 3 the last cycle's codes.
+    ResOcomp(u8),
     /// MEMory:STATe:RECall:AUTO ON|OFF / ?: Settings > Power "Mode Remember".
     ModeRemember(Option<bool>),
     /// [SENSe:]<f>:RANGe[:AUTO] / <f>:RESolution (`range_cmd`): the
@@ -3187,7 +3189,10 @@ impl Scpi {
                     } else if kw(p0, "MEMory") {
                         Cmd::ModeRemember(v)
                     } else if parts.last().is_some_and(|p| kw(p, "OCOMpensated")) {
-                        Cmd::ResOcomp(v)
+                        Cmd::ResOcomp(match v {
+                            Some(b) => b as u8,
+                            None => 2 + kw(trim(arg), "DIAG") as u8,
+                        })
                     } else {
                         Cmd::ResNeg(v)
                     });

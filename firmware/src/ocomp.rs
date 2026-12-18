@@ -63,16 +63,20 @@ pub struct Ocomp {
     /// read yet (`fresh`; the ohm rows' R23 has ENAD1, bit 7, set).
     regs: [u8; 4],
     /// The last pair's ratiometric codes, the fixed-reference code at A.
-    ca: i32,
-    cb: i32,
-    va: i32,
+    pub ca: i32,
+    pub cb: i32,
+    pub va: i32,
+    /// The last fixed-reference code at B, and the dropped conversion of
+    /// each phase (A, B, VA, VB), for `RES:OCOM? DIAG`.
+    pub vb: i32,
+    pub sk: [i32; 4],
     pairs: u8,
     /// I_B / I_A; NaN until measured.
     pub rho: f32,
 }
 
 impl Ocomp {
-    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, cb: 0, va: 0, pairs: 0, rho: f32::NAN };
+    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, cb: 0, va: 0, vb: 0, sk: [0; 4], pairs: 0, rho: f32::NAN };
 
     /// The row was (re)written (Dmm::write_config): start over.
     #[inline(always)]
@@ -118,6 +122,7 @@ impl Ocomp {
     pub fn step(&mut self, code: i32) -> (Option<[u8; 4]>, Option<i32>) {
         self.n = self.n.saturating_add(1);
         if self.n <= SKIP {
+            self.sk[self.ph as usize & 3] = code;
             return (None, None);
         }
         match self.ph {
@@ -131,7 +136,7 @@ impl Ocomp {
                 if self.pairs >= RHO_EVERY || !self.rho.is_finite() {
                     self.pairs = 0;
                     // No rho yet: this pair's reading waits for it.
-                    let out = self.rho.is_finite().then(|| self.eff(self.ca, code));
+                    let out = if self.rho.is_finite() { Some(self.eff(self.ca, code)) } else { None };
                     (Some(self.enter(PH_VA)), out)
                 } else {
                     (Some(self.enter(PH_A)), Some(self.eff(self.ca, code)))
@@ -142,11 +147,12 @@ impl Ocomp {
                 (Some(self.enter(PH_VB)), None)
             }
             _ => {
+                self.vb = code;
                 let first = !self.rho.is_finite();
                 if let Some(r) = rho_of(self.ca, self.cb, self.va, code) {
                     self.rho = r;
                 }
-                let out = first.then(|| self.eff(self.ca, self.cb));
+                let out = if first { Some(self.eff(self.ca, self.cb)) } else { None };
                 (Some(self.enter(PH_A)), out)
             }
         }
@@ -164,14 +170,20 @@ impl Ocomp {
 }
 
 /// rho = (v_B / v_A) · (c_A / c_B), or None when a code is too small or
-/// clipped or the result is outside 0..0.6.
+/// clipped or the result is outside 0..0.6. (No closures here or in
+/// `step`: their generic instances would land in region B.)
 pub fn rho_of(ca: i32, cb: i32, va: i32, vb: i32) -> Option<f32> {
-    let ok = |c: i32| c.abs() >= RHO_MIN && c.abs() < CLIP;
-    if !(ok(ca) && ok(cb) && ok(va) && ok(vb)) {
+    if !(usable(ca) && usable(cb) && usable(va) && usable(vb)) {
         return None;
     }
     let r = (vb as f32 / va as f32) * (ca as f32 / cb as f32);
-    (r > 0.0 && r < 0.6).then_some(r)
+    if r > 0.0 && r < 0.6 { Some(r) } else { None }
+}
+
+/// A code rho may be taken from (`RHO_MIN` .. `CLIP`).
+fn usable(c: i32) -> bool {
+    let a = c.unsigned_abs();
+    a >= RHO_MIN as u32 && a < CLIP as u32
 }
 
 #[cfg(test)]

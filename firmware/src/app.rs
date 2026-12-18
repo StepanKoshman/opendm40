@@ -5119,15 +5119,24 @@ impl App {
     /// unknown).
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
-    fn scpi_ocomp(&mut self, clk: &mut Clock, v: Option<bool>, out: &mut crate::scpi::Scpi) -> bool {
+    fn scpi_ocomp(&mut self, clk: &mut Clock, v: u8, out: &mut crate::scpi::Scpi) -> bool {
         match v {
-            Some(on) => {
-                self.dmm.set_ocomp(clk, on);
+            0 | 1 => {
+                self.dmm.set_ocomp(clk, v == 1);
                 self.redraw = true;
                 false
             }
-            None => {
+            2 => {
                 out.put_bytes(if self.dmm.ocomp { b"1" } else { b"0" });
+                true
+            }
+            _ => {
+                let o = self.dmm.oc();
+                out.put_f32(o.rho);
+                for c in [o.ca, o.cb, o.va, o.vb, o.sk[0], o.sk[1], o.sk[2], o.sk[3]] {
+                    out.put_bytes(b",");
+                    out.put_f32(c as f32);
+                }
                 true
             }
         }

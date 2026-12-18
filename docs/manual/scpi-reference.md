@@ -374,7 +374,7 @@ Functions:
 | `[SENSe:]RESistance:RANGe:AUTO[?]` | as `VOLTage:RANGe:AUTO` | as `VOLTage:RANGe:AUTO?` | both |
 | `[SENSe:]RESistance:RESolution[?]` | as `VOLTage:RESolution` | as `VOLTage:RESolution?` | both |
 | `[SENSe:]RESistance:NEGative[?]` | `ON` or `OFF` (default): resistance readings below 0 shown, not 0 | `1` or `0` | both |
-| `[SENSe:]RESistance:OCOMpensated[?]` | `ON` or `OFF` (default): offset-compensated ohms on 60 Ω … 60 kΩ (two test currents per reading) | `1` or `0` | both |
+| `[SENSe:]RESistance:OCOMpensated[?]` | `ON` or `OFF` (default): offset-compensated ohms on 60 Ω … 60 kΩ (two test currents per reading) | `1` or `0`; `? DIAG`: `<rho>,<c_A>,<c_B>,<v_A>,<v_B>,<4 dropped>` (the last cycle's AD1 codes, [ocomp.md](../../firmware/docs/ocomp.md)) | both |
 | `[SENSe:]CAPacitance:RANGe[?]` | `<range>`, `AUTO` or `DEF` | the present range: `+6.000000E-06` | both |
 | `[SENSe:]CAPacitance:RANGe:AUTO[?]` | `ON`, `OFF` or `ONCE` | `1` or `0` | both |
 | `[SENSe:]FREQuency:RANGe[?]` | `AUTO` or `DEF` | the present range: `+6.000000E+03` | both |
