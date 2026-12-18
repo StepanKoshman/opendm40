@@ -1693,7 +1693,8 @@ shorter); a **Single** capture 44 032, from 100 ms/div 26 624:
 ### Display settings
 
 **MF > Display**: **Roll** on / off; **Hi-res** on / off; **Persist** OFF,
-MIN, 1S, INF, DPO, HOT; **Brightness** and **Grid** intensity; **GEN trace** on / off.
+MIN, 1S, INF, DPO, HOT; **Brightness** and **Grid** intensity; **Trace (GEN /
+REF)**: off, the GEN trace or the [reference trace](#reference-trace-ref).
 
 **Hi-res** draws the mean of the samples in each screen column instead of
 the band from their smallest to their largest: less noise on the trace, the
@@ -1735,7 +1736,7 @@ scope record is 14 K samples shorter (29 K; 44 220 on the slow timebases):
 the counts use the end of its memory. Roll and the other Persist settings
 have the whole record.
 
-**GEN trace** (or a tap on the **GEN** title) draws the generator's output
+**GEN** (**Trace**; or a tap on the **GEN** title) draws the generator's output
 in cyan (**Color** beside it, a tap: the next one) under CH1, on CH1's position and its own V/div (the **GEN** block's
 magnifiers; it starts at CH1's): computed from the generator's settings and
 timers, not measured (the trace is the ideal waveform; a probe on the output
@@ -1786,6 +1787,29 @@ While it is on, the edge trigger does not use the trigger hardware.
   too large**; repeat it with the probe disconnected or shorted. Your scope
   settings come back afterwards; **Zero calibrated** when done.
 - **Decode**: the [protocol decoder](#protocol-decoder).
+
+### Reference trace (REF)
+
+A stored CH1 waveform drawn in light grey to compare a live signal with.
+
+- **Take one**: hold the **RUN** key (1 s) or the run badge (top left). A
+  running scope stops, takes its full capture, the screen's part becomes the
+  REF and the whole capture is saved as with **Save CSV** (**REF =
+  SCOP005.DLG**); then it runs again. A stopped scope does the same with
+  what it shows. The **RUN** key now acts on release (a short press: RUN /
+  STOP as before).
+- **Show or hide**: **MF > Display**, **Trace (GEN / REF)**: **Off**, **GEN**
+  or **REF**; REF takes the GEN trace's place.
+- **Pick another**: tap **REF** while it is shown (or with none taken): the
+  [gallery](#the-gallery) opens; scope captures (`SCOPnnn`) have a **REF**
+  button in their viewer, which loads the whole capture and goes back to the
+  scope.
+
+REF is drawn in time from the trigger point on the current timebase and in
+volts on CH1's current V/div and position, so the same signal lies on it;
+it keeps 1000 points (the screen's samples averaged per point; a capture
+from the gallery: its whole record). It is kept until a restart. While REF
+is on the record is 1 K samples shorter than before (its memory).
 
 
 ![The Settings tab](img/scope-settings.png)
@@ -2591,8 +2615,10 @@ It needs the [overlay](#update) (the full update file).
 *The gallery.*
 
 - The grid shows six files per page, newest first: screenshots, then
-  recordings from the Record page (`LOGnnn`). Fast recordings, inrush
-  captures and scope captures are not shown; delete those from the computer
+  recordings from the Record page (`LOGnnn`), then scope captures
+  (`SCOPnnn`, Save CSV and [REF](#reference-trace-ref); their viewer's
+  **REF** button makes one the scope's reference trace). Fast recordings and
+  inrush captures are not shown; delete those from the computer
   ([PC can edit](#files-live-and-pc-can-edit)) or with `MMEM:DEL`. Each
   tile has a thumbnail (a small chart for a recording), the name and the
   size. The title bar shows the number of files and the free space.

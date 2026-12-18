@@ -22,6 +22,11 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **Scope reference trace (REF)** (owner): hold RUN (or the run badge)
+  to stop, take the screen as REF and save the capture (SCOPnnn); MF >
+  Display Trace Off / GEN / REF; the gallery shows scope captures and its
+  viewer's REF loads one. The RUN key acts on release in the scope. The
+  record is 1 K samples shorter (REF's memory).
 - **Ohm Null: three cells** (owner): a tap on Null steps 1 → 2 → 3 →
   off, a long press stores the shorted leads' resistance in the active
   cell (off: cell 1). The cells and the active one are kept.
