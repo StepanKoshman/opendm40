@@ -31,6 +31,12 @@
 //! (`IA_MIN`), else from the last one (shorted leads: Rx ~ 0, where it
 //! hardly matters), else none: no compensation.
 //!
+//! All codes of a reading, d_B and z come from one AD1 OSR (R22): the
+//! unchopped early one after a row write (OSR_EARLY, the first 2 s) has
+//! its own zero (device: z 1052 codes there, 34 at MED), and a z of the
+//! early OSR kept for the next 8 readings read 0.2 % high. An R22 change
+//! restarts the reading and measures d_B and z again.
+//!
 //! Pure part (no chip access): the phase plan and the arithmetic. The Dmm
 //! glue (dmm.rs `oc_step`) reads the row's registers once, writes the ones
 //! `step` returns and feeds the effective code to `poll_ohm`.
@@ -80,10 +86,14 @@ pub struct Ocomp {
     /// (v_A - z) / c_A; NaN until a pair with |c_A| >= IA_MIN.
     pub ia: f32,
     reads: u8,
+    /// R22 the codes were taken at.
+    osr: u8,
+    /// A reading waits for d_B and z.
+    wait: bool,
 }
 
 impl Ocomp {
-    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, va: 0, vb: 0, db: 0, z: 0, sk: [0; 5], ia: f32::NAN, reads: 0 };
+    pub const NEW: Ocomp = Ocomp { ph: PH_A, n: 0, regs: [0; 4], ca: 0, va: 0, vb: 0, db: 0, z: 0, sk: [0; 5], ia: f32::NAN, reads: 0, osr: 0, wait: false };
 
     /// The row was (re)written (Dmm::write_config): start over.
     #[inline(always)]
@@ -98,10 +108,12 @@ impl Ocomp {
     }
 
     /// Start on the row whose R23 / R24 / R28 / R31 are `regs` (A as
-    /// written; the conversion this came with is the dropped one).
-    pub fn begin(&mut self, regs: [u8; 4]) {
+    /// written; the conversion this came with, at R22 `osr`, is the dropped
+    /// one).
+    pub fn begin(&mut self, regs: [u8; 4], osr: u8) {
         *self = Ocomp::NEW;
         self.regs = regs;
+        self.osr = osr;
         self.n = 1;
     }
 
@@ -126,9 +138,18 @@ impl Ocomp {
         self.regs_of(ph)
     }
 
-    /// One AD1 result. `.0`: the registers to write (a phase ended);
-    /// `.1`: the effective code when a reading is complete.
-    pub fn step(&mut self, code: i32) -> (Option<[u8; 4]>, Option<i32>) {
+    /// One AD1 result, converted at R22 `osr`. `.0`: the registers to
+    /// write (a phase ended); `.1`: the effective code when a reading is
+    /// complete.
+    pub fn step(&mut self, code: i32, osr: u8) -> (Option<[u8; 4]>, Option<i32>) {
+        if osr != self.osr {
+            // Another OSR: this reading over, d_B and z again.
+            self.osr = osr;
+            self.db = 0;
+            self.reads = 0;
+            self.wait = false;
+            return (Some(self.enter(PH_A)), None);
+        }
         self.n = self.n.saturating_add(1);
         if self.n <= SKIP {
             self.sk[(self.ph as usize).min(4)] = code;
@@ -149,6 +170,7 @@ impl Ocomp {
                 if self.db == 0 || self.reads >= RHO_EVERY {
                     // The first reading waits for d_B and z.
                     self.reads = 0;
+                    self.wait = self.db == 0;
                     let out = if self.db != 0 { Some(self.eff()) } else { None };
                     (Some(self.enter(PH_DB)), out)
                 } else {
@@ -160,11 +182,9 @@ impl Ocomp {
                 (Some(self.enter(PH_Z)), None)
             }
             _ => {
-                let first = self.ia.is_nan() && self.z == 0 && self.reads == 0;
                 self.z = code;
-                // The reading that waited (`first` is only a hint: a second
-                // one in a row is harmless).
-                let out = if first { Some(self.eff()) } else { None };
+                let out = if self.wait { Some(self.eff()) } else { None };
+                self.wait = false;
                 (Some(self.enter(PH_A)), out)
             }
         }
@@ -216,10 +236,14 @@ mod tests {
     }
 
     fn feed(o: &mut Ocomp, c: [i32; 3]) -> Option<i32> {
+        feed_at(o, c, 0x16)
+    }
+
+    fn feed_at(o: &mut Ocomp, c: [i32; 3], osr: u8) -> Option<i32> {
         let mut out = None;
         for x in c {
-            o.step(0);
-            out = o.step(x).1;
+            o.step(0, osr);
+            out = o.step(x, osr).1;
         }
         out
     }
@@ -228,16 +252,16 @@ mod tests {
     fn plan_first_reading_waits_for_the_drop_and_zero() {
         let (ca, va, vb, db) = codes(114.5, 0.0, 0.81e-3, 36e-6, 1000.0, 300);
         let mut o = Ocomp::NEW;
-        o.begin(ROW);
-        assert_eq!(o.step(ca), (Some([0x83, 0x35, 0x31, 0xD2]), None));
-        o.step(0);
-        assert_eq!(o.step(va), (Some([0x83, 0x35, 0x31, 0xD7]), None));
-        o.step(0);
-        assert_eq!(o.step(vb), (Some([0x83, 0x11, 0x31, 0xD7]), None));
-        o.step(0);
-        assert_eq!(o.step(db), (Some([0x83, 0xB5, 0x31, 0xD7]), None));
-        o.step(0);
-        let (w, out) = o.step(300);
+        o.begin(ROW, 0x16);
+        assert_eq!(o.step(ca, 0x16), (Some([0x83, 0x35, 0x31, 0xD2]), None));
+        o.step(0, 0x16);
+        assert_eq!(o.step(va, 0x16), (Some([0x83, 0x35, 0x31, 0xD7]), None));
+        o.step(0, 0x16);
+        assert_eq!(o.step(vb, 0x16), (Some([0x83, 0x11, 0x31, 0xD7]), None));
+        o.step(0, 0x16);
+        assert_eq!(o.step(db, 0x16), (Some([0x83, 0xB5, 0x31, 0xD7]), None));
+        o.step(0, 0x16);
+        let (w, out) = o.step(300, 0x16);
         assert_eq!(w, Some(ROW));
         let got = out.unwrap();
         assert!((got - ca).abs() <= 3, "{got} {ca}");
@@ -255,22 +279,48 @@ mod tests {
                 for z in [0, 3000, -20000] {
                     let (ca, va, vb, db) = codes(rx, e, ia, ib, rref, z);
                     let mut o = Ocomp::NEW;
-                    o.begin(ROW);
+                    o.begin(ROW, 0x16);
                     o.n = 0; // (`feed` gives every phase its dropped conversion)
                     // A first reading with e = 0 sets ia (shorted leads keep
                     // the one before).
                     let (c0, v0, w0, _) = codes(rx.max(50.0), 0.0, ia, ib, rref, z);
                     feed(&mut o, [c0, v0, w0]);
-                    o.step(0);
-                    o.step(db);
-                    o.step(0);
-                    o.step(z);
+                    o.step(0, 0x16);
+                    o.step(db, 0x16);
+                    o.step(0, 0x16);
+                    o.step(z, 0x16);
                     let got = feed(&mut o, [ca, va, vb]).unwrap() as f32 * rref / K;
                     let want = rx;
                     assert!((got - want).abs() < 2e-4 * want + 2e-3, "rx {rx} e {e} z {z}: {got}");
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_osr_change_restarts_and_measures_the_zero_again() {
+        let (ca, va, vb, db) = codes(114.5, 0.0, 0.81e-3, 36e-6, 1000.0, 1052);
+        let mut o = Ocomp::NEW;
+        o.begin(ROW, 0x15);
+        o.n = 0;
+        assert!(feed_at(&mut o, [ca, va, vb], 0x15).is_none());
+        o.step(0, 0x15);
+        o.step(db, 0x15);
+        o.step(0, 0x15);
+        assert!(o.step(1052, 0x15).1.is_some());
+        o.step(0, 0x15);
+        o.step(ca, 0x15);
+        // R22 now the steady one: back to A, the drop and zero next.
+        assert_eq!(o.step(0, 0x16), (Some(ROW), None));
+        assert_eq!(o.db, 0);
+        let (ca, va, vb, db) = codes(114.5, 0.0, 0.81e-3, 36e-6, 1000.0, 30);
+        assert!(feed(&mut o, [ca, va, vb]).is_none());
+        o.step(0, 0x16);
+        o.step(db, 0x16);
+        o.step(0, 0x16);
+        let got = o.step(30, 0x16).1.unwrap();
+        assert!((got - ca).abs() <= 3, "{got} {ca}");
+        assert_eq!(o.z, 30);
     }
 
     #[test]
@@ -289,7 +339,7 @@ mod tests {
     #[test]
     fn registers_keep_sdio_and_the_variant_tap() {
         let mut o = Ocomp::NEW;
-        o.begin([0x83, 0x3D, 0x00, 0xD5]);
+        o.begin([0x83, 0x3D, 0x00, 0xD5], 0x16);
         assert_eq!(o.regs_of(PH_VB), [0x83, 0x3D, 0x31, 0xD7]);
         assert_eq!(o.regs_of(PH_DB), [0x83, 0x19, 0x31, 0xD7]);
         assert_eq!(o.regs_of(PH_Z), [0x83, 0xBD, 0x31, 0xD7]);

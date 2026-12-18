@@ -136,6 +136,15 @@ e / I_A = −0.73 Ω), v_A 565 343 → 561 886 and v_B 25 278 → 21 911 (both
 114.64 → 117.1 → 122.0 Ω. After letting go: c_B back to ~847 000 at
 v_B 24 991.
 
+859bd39 (the fixed-reference reading), 20 s blocks off / on, the junction
+in the fingers from ~85 s: off 114.65 → 113.89 .. 114.05 Ω warm, on
+114.85 .. 114.89 Ω cold and 114.86 Ω warm. The thermo-EMF is cancelled;
+the +0.2 Ω was z: the first z after enabling came from the early OSR's
+conversions (1052 codes, unchopped) and stayed for 8 readings (~19 s; a
+block was 20 s). With the z of the steady OSR (34 codes) the same run
+read 114.650 .. 114.656 Ω on, 114.65 off. Since then an R22 change
+restarts the reading and measures d_B and z again.
+
 To do with the fixed-reference reading:
 
 1. OCOMP off / on at room temperature: the two readings agree (within

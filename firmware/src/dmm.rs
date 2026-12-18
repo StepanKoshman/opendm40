@@ -4150,11 +4150,12 @@ impl Dmm {
     #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
     fn oc_step(&mut self, code: i32, now: u64) -> Option<i32> {
         self.wd_t = now;
+        let osr = hy::read1(0x22);
         if self.oc.fresh() {
-            self.oc.begin([hy::read1(0x23), hy::read1(0x24), hy::read1(0x28), hy::read1(0x31)]);
+            self.oc.begin([hy::read1(0x23), hy::read1(0x24), hy::read1(0x28), hy::read1(0x31)], osr);
             return None;
         }
-        let (w, out) = self.oc.step(code);
+        let (w, out) = self.oc.step(code, osr);
         if let Some([r23, r24, r28, r31]) = w {
             hy::write(0x23, &[r23 & !0x80]);
             hy::write(0x24, &[r24]);
