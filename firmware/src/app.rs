@@ -5132,8 +5132,10 @@ impl App {
             }
             _ => {
                 let o = self.dmm.oc();
-                out.put_f32(o.rho);
-                for c in [o.ca, o.cb, o.va, o.vb, o.sk[0], o.sk[1], o.sk[2], o.sk[3]] {
+                out.put_f32(o.rho());
+                out.put_bytes(b",");
+                out.put_f32(o.ia);
+                for c in [o.ca, o.va, o.vb, o.db, o.z, o.sk[0], o.sk[1], o.sk[2], o.sk[3], o.sk[4]] {
                     out.put_bytes(b",");
                     out.put_f32(c as f32);
                 }

@@ -230,8 +230,8 @@
 //!   [SENSe:]RESistance:OCOMpensated ON|OFF / ?   offset-compensated ohms
 //!     (ocomp.rs: two source levels per reading, a series thermo-EMF
 //!     cancelled) on 60 ohm .. 60 kohm; Resistor Settings "OCOMP",
-//!     persisted, default OFF. `? DIAG`: rho, then the AD1 codes c_A, c_B,
-//!     v_A, v_B and the dropped conversions of the four phases
+//!     persisted, default OFF. `? DIAG`: rho, ia, then the AD1 codes c_A,
+//!     v_A, v_B, d_B, z and the dropped conversions of the five phases
 //!   MEMory:STATe:RECall:AUTO ON|OFF / ?   Settings > Power "Mode Remember"
 //!     (the stock's switch; the header is the Keysight 34461A's "recall the
 //!     power-down state at power-on"): ON = a power-on continues the

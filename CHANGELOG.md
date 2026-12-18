@@ -14,7 +14,7 @@ section named after the tag as the release notes; how to cut a release:
   reading is taken at two test currents (the selected one and a small part of it),
   so a voltage in series with the resistor (thermo-EMF, the input offset)
   cancels; "OCOMP" after the test current on the multimeter page. A
-  reading takes 4 to 5 times as long. Device check of the method: a K
+  reading takes about 6 times as long. Device check of the method: a K
   thermocouple warmed in the hand shifted the ordinary reading by ~1 Ω, the
   two-current estimate of its voltage matched the 60 mV reading.
 - **Keep a received firmware file in the version list** (owner: the stock

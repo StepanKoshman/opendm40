@@ -648,7 +648,7 @@ or mA range, an overload moves the meter to the 10 A shunt and shows
   0.9 Ω. With OCOMP each reading is taken at two test currents, the selected
   one and a small part of it, and that voltage cancels. On 60 Ω … 60 kΩ; the
   multimeter page shows **OCOMP** after the test current there (on higher
-  ranges the reading is the ordinary one). A reading takes 4 to 5 times as
+  ranges the reading is the ordinary one). A reading takes about 6 times as
   long. It does not take off the leads' resistance (that is **Null**). Kept
   in the settings; over USB / Bluetooth `RES:OCOM ON|OFF`.
 
