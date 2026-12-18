@@ -9,6 +9,14 @@ section named after the tag as the release notes; how to cut a release:
 
 ### Added
 
+- **OCOMP: offset-compensated ohms** (owner, after the Keithley 2001):
+  Resistor Settings > OCOMP (SCPI `RES:OCOM ON|OFF`). On 60 Ω … 60 kΩ each
+  reading is taken at two test currents (the selected one and ~4 % of it),
+  so a voltage in series with the resistor (thermo-EMF, the input offset)
+  cancels; "OCOMP" after the test current on the multimeter page. A
+  reading takes 4 to 5 times as long. Device check of the method: a K
+  thermocouple warmed in the hand shifted the ordinary reading by ~1 Ω, the
+  two-current estimate of its voltage matched the 60 mV reading.
 - **Keep a received firmware file in the version list** (owner: the stock
   firmware on the disk, to go back without a computer). The USB disk's
   install question has **Keep** instead of No (with a valid overlay): the

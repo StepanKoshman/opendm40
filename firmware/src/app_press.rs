@@ -142,7 +142,7 @@ impl App {
             View::Range if self.dmm.pw.on => ui::pw::settings_press_rect(&self.dmm.pw_state(), t.row),
             View::Range => {
                 let b = self.dmm.button();
-                let sub = if b == Button::Ohm { self.dmm.ohm_var() } else { self.dmm.sub() };
+                let sub = if b == Button::Ohm { self.dmm.ohm_sub() } else { self.dmm.sub() };
                 ui::range_press_rect(b, t.row, self.range_sel(), sub)
             }
             v => ui::press_rect(v, t),
@@ -162,7 +162,7 @@ impl App {
             View::Range if self.dmm.pw.on => ui::pw::settings_press(&self.dmm.pw_state(), t.row, t.on),
             View::Range => {
                 let b = self.dmm.button();
-                let sub = if b == Button::Ohm { self.dmm.ohm_var() } else { self.dmm.sub() };
+                let sub = if b == Button::Ohm { self.dmm.ohm_sub() } else { self.dmm.sub() };
                 ui::range_press(b, t.row, self.range_sel(), sub, t.on);
             }
             _ => {

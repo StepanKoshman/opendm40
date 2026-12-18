@@ -374,6 +374,7 @@ Functions:
 | `[SENSe:]RESistance:RANGe:AUTO[?]` | as `VOLTage:RANGe:AUTO` | as `VOLTage:RANGe:AUTO?` | both |
 | `[SENSe:]RESistance:RESolution[?]` | as `VOLTage:RESolution` | as `VOLTage:RESolution?` | both |
 | `[SENSe:]RESistance:NEGative[?]` | `ON` or `OFF` (default): resistance readings below 0 shown, not 0 | `1` or `0` | both |
+| `[SENSe:]RESistance:OCOMpensated[?]` | `ON` or `OFF` (default): offset-compensated ohms on 60 Ω … 60 kΩ (two test currents per reading) | `1` or `0` | both |
 | `[SENSe:]CAPacitance:RANGe[?]` | `<range>`, `AUTO` or `DEF` | the present range: `+6.000000E-06` | both |
 | `[SENSe:]CAPacitance:RANGe:AUTO[?]` | `ON`, `OFF` or `ONCE` | `1` or `0` | both |
 | `[SENSe:]FREQuency:RANGe[?]` | `AUTO` or `DEF` | the present range: `+6.000000E+03` | both |
@@ -414,6 +415,12 @@ Functions:
   DC voltage, DC current and resistance; other functions keep their own
   timing. Stored.
 - `RESistance:NEGative` is Settings > Multimeter **Negative ohm**. Stored.
+- `RESistance:OCOMpensated` is **OCOMP** on the Resistor Settings page
+  ([manual](README.md#resistance)): each reading at the selected test
+  current and at about 4 % of it, so a voltage in series with the resistor
+  (thermoelectric voltages) cancels. 60 Ω … 60 kΩ only (on the other ranges
+  the setting stays, the reading is the ordinary one); a reading takes 4 to
+  5 times as long. Stored.
 
 ## Temperature
 
@@ -890,6 +897,7 @@ unless shown otherwise.
 | `DBG:DRAG` | `<x0>,<y0>,<x1>,<y1>,<ms>[,<hold ms>[,<jitter px>]]` | One-finger drag; the jitter wobbles the path sideways. | USB |
 | `DBG:KEY` | `<key 0..3>[,<hold ms>]` | Presses a side key: 0 MENU, 1 RUN, 2 AUTO, 3 MF. | USB |
 | `DBG:LCD?` | `<x>,<y>,<w>,<h>,<n>` | block: n raw display memory words | USB |
+| `DBG:OCOMp?` | | OCOMP's last reading pair: `<active 0 or 1>,<rho>,<R_A>,<R_B>,<R>`: rho = the second test current / the first, R_A the uncompensated reading, R_B the reading at the second current, R the compensated one (Ω; `+9.91E37` none) ([ocomp.md](../../firmware/docs/ocomp.md)) | USB |
 | `DBG:NTC?` | | The external NTC's last read: `<detected 0 or 1>,<PA3 sum of 8>,<VDD counts>,<C>` (`+9.9E37` none). ([External NTC](../../hw/README.md#external-ntc-sensor)) | USB |
 | `DBG:TE?` | | Per phase (TE off; TE on, mode 0; TE on, mode 1; `;` between): `<samples>`, then `<level changes>,<samples high>` for PA3, PB13, PC1, PC15. Blocks ~0.3 s. ([LCD, TE](../../hw/README.md#lcd)) | USB |
 | `DBG:SCANLINE?` | | The panel's Get Scanline (0x45) and the pressed-feedback sync (it waits until the refresh scan has left the box): `<cal>,<lines>,<frame us>,<dir>,<sync>,<last box us>,<ns/px>,<last wait us>,<line at that write>,<window found>,<raw dummy>,<raw hi>,<raw lo>;` then 24 samples 1 ms apart, `<us>:<line>`. `<cal>` 1: the line moves (frame measured), 2: it does not (no sync). Blocks up to ~90 ms. | USB |

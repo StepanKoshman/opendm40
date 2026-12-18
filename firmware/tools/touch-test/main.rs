@@ -996,7 +996,7 @@ fn hit_tests(ck: &mut Ck) {
             want.extend([100, 101, 103, 106]); // DC / AC / AC+DC / AUTO (AC/DC)
         }
         if b == dmm::Button::Ohm {
-            want.extend([100, 101]); // 0.90 mA / 0.28 mA ON
+            want.extend([100, 101, 109]); // 0.90 mA / 0.28 mA ON / OCOMP
         }
         page(ck, &format!("range {n} items"), &hit, &|b| b.y0 >= 40, &want);
     }

@@ -227,6 +227,10 @@
 //!     (shorted leads: the internal offset, a few tens of mohm) instead of
 //!     clamped at 0 as the stock; Settings > Multimeter "Negative ohm", persisted,
 //!     default OFF
+//!   [SENSe:]RESistance:OCOMpensated ON|OFF / ?   offset-compensated ohms
+//!     (ocomp.rs: two source levels per reading, a series thermo-EMF
+//!     cancelled) on 60 ohm .. 60 kohm; Resistor Settings "OCOMP",
+//!     persisted, default OFF
 //!   MEMory:STATe:RECall:AUTO ON|OFF / ?   Settings > Power "Mode Remember"
 //!     (the stock's switch; the header is the Keysight 34461A's "recall the
 //!     power-down state at power-on"): ON = a power-on continues the
@@ -584,6 +588,9 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///   DBG:PING? [ms]          uptime_ms,flags,keepalive_left_ms (extends keepalive;
 ///                           keepalive_left 4294967295 = no limit, see
 ///                           keepalive_left)
+///   DBG:OCOMp?              OCOMP's last pair (Dmm::ocomp_diag): active 0|1,
+///                           rho, R_A (the uncompensated reading), R_B, R
+///                           (ohm; 9.91E37 = none)
 ///   DBG:OHM6 g,off,skip,keep,leak | DBG:OHM6?  600 Mohm range tuning (RAM
 ///                           only, dmm::Ohm600): Rref gain, offset uV subtracted
 ///                           from Vfb - Vx, conversions dropped / kept per phase,
@@ -1125,6 +1132,11 @@ pub enum Cmd {
     /// [SENSe:]RESistance:NEGative ON|OFF / ?: ohm readings below 0
     /// (Settings > Multimeter "Negative ohm", Dmm::ohm_neg).
     ResNeg(Option<bool>),
+    /// [SENSe:]RESistance:OCOMpensated ON|OFF / ?: offset-compensated ohms
+    /// (Resistor Settings "OCOMP", Dmm::ocomp, ocomp.rs).
+    ResOcomp(Option<bool>),
+    /// DBG:OCOMp?: the last OCOMP pair (Dmm::ocomp_diag).
+    DbgOcomp,
     /// MEMory:STATe:RECall:AUTO ON|OFF / ?: Settings > Power "Mode Remember".
     ModeRemember(Option<bool>),
     /// [SENSe:]<f>:RANGe[:AUTO] / <f>:RESolution (`range_cmd`): the
@@ -2544,6 +2556,7 @@ impl Scpi {
                     }
                 }
                 _ if p0 == b"DBG" && query && parts.get(1).is_some_and(|p| kw(p, "SENTinel")) && parts.get(2).is_some_and(|p| kw(p, "LOG")) => out = Out::Instr(Cmd::DbgSentLog),
+                _ if p0 == b"DBG" && query && parts.len() == 2 && kw(parts[1], "OCOMp") => out = Out::Instr(Cmd::DbgOcomp),
                 #[cfg(feature = "dbg-sent")]
                 _ if p0 == b"DBG" && query && parts.get(1).is_some_and(|p| kw(p, "SENTinel")) && parts.get(2).is_some_and(|p| kw(p, "REG")) => out = Out::Instr(Cmd::DbgSentReg),
                 #[cfg(feature = "dbg-src")]
@@ -3155,13 +3168,13 @@ impl Scpi {
                 _ if kw(p0, "FETCh") && query && parts.len() == 2 && kw(parts[1], "BURDen") => {
                     out = Out::Instr(Cmd::FetchBurden)
                 }
-                // DISPlay:BURDen, [SENSe:]RESistance:NEGative,
-                // MEMory:STATe:RECall:AUTO: ON|OFF / ?.
+                // DISPlay:BURDen, [SENSe:]RESistance:NEGative /
+                // :OCOMpensated, MEMory:STATe:RECall:AUTO: ON|OFF / ?.
                 _ if (kw(p0, "DISPlay") && parts.len() == 2 && kw(parts[1], "BURDen"))
                     || (kw(p0, "MEMory") && parts.len() == 4 && kw(parts[1], "STATe") && kw(parts[2], "RECall") && kw(parts[3], "AUTO"))
                     || {
                         let r = if kw(p0, "SENSe") { &parts[1..] } else { parts };
-                        r.len() == 2 && kw(r[0], "RESistance") && kw(r[1], "NEGative")
+                        r.len() == 2 && kw(r[0], "RESistance") && (kw(r[1], "NEGative") || kw(r[1], "OCOMpensated"))
                     } =>
                 {
                     let v = if query {
@@ -3179,6 +3192,8 @@ impl Scpi {
                         Cmd::DispBurden(v)
                     } else if kw(p0, "MEMory") {
                         Cmd::ModeRemember(v)
+                    } else if kw(parts[parts.len() - 1], "OCOMpensated") {
+                        Cmd::ResOcomp(v)
                     } else {
                         Cmd::ResNeg(v)
                     });

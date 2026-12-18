@@ -84,6 +84,10 @@ mod src {
     }
 }
 use pw::Pw;
+/// OCOMP (offset-compensated ohms): the phase plan and the arithmetic;
+/// the glue is `Dmm::oc_step`.
+#[path = "ocomp.rs"]
+pub mod ocomp;
 
 const GPIOA: u32 = 0x4002_0000;
 const GPIOC: u32 = 0x4002_0800;
@@ -2302,6 +2306,11 @@ pub struct Dmm {
     ohm_raw: f32,
     /// The experimental 600 Mohm range (r7, `poll_ohm600`).
     pub o6: Ohm600,
+    /// OCOMP (Resistor Settings "OCOMP", SCPI RES:OCOM; persist p[68] bit
+    /// 15): two source levels per reading on r0..r3 (`ocomp_active`,
+    /// ocomp.rs).
+    pub ocomp: bool,
+    oc: ocomp::Ocomp,
 }
 
 /// Fuse check (`Dmm::fuse_start`): what to go back to, start time, ohm
@@ -2953,6 +2962,8 @@ impl Dmm {
             null_sel: 0,
             ohm_raw: f32::NAN,
             o6: Ohm600::NEW,
+            ocomp: false,
+            oc: ocomp::Ocomp::NEW,
         }
     }
 
@@ -3010,6 +3021,12 @@ impl Dmm {
 
     pub fn ohm_var(&self) -> u8 {
         self.ohm_var
+    }
+
+    /// The Resistor Settings page's `sub`: the variant (bit 0), OCOMP on
+    /// (bit 1).
+    pub fn ohm_sub(&self) -> u8 {
+        self.ohm_var | (self.ocomp as u8) << 1
     }
 
     /// The buttons' last sub-modes (`submem`), for the settings record.
@@ -3259,6 +3276,7 @@ impl Dmm {
         let src_row = src::row(m, r);
         let cfg = src_row.as_ref().unwrap_or(cfg);
         self.avg.reset();
+        self.oc.restart();
         self.t_rd = None;
         self.t_conv = None;
         self.ac_over_until = 0;
@@ -4095,6 +4113,68 @@ impl Dmm {
     /// The ohm null in ohm (0 = off; `ohm_null` field).
     pub fn ohm_null(&self) -> f32 {
         self.ohm_null
+    }
+
+    /// OCOMP runs: on, ohm r0..r3 (not 600 Mohm, whose own two phases
+    /// already take the jack and FB apart; not the higher ranges, whose
+    /// nodes settle slowly), not during the fuse check.
+    #[inline(always)]
+    pub fn ocomp_active(&self) -> bool {
+        self.ocomp && self.mode == 10 && (0..=3).contains(&self.range) && self.fuse_job.is_none()
+    }
+
+    /// OCOMP on / off (the row is written again: the stock tap back).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap / SCPI
+    pub fn set_ocomp(&mut self, clk: &mut Clock, on: bool) {
+        if self.ocomp == on {
+            return;
+        }
+        self.ocomp = on;
+        if self.mode == 10 && !is_ohm600(self.mode, self.range) && !src::active() {
+            let r = self.range.clamp(if self.manual { 0 } else { self.ohm_auto_floor() }, 6);
+            self.set(clk, 10, r, 300);
+        }
+    }
+
+    /// One AD1 result in OCOMP (`poll_ohm`): the phase registers written
+    /// as `Ocomp` asks (R23 with ENAD1 off first, then back on: AD1
+    /// restarts), the compensated code when a pair is complete. The first
+    /// conversion after a row write starts the plan (the row's registers
+    /// read back as the chip has them). Each conversion feeds the
+    /// watchdog: the phases between give no reading.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: ohm only, never during an AD2 stream (the bus is the ISR's then)
+    fn oc_step(&mut self, code: i32, now: u64) -> Option<i32> {
+        self.wd_t = now;
+        let (w, out) = if self.oc.fresh() {
+            let regs = [0x23, 0x24, 0x28, 0x31].map(hy::read1);
+            (Some(self.oc.begin(regs)), None)
+        } else {
+            self.oc.step(code)
+        };
+        if let Some([r23, r24, r28, r31]) = w {
+            hy::write(0x23, &[r23 & !0x80]);
+            hy::write(0x24, &[r24]);
+            hy::write(0x28, &[r28]);
+            hy::write(0x31, &[r31]);
+            hy::write(0x23, &[r23]);
+        }
+        out
+    }
+
+    /// DBG:OCOMp?: active, rho, then the last pair as ohms: A (the stock
+    /// reading of this pair), B, compensated; NaN where not known.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: one SCPI query
+    pub fn ocomp_diag(&self) -> (bool, [f32; 4]) {
+        let r = self.range.clamp(0, 6) as usize;
+        let g = ohm_row_gain(r, cal(0x124 + 4 * r as u32, 1.0), cal(0x128, 1.0), cal(0x24, 1.0), cal(0x28, 1.0)) * OHM_RREF[r] / 0.9 / AD1_DIV;
+        let k0 = cal(0x144, 0.0);
+        let ohm = |c: i32| if c == 0 { f32::NAN } else { (c.unsigned_abs() as f32 * g - k0) * 1e3 };
+        let (a, b) = self.oc.last;
+        let on = self.ocomp_active();
+        (on, [self.oc.rho, ohm(a), ohm(b), if a == 0 { f32::NAN } else { ohm(self.oc.eff(a, b)) }])
     }
 
     /// The null cells (ohm, 0 = empty) and the active one (1..3, 0 = off).
@@ -6302,6 +6382,9 @@ impl Dmm {
         if self.r22_drop_one() {
             return None;
         }
+        // OCOMP: an A / B pair's compensated code; none from the phases
+        // between (ocomp.rs).
+        let ad1 = if self.ocomp_active() { self.oc_step(ad1, now)? } else { ad1 };
         // Autorange r0..r6, r1..r6 with the "ON" variant (`ohm_auto_floor`).
         let r = self.range.clamp(0, 6) as usize;
         let r22 = hy::read1(0x22);

@@ -342,8 +342,11 @@ pub struct DmmView {
     /// The ohm null is on (Dmm::ohm_null; set by the app before
     /// `draw_static`): "NULL" after the ohm test current.
     pub ohm_null: bool,
+    /// OCOMP is on (Dmm::ocomp; set by the app before `draw_static`):
+    /// "OCOMP" after the test current on r0..r3, where it runs.
+    pub ohm_ocomp: bool,
     /// Test current label as last drawn: ohm range | variant << 3 | null <<
-    /// 6, 0x10
+    /// 6 | OCOMP << 7, 0x10
     /// diode, 255 = none drawn, 254 = to redraw / clear (after `invalidate`, or partly
     /// cleared).
     last_iohm: u8,
@@ -698,6 +701,7 @@ impl DmmView {
             pwc: pw::PwCache::new(),
             ohm_on: false,
             ohm_null: false,
+            ohm_ocomp: false,
             last_iohm: 254,
             ol_word: false,
             acc: Some(Acc { model: 2, tc: true }),
@@ -1106,7 +1110,7 @@ impl DmmView {
         // aux1 clear below and the unit change above mark it for a redraw).
         let ik = match r.mode {
             _ if band => 255,
-            10 if aux[0].is_none() && !self.power => r.range.clamp(0, 7) as u8 | (self.ohm_on as u8) << 3 | (self.ohm_null as u8) << 6,
+            10 if aux[0].is_none() && !self.power => r.range.clamp(0, 7) as u8 | (self.ohm_on as u8) << 3 | (self.ohm_null as u8) << 6 | ((self.ohm_ocomp && r.range <= 3) as u8) << 7,
             12 if aux[0].is_none() && !self.power => 0x10,
             13 if !self.power => match r.aux2 {
                 Some(v) if v.unit == crate::dmm::CAP_CHG_UNIT => 0x21,
@@ -1266,7 +1270,7 @@ impl DmmView {
             cap_discharge_label(r.aux2.map_or(0.0, |v| v.v), ik == 0x21, self.last_iohm != ik);
             self.last_iohm = ik;
         } else if ik != 255 && self.last_iohm != ik {
-            test_current_label(r.mode, r.range, self.ohm_on, self.ohm_null);
+            test_current_label(r.mode, r.range, self.ohm_on, ik >> 6);
             self.last_iohm = ik;
         }
         // The phase is part of the key only while it alternates: no
@@ -1345,9 +1349,9 @@ fn ol_word(r: sf::Rect, c: Color) {
     sf::label(sf::F14, r, "Overflow", c, BG, 2, 1);
 }
 
-/// The test current label's box: the aux1 slot's left part (the burden
-/// caption's place in the A functions).
-const OHM_I_RECT: sf::Rect = rect(8, 36, 120, 30);
+/// The test current label's box: the aux1 slot, to the aux2 tag (231; the
+/// burden caption's place in the A functions).
+const OHM_I_RECT: sf::Rect = rect(8, 36, 223, 30);
 /// The capacitance discharge line: the aux1 slot, to the aux2 tag (231).
 const CAP_DIS_RECT: sf::Rect = rect(8, 36, 223, 30);
 
@@ -1380,10 +1384,11 @@ pub fn cap_discharge_label(v: f32, clamp: bool, full: bool) {
 /// "I 0.90 mA": the test current of `mode` (dmm::test_current): ohm, the
 /// measured short-circuit current of range `range` in the variant `on`
 /// (none on 60 M: the box is cleared); continuity / diode, the source current (measured, continuity negative). Two significant digits, DIM F14 (small: a
-/// property of the function, not a reading). `null`: the ohm null is on
-/// (r0..r6): "NULL" after it, in the reading's colour.
+/// property of the function, not a reading). `tags` bit 0: the ohm null is
+/// on (r0..r6): "NULL" after it, in the reading's colour; bit 1: OCOMP runs
+/// (r0..r3): "OCOMP" after that.
 #[inline(never)] // .cold (link-native.x): drawn on a function / range / variant change only
-fn test_current_label(mode: u8, range: i8, on: bool, null: bool) {
+fn test_current_label(mode: u8, range: i8, on: bool, tags: u8) {
     let Some(i) = crate::dmm::test_current(mode, range, on as u8) else {
         // No value (60 M): clear the box, a range change from 6 M left the
         // 6 M label (device check 2f56ff9).
@@ -1402,8 +1407,13 @@ fn test_current_label(mode: u8, range: i8, on: bool, null: bool) {
     // The experimental 600 Mohm says so, in the reading's colour.
     let exp = crate::dmm::is_ohm600(mode, range);
     let w = small_num(OHM_I_RECT, if exp { "EXP  I " } else { "I " }, v, if v.abs() < 1.0 { 2 } else if v.abs() < 10.0 { 1 } else { 0 }, u, if exp { VALUE } else { DIM }, 1);
-    if null && mode == 10 && !exp {
-        sf::label(sf::F14, rect(OHM_I_RECT.x + w + 12, OHM_I_RECT.y, OHM_I_RECT.w - w - 12, OHM_I_RECT.h), "NULL", VALUE, BG, 1, 1);
+    let t = if mode != 10 || exp {
+        ""
+    } else {
+        ["", "NULL", "OCOMP", "NULL  OCOMP"][tags as usize & 3]
+    };
+    if !t.is_empty() {
+        sf::label(sf::F14, rect(OHM_I_RECT.x + w + 12, OHM_I_RECT.y, OHM_I_RECT.w - w - 12, OHM_I_RECT.h), t, VALUE, BG, 1, 1);
     }
 }
 
@@ -1878,10 +1888,11 @@ pub fn range_page(b: Button, sel: Option<usize>, sub: u8, note: Option<(&str, bo
     } else if b == Button::Ohm {
         // The stock's second ohm mode (m+8, toggled by a second tap on the
         // ohm button; "ON" tag on the button): the p8set rows, a lower test
-        // current for in-circuit measurements. `sub` = Dmm::ohm_var here.
-        for (i, name) in OHM_VARS.iter().enumerate() {
-            let c = if i as u8 == sub { SEL } else { 0x2966 };
-            let r = rect([8, 244][i], 182, 228, 38);
+        // current for in-circuit measurements; then OCOMP, a toggle.
+        // `sub` = Dmm::ohm_sub here (variant, OCOMP << 1).
+        for (i, name) in OHM_BTNS.iter().enumerate() {
+            let c = if ohm_btn_on(i, sub) { SEL } else { 0x2966 };
+            let r = ohm_btn_rect(i);
             sf::rbox(r, 6, c, BG);
             sf::glyphs(sf::TEXT22, r, name, STATUS_FG, c, 8, 0);
         }
@@ -2070,6 +2081,19 @@ pub fn wave_hit(x: u16, y: u16) -> bool {
 /// Labelled with the variant's short-circuit test current on the 600 ohm
 /// range (dmm::OHM_ISC r1, measured); "ON" = the button's stock tag.
 pub const OHM_VARS: [&str; 2] = ["0.90 mA", "0.28 mA ON"];
+/// The Resistor Settings page's source row: the two variants, OCOMP
+/// (Dmm::ocomp, ocomp.rs).
+const OHM_BTNS: [&str; 3] = [OHM_VARS[0], OHM_VARS[1], "OCOMP"];
+
+/// Box of `OHM_BTNS[i]`: three columns of the grid's width, row 182.
+fn ohm_btn_rect(i: usize) -> sf::Rect {
+    rect(8 + i as i16 * 155, 182, 150, 38)
+}
+
+/// `OHM_BTNS[i]` selected for `sub` (Dmm::ohm_sub).
+fn ohm_btn_on(i: usize, sub: u8) -> bool {
+    if i == 2 { sub & 2 != 0 } else { i as u8 == sub & 1 }
+}
 
 /// `range_press` targets besides the range items (0..): RP_ERR + the Err
 /// code of `range_hit`, the Wave and Inrush buttons.
@@ -2103,7 +2127,10 @@ fn range_press_item(b: Button, t: u8, sel: Option<usize>, sub: u8) -> Option<(sf
         RP_INRUSH => (INRUSH_BTN, "Inrush", false),
         i if (i as usize) < items.len() => (range_rect(i as usize), items[i as usize].0, sel == Some(i as usize)),
         RP_ERR.. => match (t - RP_ERR, b) {
-            (k @ 0..=1, Button::Ohm) => (rect([8, 244][k as usize], 182, 228, 38), OHM_VARS[k as usize], k == sub),
+            (k @ (0 | 1 | 9), Button::Ohm) => {
+                let i = (k as usize).min(2);
+                (ohm_btn_rect(i), OHM_BTNS[i], ohm_btn_on(i, sub))
+            }
             (k @ (0 | 1 | 3 | 6), Button::Volt | Button::Amp) => {
                 let i = match k {
                     3 => 2,
@@ -2125,7 +2152,8 @@ fn range_press_item(b: Button, t: u8, sel: Option<usize>, sub: u8) -> Option<(sf
 
 /// Range page touch: Ok(item index) / Err(0 DC, 1 AC, 3 AC+DC, 2 OK, 4
 /// Limits, 7 Record, 5 Fuse check (A only)); ohm: Err(0 / 1) = the OHM_VARS
-/// buttons, while `ohm_vars_shown(sel)`, Err(8) = Null (`NULL_BTN`).
+/// buttons, Err(9) = OCOMP, while `ohm_vars_shown(sel)`, Err(8) = Null
+/// (`NULL_BTN`).
 pub fn range_hit(b: Button, sel: Option<usize>, x: u16, y: u16) -> Option<Result<usize, u8>> {
     let (x, y) = (x as i16, y as i16);
     for i in 0..range_items(b).len() {
@@ -2136,7 +2164,8 @@ pub fn range_hit(b: Button, sel: Option<usize>, x: u16, y: u16) -> Option<Result
         }
     }
     if (179..223).contains(&y) && b == Button::Ohm && ohm_vars_shown(sel) {
-        return Some(Err(if x < 240 { 0 } else { 1 }));
+        // Three columns (`ohm_btn_rect`), the 5 px gaps split.
+        return Some(Err([0, 1, 9][((x.max(8) - 8 + 2) / 155).min(2) as usize]));
     }
     if (179..223).contains(&y) && matches!(b, Button::Volt | Button::Amp) {
         // Coupling row (cpl_rect): DC / AC / AC+DC / AUTO -> Err 0 / 1 / 3 /

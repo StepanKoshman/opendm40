@@ -3647,6 +3647,13 @@ fn main() {
         ui::ohm_null_button(([0.123, 0.0, 10.0], 3));
         ck.check_opts("range/ohm-null-3", &page_regions, false);
         save(&out, "m07d-range-ohm-null-3");
+        // OCOMP on (owner 2026-12-18), with the "ON" variant: the source
+        // row's third button.
+        host::reset(0);
+        ui::range_page(Button::Ohm, Some(7), 3, None);
+        ui::ohm_null_button(([0.123, 0.0, 0.0], 1));
+        ck.check_opts("range/ohm-ocomp", &page_regions, false);
+        save(&out, "m07e-range-ohm-ocomp");
         host::reset(0);
         ui::range_page(Button::Ohm, Some(7), 0, None);
         ui::ohm_null_button(([0.123, 0.0, 10.0], 2));
@@ -3724,6 +3731,22 @@ fn main() {
             if !on {
                 save(&out, "d06b-dmm-ohm-null");
             }
+        }
+        // OCOMP: "OCOMP" after NULL (the widest tags: the "ON" variant's
+        // current, null on), and alone; none on 600 kohm (r4: not run).
+        for (on, null, range, name) in [(true, true, 1i8, "d06c-dmm-ohm-ocomp"), (false, false, 3, "d06d-dmm-ohm-ocomp-60k"), (false, true, 4, "d06e-dmm-ohm-ocomp-600k")] {
+            host::reset(0);
+            let (r, _) = find("ohm_k");
+            let r = Reading { range, ..r };
+            let mut dv = ui::DmmView::new();
+            dv.label = None;
+            dv.ohm_null = null;
+            dv.ohm_ocomp = true;
+            dv.draw_static(Button::Ohm, r.mode, false, on);
+            dv.reading(&r, 0, 0);
+            ui::status_right(&status(0));
+            ck.check(&format!("dmm-ohm-ocomp/{name}"), &dmm_page_regions);
+            save(&out, name);
         }
         // ui-review #13: the stock >= 30 V red value (230 V AC).
         host::reset(0);

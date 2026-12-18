@@ -946,6 +946,7 @@ impl App {
     fn draw_state(&mut self) {
         self.dmm_view.label = self.t_label();
         self.dmm_view.ohm_null = self.dmm.ohm_null() > 0.0;
+        self.dmm_view.ohm_ocomp = self.dmm.ocomp;
         self.auto_drawn = if self.dmm.cpl_auto() { self.dmm.shown_mode() } else { 255 };
         ui::set_cpl_auto(self.dmm.cpl_auto());
         ui::set_sub_mem(self.dmm.sub_mem());
@@ -1019,7 +1020,7 @@ impl App {
                 let note = (b == Button::Volt).then(|| {
                     if self.dmm.mv_auto_warn() { (dmm::MV_AUTO_WARN, true) } else { ("AUTO+ recommended: never steps to mV", false) }
                 });
-                let sub = if b == Button::Ohm { self.dmm.ohm_var() } else { self.dmm.sub() };
+                let sub = if b == Button::Ohm { self.dmm.ohm_sub() } else { self.dmm.sub() };
                 ui::range_page(b, sel, sub, note);
                 if app_wave::WAVE_BUILD && matches!(b, Button::Volt | Button::Amp) {
                     ui::wave_button();
@@ -2524,7 +2525,7 @@ impl App {
         p[11] |= mohm(0) << 16;
         p[crate::persist::W_NULL] = mohm(1) | mohm(2) << 16;
         // (bits 8..14: the scope statistics' window, scope_stat.rs)
-        p[crate::persist::W_NULL + 1] = crate::persist::NULL_TAG << 24 | sel as u32 | (crate::scope_stat::len() as u32) << 8;
+        p[crate::persist::W_NULL + 1] = crate::persist::NULL_TAG << 24 | sel as u32 | (crate::scope_stat::len() as u32) << 8 | (self.dmm.ocomp as u32) << 15;
         self.sp_persist_ext(&mut p[crate::persist::W_SCOPE_EXT..]);
         // FR-05 rate + smoothing, UF-21 "V autorange flag is trusted" bit.
         let w = self.pw_words();
@@ -2658,6 +2659,7 @@ impl App {
         if tagged && sl >= 2 {
             crate::scope_stat::set_len(sl);
         }
+        self.dmm.ocomp = tagged && p[wn + 1] & 1 << 15 != 0;
         // FR-05 rate / smoothing; UF-21: a V autorange stored before the
         // AUTO+ default (no "trusted" bit in W_DMM_EXT) restores as AUTO+.
         let ext = crate::meter::ext_settings(p[crate::persist::W_DMM_EXT]);
@@ -4255,6 +4257,10 @@ impl App {
                         self.ohm_null_tap(now, false);
                         self.redraw = true;
                     }
+                    Some(Err(9)) if b == Button::Ohm => {
+                        self.dmm.set_ocomp(clk, !self.dmm.ocomp);
+                        self.redraw = true;
+                    }
                     Some(Err(k @ 0..=1)) if b == Button::Ohm => {
                         if k != self.dmm.ohm_var() {
                             self.dmm.set_ohm_var(clk, k);
@@ -5108,6 +5114,34 @@ impl App {
         }
     }
 
+    /// RES:OCOM ON|OFF / ? and DBG:OCOMp? (scpi_dmm): true = a reply was
+    /// put. Region C.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn scpi_ocomp(&mut self, clk: &mut Clock, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> bool {
+        use crate::scpi::Cmd as C;
+        match cmd {
+            C::ResOcomp(Some(on)) => {
+                self.dmm.set_ocomp(clk, on);
+                self.redraw = true;
+                false
+            }
+            C::ResOcomp(None) => {
+                out.put_bytes(if self.dmm.ocomp { b"1" } else { b"0" });
+                true
+            }
+            _ => {
+                let (on, v) = self.dmm.ocomp_diag();
+                out.put_bytes(if on { b"1" } else { b"0" });
+                for x in v {
+                    out.put_bytes(b",");
+                    out.put_f32(if x.is_finite() { x } else { 9.91e37 });
+                }
+                true
+            }
+        }
+    }
+
     /// The TCORrection commands (scpi_dmm): true = a reply was put. Region
     /// C, as their parser (scpi.rs tcor_cmd) already is.
     #[inline(never)]
@@ -5222,6 +5256,7 @@ impl App {
                 }
             },
             c @ (C::Tcor(_) | C::TcorCoef(..) | C::TcorT0(_) | C::TcorTemp | C::TcorNtc | C::TcorAll) => self.scpi_tcor(c, out, now),
+            c @ (C::ResOcomp(_) | C::DbgOcomp) => self.scpi_ocomp(clk, c, out),
             C::TempUnit(Some(f)) => {
                 self.set_temp_f(f);
                 false
