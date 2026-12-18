@@ -98,7 +98,8 @@ impl Results {
 /// One trace for `inter`: peak-to-peak (its unit) and the first rising
 /// crossing of its middle (fractional index; armed below a quarter of the
 /// span, so noise on a level does not count).
-pub fn edge<F: Fn(usize) -> f32>(n: usize, f: F) -> (f32, Option<f32>) {
+#[inline(never)]
+pub fn edge(n: usize, f: &dyn Fn(usize) -> f32) -> (f32, Option<f32>) {
     if n < 4 {
         return (f32::NAN, None);
     }

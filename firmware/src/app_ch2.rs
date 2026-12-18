@@ -306,7 +306,6 @@ impl App {
     /// samples of a window: a decimated one), from the frame's start.
     #[inline(never)]
     pub(super) fn meas_inter(&mut self, f: &scope::Frame) {
-        use crate::pack10::Src;
         let sel = &self.meas_sel[..self.meas_n];
         let (want2, wantr) = (sel.iter().any(|&s| crate::scope_meas::is_inter(s) && !crate::scope_meas::is_ch2(s)), sel.iter().any(|&s| crate::scope_meas::is_inter(s) && crate::scope_meas::is_ch2(s)));
         let n = f.data.len();
@@ -315,7 +314,7 @@ impl App {
         }
         let fs = f.fs as f32;
         let step = (n / 4000).max(1);
-        let (ppa, ia) = crate::scope_meas::edge(n / step, |i| f.data.at(i * step) as f32);
+        let (ppa, ia) = crate::scope_meas::edge(n / step, &|i| f.data.at(i * step) as f32);
         let v_k = (self.scope.volts(1.0) - self.scope.volts(0.0)).abs();
         let ppa = ppa * v_k;
         let ta = ia.map(|x| x * step as f32 / fs);
@@ -330,7 +329,7 @@ impl App {
                     let (src, _, vk2) = st.meas_src(a, b);
                     let m = src.len();
                     let s2 = (m / 4000).max(1);
-                    let (pp, ib) = crate::scope_meas::edge(m / s2, |i| src.at(i * s2) as f32);
+                    let (pp, ib) = crate::scope_meas::edge(m / s2, &|i| src.at(i * s2) as f32);
                     let o = &mut self.meas_res.v[20..23];
                     crate::scope_meas::inter(ta, ib.map(|x| x * s2 as f32 / st.fs()), per, o);
                     o[2] = db(pp * vk2.abs());
@@ -346,7 +345,7 @@ impl App {
                 let pa = ((ts - r.t0) / r.dt).max(0.0) as usize;
                 let pb = (((ts + n as f32 / fs - r.t0) / r.dt).max(0.0) as usize).min(r.n as usize);
                 if pb > pa + 4 {
-                    let (pp, ib) = crate::scope_meas::edge(pb - pa, |i| r.v[pa + i] as f32);
+                    let (pp, ib) = crate::scope_meas::edge(pb - pa, &|i| r.v[pa + i] as f32);
                     let tb = ib.map(|x| (pa as f32 + x) * r.dt + r.t0 - ts);
                     let o = &mut self.meas_res2.v[20..23];
                     crate::scope_meas::inter(ta, tb, per, o);

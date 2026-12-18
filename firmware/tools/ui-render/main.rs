@@ -94,6 +94,9 @@ mod scope_dpo;
 #[path = "../../src/scope_ref.rs"]
 #[allow(dead_code)]
 mod scope_ref;
+#[path = "../../src/scope_stat.rs"]
+#[allow(dead_code)]
+mod scope_stat;
 mod scope_add;
 mod dpo_ui;
 mod wide_ui;

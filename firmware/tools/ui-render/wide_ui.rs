@@ -95,6 +95,21 @@ pub fn run(ck: &mut Checker, out: &str) {
             let tr: Vec<&str> = t.iter().map(|s| s.as_str()).collect();
             scope_ui::cells(&sc.m, &tr);
             save(out, &format!("meas-inter-{}", wide as u8));
+            // The statistics box over cell 1 (scope_stat.rs), traces seen
+            // through it.
+            crate::scope_stat::toggle(1, 21);
+            for v in [-444.4e-6f32, -12.0e-6, 3.5e-6] {
+                crate::scope_stat::push(v, &|b: &mut [u8; 24], x: f32| {
+                    let n = crate::scope_meas::format(b, 21, x).len();
+                    let p = b[..n].iter().position(|&c| c == b':').map_or(0, |p| p + 1);
+                    b.copy_within(p..n, 0);
+                    n - p
+                });
+            }
+            scope_ui::update(&sc.m);
+            save(out, &format!("meas-stat-{}", wide as u8));
+            crate::scope_stat::off();
+            scope_ui::update(&sc.m);
         }
         scope_ui::set_wide(false);
     }

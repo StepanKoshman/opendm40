@@ -58,6 +58,7 @@ mod fcnt;
 mod fat16conv;
 mod scope_meas;
 mod scope_ref;
+mod scope_stat;
 mod scope_ui;
 mod scope_dpo;
 mod scope_ch2;

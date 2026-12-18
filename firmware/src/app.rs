@@ -2481,7 +2481,8 @@ impl App {
         let mohm = |k: usize| ((cells[k] * 1000.0 + 0.5) as u32).min(0xFFFF);
         p[11] |= mohm(0) << 16;
         p[crate::persist::W_NULL] = mohm(1) | mohm(2) << 16;
-        p[crate::persist::W_NULL + 1] = crate::persist::NULL_TAG << 24 | sel as u32;
+        // (bits 8..14: the scope statistics' window, scope_stat.rs)
+        p[crate::persist::W_NULL + 1] = crate::persist::NULL_TAG << 24 | sel as u32 | (crate::scope_stat::len() as u32) << 8;
         self.sp_persist_ext(&mut p[crate::persist::W_SCOPE_EXT..]);
         // FR-05 rate + smoothing, UF-21 "V autorange flag is trusted" bit.
         let w = self.pw_words();
@@ -2611,6 +2612,10 @@ impl App {
             self.dmm.set_null_cell(k, v as f32 * 1e-3);
         }
         self.dmm.null_pick(if tagged { (p[wn + 1] & 3) as u8 } else { (p[11] >> 16 != 0) as u8 });
+        let sl = (p[wn + 1] >> 8 & 0x7F) as u8;
+        if tagged && sl >= 2 {
+            crate::scope_stat::set_len(sl);
+        }
         // FR-05 rate / smoothing; UF-21: a V autorange stored before the
         // AUTO+ default (no "trusted" bit in W_DMM_EXT) restores as AUTO+.
         let ext = crate::meter::ext_settings(p[crate::persist::W_DMM_EXT]);
@@ -3062,6 +3067,7 @@ impl App {
                 self.meas_res = crate::scope_meas::compute(&f.data, f.fs as f32, &self.scope, self.sp.hires);
                 self.meas_res2 = if self.meas_ch2_wanted() { self.ch2_meas(&f) } else { crate::scope_meas::Results::NONE };
                 self.meas_inter(&f);
+                self.sp_stat_push();
                 self.cursor_values();
                 crate::prof::exit(crate::prof::MEAS);
                 self.prof[1] = self.prof[1].max(cyc().wrapping_sub(t1) / 200);

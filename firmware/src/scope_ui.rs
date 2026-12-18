@@ -1330,6 +1330,15 @@ pub fn meas_cells() -> usize {
     if wide() { 5 } else { 4 }
 }
 
+/// The measurement cell at (x, y) of the bar (0..meas_cells()).
+pub fn meas_cell_hit(x: u16, y: u16) -> Option<usize> {
+    if y < 302 || (x as i16) < MEAS_X {
+        return None;
+    }
+    let k = ((x as i16 - MEAS_X) / meas_step()) as usize;
+    (k < meas_cells()).then_some(k)
+}
+
 fn meas_step() -> i16 {
     (if wide() { WIDE_R as i16 } else { GR } - MEAS_X) / meas_cells() as i16
 }
@@ -2121,7 +2130,7 @@ static mut GRAPH: Graph = Graph {
 /// tabs, the FFT label and boxes, the cursor tab, an open popup's box, the
 /// rows `regraph_rows` leaves alone, the protocol decoder's band, the
 /// frequency counter.
-const NH: usize = 12;
+const NH: usize = 13;
 pub const H_BUBBLE: usize = 0;
 pub const H_TAB_L: usize = 1;
 pub const H_TAB_R: usize = 2;
@@ -2136,6 +2145,8 @@ const H_REST: usize = 9;
 pub const H_DEC: usize = 10;
 /// The frequency counter's box (`ctr_rect`).
 pub const H_CTR: usize = 11;
+/// A measurement's statistics (scope_stat.rs, `stat_rect`).
+pub const H_STAT: usize = 12;
 
 /// Set the graph state up in place (its static is not loaded on the
 /// device). Call once before any other scope_ui function.
@@ -2847,6 +2858,27 @@ impl Graph {
     /// The graph background at screen (x, y) without the traces and
     /// markers: grid, guide / cursor lines (for transparent overlays such
     /// as the stock FFT label). Uses the last flushed decoration.
+    /// The last flush's pixel at (x, y) without its markers: a trace's
+    /// colour, else `bg_at` (the statistics box shows it through, dimmed).
+    pub fn px_at(&self, x: i16, y: i16) -> Color {
+        let d = self.d_deco;
+        let (fx, fy) = (lcol(x), y - d.top);
+        if (1..=NCOL as i16).contains(&fx) {
+            let i = (fx - 1) as usize;
+            let has = |r: (i16, i16)| fy >= r.0 && fy <= r.1;
+            if has(self.d_ma[i]) {
+                return d.math;
+            } else if has(self.d_tr[i]) {
+                return d.trace;
+            } else if has(self.d_c2[i]) {
+                return c_ch2();
+            } else if has(self.d_gn[i]) {
+                return c_gn();
+            }
+        }
+        self.bg_at(x, y)
+    }
+
     pub fn bg_at(&self, x: i16, y: i16) -> Color {
         let d = self.d_deco;
         let (fx, fy) = (lcol(x), y - d.top);
@@ -3030,9 +3062,25 @@ pub fn update(m: &Model) {
         g.invalidate();
     }
     g.set_hole_at(H_CTR, ctr_on.then(|| ctr_rect(m)));
+    // The statistics box (scope_stat.rs): gone, the graph under it again.
+    let stt = crate::scope_stat::st();
+    let stat_r = (stt.k != 0 && (stt.k as usize) <= meas_cells()).then(|| stat_rect(stt.k as usize - 1));
+    if stat_r != g.holes[H_STAT] {
+        if g.holes[H_STAT].is_some() {
+            g.invalidate();
+        }
+        stt.dirty = true;
+    }
+    g.set_hole_at(H_STAT, stat_r);
     let deco0 = g.d_deco;
     let valid0 = g.valid;
     g.flush(m);
+    // Its lines over the traces of this flush.
+    if let Some(r) = stat_r {
+        if core::mem::replace(&mut stt.dirty, false) || g.px > 0 || !valid0 {
+            stat_box(r, &stt.txt);
+        }
+    }
     // The trigger badge after the graph: a level drag step repaints both
     // (the badge ~3.3 ms on the device model, emu --mips 110), the marker
     // under the finger first.
@@ -3100,6 +3148,34 @@ pub fn fft_peak_rect(m: &Model) -> Rect {
 }
 /// The frequency counter (opendm40): top right, on the FFT label's row
 /// (the label is centred, x 200..260; the peak box is the row below).
+/// The statistics box (scope_stat.rs) above measurement cell `k`: 4 lines
+/// of the bar's 12 px font, the cell's width.
+pub fn stat_rect(k: usize) -> Rect {
+    let st = meas_step();
+    rect(MEAS_X + st * k as i16, 300 - 62, if wide() { st - 1 } else { st - 2 }, 60)
+}
+
+/// The statistics box: its lines over the graph seen through it (dimmed
+/// to ~40 %), a ring in the bar's frame colour.
+fn stat_box(r: Rect, txt: &[Txt; 4]) {
+    let ink = [0, 1, 2, 3].map(|j| Ink::new(sf::SC_F12, rect(r.x + 4, r.y + 3 + 14 * j as i16, r.w - 8, 13), txt[j].as_str(), 1, 0));
+    let g = graph_ref();
+    paint(r, &[(K_SHAPE, C_BAR), (K_TEXT, C_BAR)], |x, y| {
+        for i in &ink {
+            if let Some(gl) = i.at(x, y) {
+                return (C_WHITE, tag(2, gl));
+            }
+        }
+        if !in_rbox(r, 5, 0x0f, x, y) {
+            (g.bg_at(x, y), 0)
+        } else if on_ring(r, 5, 0x0f, x, y) {
+            (C_FRAME, tag(1, 0))
+        } else {
+            (blend565(g.px_at(x, y), 0x0000, 110), 0)
+        }
+    });
+}
+
 pub fn ctr_rect(m: &Model) -> Rect {
     rect(GR - 95, m.top() + 13, 92, 17)
 }
@@ -3484,6 +3560,8 @@ pub struct PopVals {
     /// MF > Measure: the next inter-channel item is CH1 to REF (else to
     /// CH2; its "vs" cell).
     pub meas_bref: bool,
+    /// MF > Settings: the statistics window (scope_stat.rs).
+    pub stat_len: u8,
 }
 
 /// Which popup is open (tab).
@@ -3804,6 +3882,13 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
             rbox_text(rect(24, 78, 80, 30), pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "PriScr", C_WHITE);
             rbox_text(rect(114, 78, 80, 30), pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "Save CSV", C_WHITE);
             rbox_text(ZERO_BTN, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "Zero cal", C_WHITE);
+            // opendm40: the statistics window (scope_stat.rs): - n=20 +.
+            rbox_text(SN_MINUS, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "-", C_WHITE);
+            rbox_text(SN_PLUS, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "+", C_WHITE);
+            let mut b = Buf::new();
+            let mut t = [0u8; 16];
+            b.push("n=").push(crate::dmm::format(&mut t, v.stat_len as f32, 0));
+            fill_text(SN_VALUE, pc, C_POP_BG, sf::SC_F16, SN_VALUE, b.as_str(), C_FILL, 8, 0);
         }
         // opendm40: the protocol decoder (ui_decode.rs).
         _ => dec::page(&v.dec, pc),
@@ -3813,6 +3898,10 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
 /// Display tab: the two sliders and their values (repainted while dragged).
 /// Save tab: Zero cal (opendm40).
 pub const ZERO_BTN: Rect = rect(204, 78, 80, 30);
+/// Settings tab: the statistics window's length - value + (scope_stat.rs).
+pub const SN_MINUS: Rect = rect(294, 78, 28, 30);
+pub const SN_VALUE: Rect = rect(324, 78, 52, 30);
+pub const SN_PLUS: Rect = rect(378, 78, 28, 30);
 /// Trigger > Counter (opendm40): off / on and what it counts.
 #[inline(never)] // .cold (link-native.x): the MF popup's Trigger tab
 fn ctr_row(pc: Rect, on: bool) {
@@ -3892,6 +3981,8 @@ pub enum MfHit {
     MeasSrc,
     /// MF > Measure: the inter-channel items' vs CH2 / vs REF.
     MeasVs,
+    /// MF > Settings: the statistics window shorter / longer.
+    StatStep(bool),
     Clear,
     Default,
     Roll(bool),
@@ -4039,6 +4130,10 @@ pub fn mf_hit(tab: u8, v: &PopVals, x: i16, y: i16) -> MfHit {
                 MfHit::SaveCsv
             } else if near(ZERO_BTN) {
                 MfHit::ZeroCal
+            } else if near(SN_MINUS) {
+                MfHit::StatStep(false)
+            } else if near(SN_PLUS) {
+                MfHit::StatStep(true)
             } else {
                 MfHit::Inside
             }

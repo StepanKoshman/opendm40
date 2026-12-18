@@ -1788,7 +1788,8 @@ impl App {
                     }
                     return Some(false);
                 }
-                Gesture::Tap(_) if self.sp.edge_y0 => return Some(false),
+                // (A tap there: the statistics below.)
+                Gesture::Tap(_) if self.sp.edge_y0 => self.sp.edge_y0 = false,
                 Gesture::SwipeUp if self.sp.edge_y0 => {
                     self.sp.edge_y0 = false;
                     self.sp_cur_show(true, now);
@@ -1939,6 +1940,13 @@ impl App {
                 if let Some(k) = su::panel_hit(p.x, p.y) {
                     self.beep(now, 30);
                     self.sp_panel(clk, k, now);
+                    return Some(false);
+                }
+                // A measurement cell: its statistics on / off (scope_stat.rs).
+                if let Some(k) = su::meas_cell_hit(p.x, p.y).filter(|&k| k < self.meas_n) {
+                    self.beep(now, 30);
+                    crate::scope_stat::toggle(k as u8, self.meas_sel[k]);
+                    self.sp_stat_push();
                     return Some(false);
                 }
                 // opendm40 additions (the stock top bar is not tappable): the
@@ -2733,6 +2741,31 @@ impl App {
         }
     }
 
+    /// The statistics' item (scope_stat.rs): its newest value; hidden when
+    /// the selection no longer holds it there.
+    pub(super) fn sp_stat_push(&mut self) {
+        let s = crate::scope_stat::st();
+        if s.k == 0 {
+            return;
+        }
+        let k = s.k as usize - 1;
+        if k >= self.meas_n || self.meas_sel[k] != s.sel {
+            crate::scope_stat::off();
+            return;
+        }
+        let sel = s.sel;
+        let id = crate::scope_meas::item(sel);
+        let c2 = crate::scope_meas::is_ch2(sel);
+        let res = if c2 { &self.meas_res2 } else { &self.meas_res };
+        let amps = if c2 && !crate::scope_meas::is_inter(sel) { crate::scope_ch2::store().scale().amps } else { self.sp.ch1_cur };
+        crate::scope_stat::push(res.v[id as usize], &|b: &mut [u8; 24], x: f32| {
+            let n = crate::scope_meas::format_unit(b, id, x, amps).len();
+            let p = b[..n].iter().position(|&c| c == b':').map_or(0, |p| p + 1);
+            b.copy_within(p..n, 0);
+            n - p
+        });
+    }
+
     /// After a REF's save: a scope that ran before runs again.
     fn sp_ref_resume(&mut self, now: u64) {
         if core::mem::replace(&mut self.sp.ref_resume, false) {
@@ -2842,6 +2875,7 @@ impl App {
             ch2_func: self.ch2_func_idx(),
             meas_src2: self.meas_src2,
             meas_bref: self.sp.meas_bref,
+            stat_len: crate::scope_stat::len(),
         }
     }
 
@@ -3162,6 +3196,15 @@ impl App {
             }
             su::MfHit::MeasVs => {
                 self.sp.meas_bref = !self.sp.meas_bref;
+            }
+            su::MfHit::StatStep(up) => {
+                // 2, 5, 10, 20, 50, 100 values.
+                const L: [u8; 6] = [2, 5, 10, 20, 50, 100];
+                let l = crate::scope_stat::len();
+                let i = L.iter().position(|&x| x >= l).unwrap_or(5);
+                let j = if up { (i + 1).min(5) } else { i.saturating_sub(1) };
+                crate::scope_stat::set_len(L[j]);
+                self.sp_settings_changed();
             }
             su::MfHit::Clear => {
                 self.meas_n = 0;
