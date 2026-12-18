@@ -5108,8 +5108,10 @@ impl App {
         }
     }
 
-    /// The TCORrection commands (scpi_dmm): true = a reply was put.
+    /// The TCORrection commands (scpi_dmm): true = a reply was put. Region
+    /// C, as their parser (scpi.rs tcor_cmd) already is.
     #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     fn scpi_tcor(&mut self, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi, now: u64) -> bool {
         use crate::scpi::Cmd as C;
         match cmd {
