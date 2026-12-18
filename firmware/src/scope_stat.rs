@@ -76,6 +76,8 @@ pub fn off() {
 }
 
 /// A new value of the shown item; `fmt` writes a value in its unit.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 pub fn push(v: f32, fmt: &dyn Fn(&mut [u8; 24], f32) -> usize) {
     let s = st();
     if s.k == 0 || !v.is_finite() {

@@ -2742,12 +2742,19 @@ impl App {
     }
 
     /// The statistics' item (scope_stat.rs): its newest value; hidden when
-    /// the selection no longer holds it there.
+    /// the selection no longer holds it there. Region C: paused while the
+    /// AD2 stream runs (CH2 on).
+    #[inline]
     pub(super) fn sp_stat_push(&mut self) {
-        let s = crate::scope_stat::st();
-        if s.k == 0 {
-            return;
+        if crate::scope_stat::st().k != 0 && !crate::hy3131::streaming() {
+            self.sp_stat_push_c();
         }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn sp_stat_push_c(&mut self) {
+        let s = crate::scope_stat::st();
         let k = s.k as usize - 1;
         if k >= self.meas_n || self.meas_sel[k] != s.sel {
             crate::scope_stat::off();
