@@ -183,6 +183,7 @@
 //!     (0: none; 0.1 steps, +-3000)
 //!   TCORrection:T0 <C> / ?   the temperature the correction is 0 at (25)
 //!   TCORrection:TEMPerature?   the correction's sensor (the external NTC while connected, else the HY3131 one): C,age_s (+9.9E37 never read)
+//!   TCORrection:NTC?   the external NTC (power.rs): C, +9.9E37 without one
 //!   TCORrection:ALL?   state,T0, then the 18 coefficients (60 mV, 600 mV,
 //!     6 .. 1000 V, 60 ohm .. 60 Mohm, 600 Mohm, the shunt's 4)
 //!   SYSTem:RAIL AUTO|BOTH / ?   analog rail policy (default AUTO, persisted)
@@ -1035,6 +1036,8 @@ pub enum Cmd {
     TcorT0(Option<f32>),
     /// TCORrection:TEMPerature? (the external NTC while connected, else the HY3131 sensor: C, age s)
     TcorTemp,
+    /// TCORrection:NTC? (the external NTC: C, +9.9E37 without one)
+    TcorNtc,
     /// TCORrection:ALL? (state, T0, the 18 slots)
     TcorAll,
     SysTemp,
@@ -1808,6 +1811,8 @@ fn tcor_cmd(parts: &[&[u8]], arg: &[u8], query: bool) -> Option<Cmd> {
         if query { Some(Cmd::TcorT0(None)) } else { n0.map(|v| Cmd::TcorT0(Some(v))) }
     } else if kw(sub, "TEMPerature") && query {
         Some(Cmd::TcorTemp)
+    } else if kw(sub, "NTC") && query {
+        Some(Cmd::TcorNtc)
     } else if kw(sub, "ALL") && query {
         Some(Cmd::TcorAll)
     } else {

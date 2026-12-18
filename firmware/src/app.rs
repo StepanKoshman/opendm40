@@ -5148,6 +5148,13 @@ impl App {
                 }
                 true
             }
+            C::TcorNtc => {
+                match self.dmm.ntc(now) {
+                    Some(t) => out.put_f32(t),
+                    None => out.put_bytes(b"+9.90000000E+37"),
+                }
+                true
+            }
             C::TcorAll => {
                 out.put_bytes(if self.dmm.tc_on { b"1," } else { b"0," });
                 out.put_f32(self.dmm.tc_t0());
@@ -5212,7 +5219,7 @@ impl App {
                     false
                 }
             },
-            c @ (C::Tcor(_) | C::TcorCoef(..) | C::TcorT0(_) | C::TcorTemp | C::TcorAll) => self.scpi_tcor(c, out, now),
+            c @ (C::Tcor(_) | C::TcorCoef(..) | C::TcorT0(_) | C::TcorTemp | C::TcorNtc | C::TcorAll) => self.scpi_tcor(c, out, now),
             C::TempUnit(Some(f)) => {
                 self.set_temp_f(f);
                 false

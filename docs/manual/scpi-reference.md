@@ -450,6 +450,7 @@ internal sensor (the cold junction's), k per range.
 | `TCORrection:SHUNt[?]` | `<i>,<value>`; the query `<i>` | `+1.870000E+01` | both |
 | `TCORrection:T0[?]` | T0 in C, -40 .. 85 | `+2.500000E+01` | both |
 | `TCORrection:TEMPerature?` | | `<sensor C>,<age s>`: the external NTC while connected, else the chip's sensor (`+9.9E37` never read) | both |
+| `TCORrection:NTC?` | | `<C>`: the [external NTC](../../hw/README.md#external-ntc-sensor) (`+9.9E37` without one) | both |
 | `TCORrection:ALL?` | | `<state>,<T0>,` then 18 coefficients | both |
 
 - Ranges: DC `0.06`, `0.6`, `6`, `60`, `600`, `1000` V; Ω `60` .. `60E6`

@@ -22,6 +22,8 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **SCPI `TCOR:NTC?`**: the external NTC's temperature (+9.9E37 without
+  one), for Pult's charts.
 - **Temperature correction page** (owner): Settings > Multimeter > Temp
   correction opens a page with ON / OFF, the temperature in use, T0 (held:
   T0 = now) and every coefficient (a tap: keypad; a shunt cell held: the
