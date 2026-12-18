@@ -746,8 +746,20 @@ impl App {
         self.sp.covered() || (self.view == View::DmmScope && self.band_until != 0)
     }
 
-    /// Combined view: the meter strip from the shown reading.
+    /// Combined view: the meter strip from the shown reading. Region C
+    /// (`sp_strip_draw`, owner 2026-12-18: room in B for REF): the combined
+    /// view has no AD2 stream of its own (CH2 streams in the scope view
+    /// only); a host logger session's stream skips it (the DMM poll is
+    /// suspended then anyway).
     pub(super) fn sp_strip(&mut self) {
+        if !crate::hy3131::streaming() {
+            self.sp_strip_draw();
+        }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn sp_strip_draw(&mut self) {
         if self.sp.covered() {
             return;
         }
@@ -2639,14 +2651,16 @@ impl App {
         self.sp_settings_changed();
     }
 
-    /// MF > Display Trace: 0 off, 1 GEN, 2 REF (scope_ref.rs; none held: a
-    /// hint how to take one).
+    /// MF > Display Trace: 0 off, 1 GEN, 2 REF (scope_ref.rs). REF with
+    /// none held, or tapped again while shown: the gallery, to pick a scope
+    /// record (its viewer's REF).
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap on the MF popup
-    pub(super) fn sp_trace_set(&mut self, i: u8, now: u64) {
+    pub(super) fn sp_trace_set(&mut self, clk: &mut Clock, i: u8, now: u64) {
         let r = crate::scope_ref::r();
-        if i == 2 && !r.ok {
-            self.toast(now, crate::cold_str!("REF: hold RUN/STOP to take one"), false);
+        if i == 2 && (!r.ok || r.on) {
+            self.sp_popup_close();
+            self.gallery_open(clk);
             return;
         }
         r.on = i == 2;
@@ -3209,7 +3223,7 @@ impl App {
                 self.sp_settings_changed();
                 self.redraw = true;
             }
-            su::MfHit::Trace(i) => self.sp_trace_set(i, now),
+            su::MfHit::Trace(i) => self.sp_trace_set(clk, i, now),
             su::MfHit::Ctr(on) => {
                 // The next acquisition is a software-triggered one
                 // (scope.rs `hw`); fcnt_poll starts the counter after it.

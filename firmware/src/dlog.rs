@@ -1559,6 +1559,17 @@ impl<S: Src> Gen<S> {
         false
     }
 
+    /// Kind 2: volts = a + b * code, seconds per sample, the time-zero
+    /// sample, samples.
+    pub fn scope_par(&self) -> (f32, f32, f32, u32, u32) {
+        (self.sc.0, self.sc.1, self.sc.2, self.sc.3, self.info.rows)
+    }
+
+    /// Kind 2: code `k` (`scope_code`).
+    pub fn scope_at(&mut self, k: u32) -> Option<u16> {
+        self.scope_code(k)
+    }
+
     /// Code `k` of a scope record (the block decoder continues forward,
     /// else restarts at the block's start).
     fn scope_code(&mut self, k: u32) -> Option<u16> {

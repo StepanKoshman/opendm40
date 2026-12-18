@@ -4517,7 +4517,10 @@ fn st_badge(r: Rect, text: &str, fill: Color) {
     badge(r, fill, C_FILL, None, &[(&t, C_WHITE)]);
 }
 
-/// Draw the strip, repainting only the fields that changed.
+/// Draw the strip, repainting only the fields that changed. Region C:
+/// the combined view only (scope_page.rs `sp_strip`).
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 pub fn meter_strip(d: &StripData) {
     let shown = unsafe { &mut *core::ptr::addr_of_mut!(STRIP_SHOWN) };
     let o = match *shown {

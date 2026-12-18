@@ -166,6 +166,9 @@ mod calbackup;
 mod diskbuf;
 #[path = "../../src/screenshot.rs"]
 mod screenshot;
+#[path = "../../src/scope_ref.rs"]
+#[allow(dead_code)]
+mod scope_ref;
 #[path = "../../src/scope_csv.rs"]
 #[allow(dead_code)]
 mod scope_csv;
@@ -282,7 +285,7 @@ fn dir_order(img: &Img) -> Vec<String> {
     let rootv = entries(None);
     let sub = |n: &str| rootv.iter().find(|e| e[0] != 0xE5 && e[11] & 0x10 != 0 && name(e).0.trim_end_matches('.') == n).map(|e| le16_of(e, 26));
     let mut v = vec![];
-    for dir in [Some(None), sub("LOGS").map(Some), sub("SHOTS").map(Some)].into_iter().flatten() {
+    for dir in [Some(None), sub("LOGS").map(Some), sub("SHOTS").map(Some), sub("SCOPE").map(Some)].into_iter().flatten() {
         let es = match dir {
             None => rootv.clone(),
             Some(c) => entries(Some(c)),
@@ -292,7 +295,7 @@ fn dir_order(img: &Img) -> Vec<String> {
                 continue;
             }
             let (n, ext) = name(&e);
-            if (n.starts_with('S') && ext == "BMP") || (n.starts_with("LOG") && ext == "DLG") {
+            if (n.starts_with('S') && ext == "BMP") || ((n.starts_with("LOG") || n.starts_with("SCOP")) && ext == "DLG") {
                 v.push(n);
             }
         }

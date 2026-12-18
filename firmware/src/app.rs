@@ -1098,6 +1098,22 @@ impl App {
         }
     }
 
+    /// The gallery loaded SCOP`n` as REF: the scope view shows it.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap in the gallery
+    fn gallery_ref(&mut self, n: u16, clk: &mut Clock) {
+        let now = clk.now_ms();
+        if self.scope.gen_trace {
+            self.gen_trace_set(false, now);
+        }
+        self.show(View::Scope, clk);
+        self.scope_invalidate();
+        let mut t = crate::scope_ui::Txt::new(crate::cold_str!("REF = SCOP"));
+        let d = [b'0' + (n / 100 % 10) as u8, b'0' + (n / 10 % 10) as u8, b'0' + (n % 10) as u8];
+        t.push(core::str::from_utf8(&d).unwrap_or(""));
+        self.toast(now, t.as_str(), true);
+    }
+
     /// A tap on the Device page, a tap / long press on its Versions page
     /// (pages only: region C).
     #[inline(never)]
@@ -2001,6 +2017,11 @@ impl App {
         // Gallery (FR-16): one bounded disk / drawing slice per pass.
         if self.view == View::Gallery {
             crate::gallery::get().poll();
+            // A scope record loaded as REF (the viewer's REF): the scope
+            // with it (scope_ref.rs, in the GEN trace's place).
+            if let Some(n) = crate::gallery::take_ref() {
+                self.gallery_ref(n, clk);
+            }
             return;
         }
         // The inrush page: its state line / button (app_inrush_live.rs).
