@@ -1021,7 +1021,7 @@ impl App {
                     ui::inrush_button();
                 }
                 if b == Button::Ohm {
-                    ui::ohm_null_button(self.dmm.ohm_null());
+                    ui::ohm_null_button(self.dmm.null_cells());
                 }
             }
             View::Settings => {
@@ -2184,26 +2184,51 @@ impl App {
         self.scope_invalidate();
     }
 
-    /// Resistor Settings "Null": on, the reading now (the shorted leads,
-    /// 0 .. dmm::OHM_NULL_MAX ohm, settled, without the null) becomes the
-    /// null; on again: off. Independent of REL; kept in the settings.
-    fn ohm_null_tap(&mut self, now: u64) {
-        if self.dmm.ohm_null() > 0.0 {
-            self.dmm.set_ohm_null(0.0);
-            self.toast(now, "Null off", true);
+    /// Resistor Settings "Null" (owner 2026-12-18: three cells for three
+    /// lead pairs). A tap: the next cell, 1 -> 2 -> 3 -> off -> 1. A long
+    /// press (`store`): the reading now (the shorted leads, 0 ..
+    /// dmm::OHM_NULL_MAX ohm, settled, without the null) into the active
+    /// cell (off: cell 1, made active). Independent of REL; kept in the
+    /// settings.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap on the Range page
+    fn ohm_null_tap(&mut self, now: u64, store: bool) {
+        let (cells, sel) = self.dmm.null_cells();
+        let mut t = crate::scope_ui::Txt::new(crate::cold_str!("Null "));
+        if !store {
+            let s = (sel + 1) % 4;
+            self.dmm.null_pick(s);
+            if s == 0 {
+                t.push(crate::cold_str!("off"));
+            } else {
+                t.push(["1", "2", "3"][s as usize - 1]);
+                if cells[s as usize - 1] > 0.0 {
+                    t.push(crate::cold_str!(": "));
+                    let mut b = [0u8; 16];
+                    t.push(crate::dmm::format(&mut b, cells[s as usize - 1], 3));
+                    t.push(crate::cold_str!(" ohm"));
+                } else {
+                    t.push(crate::cold_str!(": hold to set"));
+                }
+            }
+            self.toast(now, t.as_str(), true);
             return;
         }
-        let r = self.meter.live().copied();
-        match r {
-            Some(r) if r.mode == 10 && !r.main.ol && !r.prov && r.range < 7 && r.si > 0.0 && r.si <= crate::dmm::OHM_NULL_MAX => {
-                self.dmm.set_ohm_null(r.si);
-                let mut t = crate::scope_ui::Txt::new("Null ");
+        let raw = self.dmm.ohm_raw();
+        match self.meter.live().copied() {
+            Some(r) if r.mode == 10 && !r.main.ol && !r.prov && r.range < 7 && raw > 0.0 && raw <= crate::dmm::OHM_NULL_MAX => {
+                let s = sel.max(1);
+                self.dmm.set_null_cell(s as usize - 1, raw);
+                self.dmm.null_pick(s);
+                t.push(["1", "2", "3"][s as usize - 1]);
+                t.push(crate::cold_str!(" = "));
                 let mut b = [0u8; 16];
                 t.push(crate::dmm::format(&mut b, self.dmm.ohm_null(), 3));
-                t.push(" ohm");
+                t.push(crate::cold_str!(" ohm"));
+                self.beep(now, 100);
                 self.toast(now, t.as_str(), true);
             }
-            _ => self.toast(now, "Null: short the leads first", false),
+            _ => self.toast(now, crate::cold_str!("Null: short the leads first"), false),
         }
     }
 
@@ -2431,7 +2456,11 @@ impl App {
         p[11] = p11;
         // p[11] bits 16..31 (once the removed drag hold, ignored on load
         // by older firmware): the ohm null in mohm (0 = off).
-        p[11] |= ((self.dmm.ohm_null() * 1000.0 + 0.5) as u32).min(0xFFFF) << 16;
+        let (cells, sel) = self.dmm.null_cells();
+        let mohm = |k: usize| ((cells[k] * 1000.0 + 0.5) as u32).min(0xFFFF);
+        p[11] |= mohm(0) << 16;
+        p[crate::persist::W_NULL] = mohm(1) | mohm(2) << 16;
+        p[crate::persist::W_NULL + 1] = crate::persist::NULL_TAG << 24 | sel as u32;
         self.sp_persist_ext(&mut p[crate::persist::W_SCOPE_EXT..]);
         // FR-05 rate + smoothing, UF-21 "V autorange flag is trusted" bit.
         let w = self.pw_words();
@@ -2554,7 +2583,13 @@ impl App {
         // Sensor and autorange flags before the mode, so a restored mode
         // enters with them.
         self.dmm.set_t_sensor(clk, (p[11] >> 8 & 0xF) as u8);
-        self.dmm.set_ohm_null((p[11] >> 16) as f32 * 1e-3);
+        let wn = crate::persist::W_NULL;
+        let tagged = p[wn + 1] >> 24 == crate::persist::NULL_TAG;
+        let c = if tagged { p[wn] } else { 0 };
+        for (k, v) in [p[11] >> 16, c & 0xFFFF, c >> 16].into_iter().enumerate() {
+            self.dmm.set_null_cell(k, v as f32 * 1e-3);
+        }
+        self.dmm.null_pick(if tagged { (p[wn + 1] & 3) as u8 } else { (p[11] >> 16 != 0) as u8 });
         // FR-05 rate / smoothing; UF-21: a V autorange stored before the
         // AUTO+ default (no "trusted" bit in W_DMM_EXT) restores as AUTO+.
         let ext = crate::meter::ext_settings(p[crate::persist::W_DMM_EXT]);
@@ -3395,6 +3430,13 @@ impl App {
                     self.press_after_tap();
                 }
             }
+            // Long press on the Range page's Null: the reading into the
+            // active cell (`ohm_null_tap`).
+            Gesture::LongPress(p) if self.view == View::Range && self.dmm.button() == Button::Ohm && ui::range_hit(Button::Ohm, None, p.x, p.y) == Some(Err(8)) => {
+                captured = true;
+                self.ohm_null_tap(now, true);
+                self.redraw = true;
+            }
             // Long press on a kept version: its delete question (fwlist.rs).
             Gesture::LongPress(p) if self.view == View::Firmware => {
                 self.device_tap(clk, p.y, true);
@@ -4132,7 +4174,7 @@ impl App {
                     Some(Err(7)) => self.record_open(clk),
                     Some(Err(5)) if b == Button::Amp => self.fuse_dialog(now, 0),
                     Some(Err(8)) if b == Button::Ohm => {
-                        self.ohm_null_tap(now);
+                        self.ohm_null_tap(now, false);
                         self.redraw = true;
                     }
                     Some(Err(k @ 0..=1)) if b == Button::Ohm => {

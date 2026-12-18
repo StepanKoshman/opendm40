@@ -73,6 +73,12 @@ const V10_WORDS: usize = 64;
 pub const W_TOUCH_CAL: usize = 64;
 pub const W_GEN_MOD: usize = 64;
 pub const GEN_MOD_TAG: u32 = 0xA5;
+/// The touch calibration's words 67 / 68 since 0.4.31 (owner 2026-12-18):
+/// the ohm null's cells 2 / 3 (p[67], mohm, bits 0..15 / 16..31) and the
+/// active cell (p[68] = NULL_TAG << 24 | 0..3); without the tag cells 2 / 3
+/// are empty and cell 1 (p[11] bits 16..31) is active when set.
+pub const W_NULL: usize = 67;
+pub const NULL_TAG: u32 = 0xB7;
 const V9_WORDS: usize = 62;
 /// The power meter's limit slot (meter::LIM_POWER): lower, upper (2 words).
 pub const W_LIM_W: usize = 62;

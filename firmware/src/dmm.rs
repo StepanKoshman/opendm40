@@ -2288,10 +2288,18 @@ pub struct Dmm {
     /// RES:NEG; `poll_ohm`): the factory offset subtracted without the
     /// stock clamp at 0, so shorted leads read e.g. -0.028 ohm.
     pub ohm_neg: bool,
-    /// Ohm null (Resistor Settings "Null", settings p[11] bits 16..31 in
-    /// mohm; `poll_ohm`): the test leads' resistance in ohm, taken off every
-    /// ohm reading of r0..r6, independent of REL. 0 = off.
+    /// Ohm null (Resistor Settings "Null"; `poll_ohm`): the test leads'
+    /// resistance in ohm, taken off every ohm reading of r0..r6, independent
+    /// of REL. 0 = off. The active one of `null_cells` (owner 2026-12-18:
+    /// three lead pairs; persist p[11] bits 16..31 cell 1, p[67] cells 2 /
+    /// 3, p[68] the active cell).
     ohm_null: f32,
+    null_cells: [f32; 3],
+    /// The active cell, 1..3; 0 = off.
+    null_sel: u8,
+    /// The last ohm reading before the null (ohm; a long press on Null
+    /// stores it).
+    ohm_raw: f32,
     /// The experimental 600 Mohm range (r7, `poll_ohm600`).
     pub o6: Ohm600,
 }
@@ -2941,6 +2949,9 @@ impl Dmm {
             burden_show: false,
             ohm_neg: false,
             ohm_null: 0.0,
+            null_cells: [0.0; 3],
+            null_sel: 0,
+            ohm_raw: f32::NAN,
             o6: Ohm600::NEW,
         }
     }
@@ -4086,11 +4097,28 @@ impl Dmm {
         self.ohm_null
     }
 
-    /// Set the ohm null (ohm; 0 = off), 0..OHM_NULL_MAX in whole mohm (the
-    /// settings word's unit).
-    pub fn set_ohm_null(&mut self, ohm: f32) {
+    /// The null cells (ohm, 0 = empty) and the active one (1..3, 0 = off).
+    pub fn null_cells(&self) -> ([f32; 3], u8) {
+        (self.null_cells, self.null_sel)
+    }
+
+    /// Set null cell `k` (0..3; ohm, 0 = empty), 0..OHM_NULL_MAX in whole
+    /// mohm (the settings words' unit).
+    pub fn set_null_cell(&mut self, k: usize, ohm: f32) {
         let o = if ohm.is_finite() { ohm.clamp(0.0, OHM_NULL_MAX) } else { 0.0 };
-        self.ohm_null = (o * 1000.0 + 0.5) as u32 as f32 * 1e-3;
+        self.null_cells[k % 3] = (o * 1000.0 + 0.5) as u32 as f32 * 1e-3;
+        self.null_pick(self.null_sel);
+    }
+
+    /// Make cell `sel` (1..3) the null, 0 = off.
+    pub fn null_pick(&mut self, sel: u8) {
+        self.null_sel = sel.min(3);
+        self.ohm_null = if self.null_sel == 0 { 0.0 } else { self.null_cells[self.null_sel as usize - 1] };
+    }
+
+    /// The last ohm reading before the null (ohm; NaN outside ohm).
+    pub fn ohm_raw(&self) -> f32 {
+        self.ohm_raw
     }
 
     /// Offset of sensor `k` in C (TC: applied to the cold junction).
@@ -6382,6 +6410,7 @@ impl Dmm {
             }
         }
         let kohm = if self.ohm_neg { kneg } else { kohm };
+        self.ohm_raw = if ol { f32::NAN } else { kneg * 1e3 };
         // Ohm null: the leads' resistance off (after the range logic, which
         // works on what the jack sees); below 0 only as `ohm_neg` allows.
         let kohm = if self.ohm_null > 0.0 {

@@ -22,6 +22,9 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **Ohm Null: three cells** (owner): a tap on Null steps 1 → 2 → 3 →
+  off, a long press stores the shorted leads' resistance in the active
+  cell (off: cell 1). The cells and the active one are kept.
 - **External NTC for the temperature correction** (owner): a 10 kΩ NTC
   (B 3950) and a 10 kΩ resistor on the debug header (C - RX - GND),
   detected by itself. While connected the correction and the status bar

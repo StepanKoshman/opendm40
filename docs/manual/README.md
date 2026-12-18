@@ -630,13 +630,16 @@ or mA range, an overload moves the meter to the 10 A shunt and shows
   (below 16.7 MΩ, or shorted leads). Over USB / Bluetooth the reading is in
   siemens (`FUNC?` stays `RES`).
 - **Null** (range page, beside 600MΩ experimental): the resistance of your
-  test leads, taken off every reading. Short the leads, wait for a steady
-  reading, tap **Null**: the button shows the value (for example **Null
-  0.123 Ω**) and the multimeter page shows **NULL** after the test current.
-  Tap it again to switch it off. Up to 10 Ω; not on 600 MΩ. It is
-  independent of REL (both can be on) and is kept in the settings, also
-  over a power-off, so the same leads need it only once. Below 0 Ω only
-  with **Negative ohm** ON.
+  test leads, taken off every reading, in three cells for three pairs of
+  leads. A tap steps through the cells, **Null 1** → **Null 2** → **Null
+  3** → **Null off**; a cell without a value shows **-**. To set the active
+  cell (or cell 1 when off), short its leads, wait for a steady reading and
+  hold **Null**: the button shows the value (for example **Null 2: 0.123
+  Ω**) and the multimeter page shows **NULL** after the test current. Holding
+  it again measures the cell anew. Up to 10 Ω; not on 600 MΩ. It is
+  independent of REL (both can be on); the cells and the active one are
+  kept in the settings, also over a power-off. Below 0 Ω only with
+  **Negative ohm** ON.
 
 
 | ![4.7 kΩ](img/dmm-ohm.png) | ![The range page with 0.28 mA on](img/range-ohm.png) |

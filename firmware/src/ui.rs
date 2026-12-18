@@ -1910,14 +1910,24 @@ pub fn range_page(b: Button, sel: Option<usize>, sub: u8, note: Option<(&str, bo
 /// colour while on, with the value.
 pub const NULL_BTN: sf::Rect = rect(244, 141, 228, 36);
 
-/// The Null button (`NULL_BTN`) for a null of `ohm` (0 = off).
-#[inline(never)] // .cold (link-native.x): the MF page, drawn on a tap
-pub fn ohm_null_button(ohm: f32) {
+/// The Null button (`NULL_BTN`) for the null cells (ohm, 0 = empty) and
+/// the active one (1..3, 0 = off): "Null 2: 0.123 Ω", "Null 3: -", "Null
+/// off". Selected colour while a cell is active.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: the Range page, drawn on a tap
+pub fn ohm_null_button((cells, sel): ([f32; 3], u8)) {
     let mut t = crate::scope_ui::Txt::new("Null ");
-    let c = if ohm > 0.0 {
-        let mut b = [0u8; 16];
-        t.push(crate::dmm::format(&mut b, ohm, 3));
-        t.push(" \u{3a9}");
+    let c = if sel > 0 {
+        t.push(["1", "2", "3"][sel as usize - 1]);
+        t.push(": ");
+        let ohm = cells[sel as usize - 1];
+        if ohm > 0.0 {
+            let mut b = [0u8; 16];
+            t.push(crate::dmm::format(&mut b, ohm, 3));
+            t.push(" \u{3a9}");
+        } else {
+            t.push("-");
+        }
         SEL
     } else {
         t.push("off");

@@ -3617,15 +3617,25 @@ fn main() {
         // selected, the DMM page with the tag on the ohm button.
         host::reset(0);
         ui::range_page(Button::Ohm, Some(7), 1, None);
-        ui::ohm_null_button(0.0);
+        ui::ohm_null_button(([0.123, 0.0, 0.0], 0));
         ck.check_opts("range/ohm-null-off", &page_regions, false);
         save(&out, "m07-range-ohm-on");
         // Ohm null on (Resistor Settings "Null"): the button with its value.
         host::reset(0);
         ui::range_page(Button::Ohm, Some(7), 0, None);
-        ui::ohm_null_button(0.123);
+        ui::ohm_null_button(([0.123, 0.0, 0.0], 1));
         ck.check_opts("range/ohm-null-on", &page_regions, false);
         save(&out, "m07c-range-ohm-null");
+        // Three cells (owner 2026-12-18): the widest value, an empty cell.
+        host::reset(0);
+        ui::range_page(Button::Ohm, Some(7), 0, None);
+        ui::ohm_null_button(([0.123, 0.0, 10.0], 3));
+        ck.check_opts("range/ohm-null-3", &page_regions, false);
+        save(&out, "m07d-range-ohm-null-3");
+        host::reset(0);
+        ui::range_page(Button::Ohm, Some(7), 0, None);
+        ui::ohm_null_button(([0.123, 0.0, 10.0], 2));
+        ck.check_opts("range/ohm-null-empty", &page_regions, false);
         host::reset(0);
         ui::range_page(Button::Cap, Some(7), 0, None);
         save(&out, "m07b-range-cap");
