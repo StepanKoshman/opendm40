@@ -64,6 +64,13 @@ pub fn set_gen_colour(i: u8) {
 pub fn c_gen() -> Color {
     PALETTE[gen_colour_idx() as usize % NPAL]
 }
+/// The REF trace (scope_ref.rs; drawn in the GEN trace's place).
+pub const C_REF: Color = 0xC618;
+/// The trace in the GEN trace's place: GEN, or REF while it is shown.
+#[inline]
+fn c_gn() -> Color {
+    if crate::scope_ref::shown() { C_REF } else { c_gen() }
+}
 /// The DMM CH2's default colour (magenta); the user's choice is `c_ch2`.
 pub const C_CH2_DEFAULT: Color = 0xf81f;
 /// MF > Display CH2 "Color" (`set_ch2_colour`): 0 the default magenta,
@@ -2343,7 +2350,7 @@ fn band_run(sp: &mut [Color], tr: &[(i16, i16)], ps: &[(i16, i16)], ma: &[(i16, 
         } else if r >= c2.0 && r <= c2.1 {
             c_ch2()
         } else if r >= gn.0 && r <= gn.1 {
-            c_gen()
+            c_gn()
         } else if r >= ps.0 && r <= ps.1 {
             d.half
         } else if (rc | R_ALL) & cc != 0 {
@@ -2465,7 +2472,7 @@ impl Graph {
                 return c_ch2();
             }
             if fy >= gn.0 && fy <= gn.1 {
-                return c_gen();
+                return c_gn();
             }
             if let Some(c) = dpx(fx, fy) {
                 return c;
@@ -2671,7 +2678,7 @@ impl Graph {
                         } else if fy >= c2.0 && fy <= c2.1 {
                             c_ch2()
                         } else if fy >= gn.0 && fy <= gn.1 {
-                            c_gen()
+                            c_gn()
                         } else if let Some(c) = dpx(fx, fy) {
                             c
                         } else if fy >= ps.0 && fy <= ps.1 {
@@ -2781,7 +2788,7 @@ impl Graph {
                         } else if r >= c2.0 && r <= c2.1 {
                             c_ch2()
                         } else if r >= gn.0 && r <= gn.1 {
-                            c_gen()
+                            c_gn()
                         } else if let Some(c) = dpx(fx, r) {
                             c
                         } else if r >= ps.0 && r <= ps.1 {
@@ -3449,6 +3456,8 @@ pub struct PopVals {
     /// docs/scope-gen-channel.md).
     pub tsrc: u8,
     pub gen_trace: bool,
+    /// REF shown (scope_ref.rs).
+    pub ref_on: bool,
     /// CH1 type Cur (CH1 popup, Probe tab): the values in amperes.
     pub cur: bool,
     /// The DMM CH2 shown and its label ("CH2 1.5V"; empty before its
@@ -3705,11 +3714,12 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
             mf_display_values(v);
             // opendm40: the computed generator trace.
             fill_c(rect(14, 161, 399, 50), pc, C_POP_BG);
-            fill_text(GT_LABEL, pc, C_POP_BG, sf::SC_F16, GT_LABEL, "GEN trace:", C_FILL, 1, 0);
+            fill_text(GT_LABEL, pc, C_POP_BG, sf::SC_F16, GT_LABEL, "Trace (GEN / REF):", C_FILL, 1, 0);
             let mut gb = Buf::new();
             gb.push("Color: ").push(COLOUR_NAMES[gen_colour_idx() as usize % NPAL]);
             rbox_text(GT_COLOUR, pc, 8, c_gen(), C_POP_BG, sf::SC_F16, gb.as_str(), CH1_INK[gen_colour_idx() as usize % NPAL]);
-            option_list(GT_LIST, pc, &["On", "Off"], 44, if v.gen_trace { 0 } else { 1 });
+            // Off / the computed GEN trace / REF (scope_ref.rs) in its place.
+            option_list(GT_LIST, pc, &["Off", "GEN", "REF"], 44, if v.gen_trace { 1 } else if v.ref_on { 2 } else { 0 });
             // opendm40: the DMM as CH2 and its V/div.
             fill_c(rect(14, 211, 399, 49), pc, C_POP_BG);
             fill_text(C2_LABEL, pc, C_POP_BG, sf::SC_F16, C2_LABEL, "CH2 (DMM):", C_FILL, 1, 0);
@@ -3807,7 +3817,7 @@ pub const GT_LABEL: Rect = rect(24, 163, 180, 20);
 pub const DK_MINUS: Rect = rect(98, 106, 30, 18);
 pub const DK_VALUE: Rect = rect(130, 106, 40, 18);
 pub const DK_PLUS: Rect = rect(172, 106, 30, 18);
-pub const GT_LIST: Rect = rect(24, 183, 88, 24);
+pub const GT_LIST: Rect = rect(24, 183, 132, 24);
 pub const C2_LABEL: Rect = rect(24, 213, 180, 20);
 pub const C2_LIST: Rect = rect(24, 233, 88, 24);
 /// MF > Display: CH2's unit V / A (the multimeter's function), right of
@@ -3872,7 +3882,8 @@ pub enum MfHit {
     Width(bool),
     /// Trigger source, GEN trace on (opendm40).
     TSrc(u8),
-    GenTrace(bool),
+    /// MF > Display Trace: 0 off, 1 GEN, 2 REF.
+    Trace(u8),
     /// Trigger > Counter off / on (opendm40).
     Ctr(bool),
     /// The DMM CH2 on, its V/div step (true = up).
@@ -3947,8 +3958,8 @@ pub fn mf_hit(tab: u8, v: &PopVals, x: i16, y: i16) -> MfHit {
                 MfHit::Bright
             } else if rect(204, 119, 210, 36).has(x, y) {
                 MfHit::Grid
-            } else if let Some(i) = option_hit(GT_LIST, 2, 44, x, y) {
-                MfHit::GenTrace(i == 0)
+            } else if let Some(i) = option_hit(GT_LIST, 3, 44, x, y) {
+                MfHit::Trace(i as u8)
             } else if let Some(i) = option_hit(C2_LIST, 2, 44, x, y) {
                 MfHit::Ch2(i == 0)
             } else if let Some(i) = option_hit(C2_UNIT, 2, 44, x, y) {

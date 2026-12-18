@@ -91,6 +91,9 @@ mod trigsoft;
 mod scope_ui;
 #[path = "../../src/scope_dpo.rs"]
 mod scope_dpo;
+#[path = "../../src/scope_ref.rs"]
+#[allow(dead_code)]
+mod scope_ref;
 mod scope_add;
 mod dpo_ui;
 mod wide_ui;

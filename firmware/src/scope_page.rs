@@ -363,6 +363,14 @@ pub(super) struct Sp {
     /// hidden, at `edge_p0`.
     edge_y0: bool,
     edge_p0: Point,
+    /// REF (scope_ref.rs): a request waiting for the stopped record (1;
+    /// 2: the scope ran, runs again after the save), its record being
+    /// saved, the run to resume then.
+    ref_pend: u8,
+    ref_saving: bool,
+    ref_resume: bool,
+    /// The RUN key's press time (ms; 0: not down).
+    key_run: u64,
     pub press_fx: bool,
     pressed: u8,
     pressed_until: u64,
@@ -457,6 +465,10 @@ impl Sp {
             cur_hide: false,
             edge_y0: false,
             edge_p0: Point { x: 0, y: 0 },
+            ref_pend: 0,
+            ref_saving: false,
+            ref_resume: false,
+            key_run: 0,
             press_fx: true,
             pressed: 0,
             pressed_until: 0,
@@ -1245,7 +1257,14 @@ impl App {
     pub(super) fn sp_csv_poll(&mut self, now: u64) {
         let Some(r) = crate::screenshot::take_csv_result() else { return };
         self.scope.hold = false;
+        let is_ref = core::mem::replace(&mut self.sp.ref_saving, false);
         let mut t = *b"Saved SCOP000.DLG";
+        if is_ref {
+            t[..5].copy_from_slice(b"REF =");
+            if let crate::screenshot::Shot::Saved(n) = r {
+                crate::scope_ref::r().num = n as u16;
+            }
+        }
         let (txt, ok) = match r {
             crate::screenshot::Shot::Saved(n) => {
                 t[10] = b'0' + (n / 100 % 10) as u8;
@@ -1259,6 +1278,9 @@ impl App {
         };
         self.toast(now, txt, ok);
         self.beep(now, if ok { 100 } else { 500 });
+        if is_ref {
+            self.sp_ref_resume(now);
+        }
     }
 
     // ------------------------------------------------------------ math / FFT
@@ -1275,6 +1297,17 @@ impl App {
     fn sp_gen_frame(&mut self, f: &scope::Frame) {
         let c = cache();
         c.gseg = [su::EMPTY; scope::COLS];
+        // The screen's part of the record (REF's window, scope_ref.rs) and
+        // REF in the GEN trace's place while it is shown.
+        let rec = self.scope.record();
+        let t0 = self.scope.record_info().1;
+        if let Some(off) = rec.offset_of(&f.data).filter(|_| f.data.len() >= 2 && !self.scope.wave_on()) {
+            crate::scope_ref::window(off, f.data.len(), f.fs, t0);
+            if !self.scope.gen_trace && crate::scope_ref::shown() {
+                let z = 140.0 + self.scope.s.pos as f32;
+                crate::scope_ref::cols(&mut c.gseg, off, f.data.len(), f.fs, t0, z, 141.0 / (4.0 * self.scope.vdiv()));
+            }
+        }
         if !self.scope.gen_trace || f.data.len() < 2 {
             return;
         }
@@ -1524,6 +1557,13 @@ impl App {
     /// diff repaint.
     pub(super) fn sp_tick(&mut self, now: u64) {
         self.sp_csv_poll(now);
+        if self.sp.key_run != 0 && now.saturating_sub(self.sp.key_run) >= 1000 {
+            self.sp.key_run = 0;
+            self.sp_ref_req(now);
+        }
+        if self.sp.ref_pend != 0 && !self.scope.s.run {
+            self.sp_ref_take(now);
+        }
         if self.sp.pressed != 0 && now >= self.sp.pressed_until {
             self.sp.pressed = 0;
         }
@@ -1849,6 +1889,11 @@ impl App {
                 }
                 Some(true)
             }
+            // The RUN / STOP badge held: REF (scope_ref.rs).
+            Gesture::LongPress(p) if su::top_badge(p.x, p.y) == Some(0) => {
+                self.sp_ref_req(now);
+                Some(true)
+            }
             Gesture::LongPress(_) => {
                 // opendm40: a still long press on a marker recentres its item:
                 // trigger position -> screen centre, trigger level -> the
@@ -1898,6 +1943,18 @@ impl App {
                 Some(false)
             }
             Gesture::SwipeLeft | Gesture::SwipeRight if !self.sp.swipes => Some(false),
+            // The RUN key (owner 2026-12-18): RUN / STOP on its release,
+            // held 1 s: REF (`sp_tick`, scope_ref.rs).
+            Gesture::KeyDown(1) => {
+                self.beep(now, 50);
+                self.sp.key_run = now.max(1);
+                Some(false)
+            }
+            Gesture::KeyUp(1) if self.sp.key_run != 0 => {
+                self.sp.key_run = 0;
+                self.sp_key(clk, 1);
+                Some(false)
+            }
             Gesture::KeyDown(c) => {
                 self.beep(now, 50);
                 self.sp_key(clk, c);
@@ -2582,6 +2639,87 @@ impl App {
         self.sp_settings_changed();
     }
 
+    /// MF > Display Trace: 0 off, 1 GEN, 2 REF (scope_ref.rs; none held: a
+    /// hint how to take one).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap on the MF popup
+    pub(super) fn sp_trace_set(&mut self, i: u8, now: u64) {
+        let r = crate::scope_ref::r();
+        if i == 2 && !r.ok {
+            self.toast(now, crate::cold_str!("REF: hold RUN/STOP to take one"), false);
+            return;
+        }
+        r.on = i == 2;
+        if self.scope.gen_trace != (i == 1) {
+            self.gen_trace_set(i == 1, now);
+        } else {
+            self.scope_invalidate();
+        }
+    }
+
+    /// A long press on the RUN / STOP badge (scope_ref.rs): REF from the
+    /// screen and the record saved. Running: STOP first (its full
+    /// capture), `sp_ref_poll` takes it and runs again after the save.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a long press
+    pub(super) fn sp_ref_req(&mut self, now: u64) {
+        if self.scope.wave_on() {
+            self.toast(now, crate::cold_str!("REF: CH1 only"), false);
+            return;
+        }
+        if crate::screenshot::busy() || crate::csvlog::writing() || self.sp.ref_pend != 0 {
+            self.toast(now, crate::cold_str!("Disk busy, try again"), false);
+            return;
+        }
+        self.beep(now, 100);
+        if self.scope.s.run {
+            self.sp.ref_pend = 2;
+            let mut s = self.scope.s;
+            s.run = false;
+            self.scope_set(s, now);
+        } else {
+            self.sp.ref_pend = 1;
+        }
+    }
+
+    /// Per pass: a REF request whose record is in (the scope stopped):
+    /// REF from it, the record saved, and a run resumed after the save
+    /// (`sp_csv_poll`).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: after a long press only
+    fn sp_ref_take(&mut self, now: u64) {
+        let resume = self.sp.ref_pend == 2;
+        self.sp.ref_pend = 0;
+        let rec = self.scope.record();
+        let a = self.scope.volts(0.0);
+        let b = self.scope.volts(1.0) - a;
+        if !crate::scope_ref::take(&rec, a, b) {
+            self.toast(now, crate::cold_str!("REF: no record"), false);
+            return;
+        }
+        if self.scope.gen_trace {
+            self.gen_trace_set(false, now);
+        }
+        self.scope_invalidate();
+        self.sp.ref_resume = resume;
+        self.sp.ref_saving = true;
+        self.sp_save_csv(now);
+        if !self.scope.hold {
+            // Not saved (no disk, busy): REF is held anyway.
+            self.sp.ref_saving = false;
+            self.sp_ref_resume(now);
+        }
+    }
+
+    /// After a REF's save: a scope that ran before runs again.
+    fn sp_ref_resume(&mut self, now: u64) {
+        if core::mem::replace(&mut self.sp.ref_resume, false) {
+            let mut s = self.scope.s;
+            s.run = true;
+            self.scope_set(s, now);
+        }
+    }
+
     /// The GEN V/div one step (zoom in = smaller).
     fn gen_step(&mut self, zin: bool, now: u64) {
         let i = self.gen_vdiv_idx();
@@ -2675,6 +2813,7 @@ impl App {
             dec: self.dec_setup_vals(),
             tsrc: s.tsrc,
             gen_trace: self.scope.gen_trace,
+            ref_on: crate::scope_ref::shown(),
             cur: self.sp.ch1_cur,
             ch2_on: self.ch2.on,
             ch2_vdiv: self.ch2_label(),
@@ -3070,7 +3209,7 @@ impl App {
                 self.sp_settings_changed();
                 self.redraw = true;
             }
-            su::MfHit::GenTrace(on) => self.gen_trace_set(on, now),
+            su::MfHit::Trace(i) => self.sp_trace_set(i, now),
             su::MfHit::Ctr(on) => {
                 // The next acquisition is a software-triggered one
                 // (scope.rs `hw`); fcnt_poll starts the counter after it.
