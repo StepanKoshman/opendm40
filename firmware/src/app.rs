@@ -2659,7 +2659,7 @@ impl App {
         if tagged && sl >= 2 {
             crate::scope_stat::set_len(sl);
         }
-        self.dmm.ocomp = tagged && p[wn + 1] & 1 << 15 != 0;
+        self.dmm.ocomp = tagged && p[wn + 1] & 1 << 15 != 0 && crate::ovl::ok();
         // FR-05 rate / smoothing; UF-21: a V autorange stored before the
         // AUTO+ default (no "trusted" bit in W_DMM_EXT) restores as AUTO+.
         let ext = crate::meter::ext_settings(p[crate::persist::W_DMM_EXT]);
@@ -4257,7 +4257,7 @@ impl App {
                         self.ohm_null_tap(now, false);
                         self.redraw = true;
                     }
-                    Some(Err(9)) if b == Button::Ohm => {
+                    Some(Err(9)) if b == Button::Ohm && crate::ovl::ok() => {
                         self.dmm.set_ocomp(clk, !self.dmm.ocomp);
                         self.redraw = true;
                     }
@@ -5115,9 +5115,10 @@ impl App {
     }
 
     /// RES:OCOM ON|OFF / ? and DBG:OCOMp? (scpi_dmm): true = a reply was
-    /// put. Region C.
+    /// put. Region D: called with `ovl::ok()` only (without the overlay
+    /// the headers are unknown).
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
     fn scpi_ocomp(&mut self, clk: &mut Clock, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> bool {
         use crate::scpi::Cmd as C;
         match cmd {
@@ -5256,7 +5257,7 @@ impl App {
                 }
             },
             c @ (C::Tcor(_) | C::TcorCoef(..) | C::TcorT0(_) | C::TcorTemp | C::TcorNtc | C::TcorAll) => self.scpi_tcor(c, out, now),
-            c @ (C::ResOcomp(_) | C::DbgOcomp) => self.scpi_ocomp(clk, c, out),
+            c @ (C::ResOcomp(_) | C::DbgOcomp) if crate::ovl::ok() => self.scpi_ocomp(clk, c, out),
             C::TempUnit(Some(f)) => {
                 self.set_temp_f(f);
                 false

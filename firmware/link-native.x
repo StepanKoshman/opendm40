@@ -586,6 +586,8 @@ SECTIONS
         *(.rodata.*8opendm406fwlist*);
         *(.text.*8opendm408tcorpage*);
         *(.rodata.*8opendm408tcorpage*);
+        *(.text.*3dmm5ocomp*);
+        *(.rodata.*3dmm5ocomp*);
         *(.text.ovl .text.ovl.*);
         *(.rodata.ovl .rodata.ovl.*);
         . = ALIGN(4);

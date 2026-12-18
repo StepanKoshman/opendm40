@@ -2308,7 +2308,9 @@ pub struct Dmm {
     pub o6: Ohm600,
     /// OCOMP (Resistor Settings "OCOMP", SCPI RES:OCOM; persist p[68] bit
     /// 15): two source levels per reading on r0..r3 (`ocomp_active`,
-    /// ocomp.rs).
+    /// ocomp.rs). Its code is in region D: on only with the overlay (the
+    /// app sets it through `set_ocomp` or the settings load, both gated by
+    /// `ovl::ok()`).
     pub ocomp: bool,
     oc: ocomp::Ocomp,
 }
@@ -4124,8 +4126,10 @@ impl Dmm {
     }
 
     /// OCOMP on / off (the row is written again: the stock tap back).
+    /// Region D (the overlay): the app calls it only with `ovl::ok()`, so
+    /// `ocomp` is never on without the overlay.
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap / SCPI
+    #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
     pub fn set_ocomp(&mut self, clk: &mut Clock, on: bool) {
         if self.ocomp == on {
             return;
@@ -4143,12 +4147,14 @@ impl Dmm {
     /// conversion after a row write starts the plan (the row's registers
     /// read back as the chip has them). Each conversion feeds the
     /// watchdog: the phases between give no reading.
+    /// Region D (the overlay; `ocomp` is on only with it): ohm only, never
+    /// during an AD2 stream (the bus is the ISR's then).
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: ohm only, never during an AD2 stream (the bus is the ISR's then)
+    #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
     fn oc_step(&mut self, code: i32, now: u64) -> Option<i32> {
         self.wd_t = now;
         let (w, out) = if self.oc.fresh() {
-            let regs = [0x23, 0x24, 0x28, 0x31].map(hy::read1);
+            let regs = [hy::read1(0x23), hy::read1(0x24), hy::read1(0x28), hy::read1(0x31)];
             (Some(self.oc.begin(regs)), None)
         } else {
             self.oc.step(code)
@@ -4164,9 +4170,10 @@ impl Dmm {
     }
 
     /// DBG:OCOMp?: active, rho, then the last pair as ohms: A (the stock
-    /// reading of this pair), B, compensated; NaN where not known.
+    /// reading of this pair), B, compensated; NaN where not known. Region D
+    /// (the app asks only with `ovl::ok()`).
     #[inline(never)]
-    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: one SCPI query
+    #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
     pub fn ocomp_diag(&self) -> (bool, [f32; 4]) {
         let r = self.range.clamp(0, 6) as usize;
         let g = ohm_row_gain(r, cal(0x124 + 4 * r as u32, 1.0), cal(0x128, 1.0), cal(0x24, 1.0), cal(0x28, 1.0)) * OHM_RREF[r] / 0.9 / AD1_DIV;
