@@ -417,7 +417,7 @@ Functions:
 - `RESistance:NEGative` is Settings > Multimeter **Negative ohm**. Stored.
 - `RESistance:OCOMpensated` is **OCOMP** on the Resistor Settings page
   ([manual](README.md#resistance)): each reading at the selected test
-  current and at about 4 % of it, so a voltage in series with the resistor
+  current and at a small part of it, so a voltage in series with the resistor
   (thermoelectric voltages) cancels. 60 Ω … 60 kΩ only (on the other ranges
   the setting stays, the reading is the ordinary one); a reading takes 4 to
   5 times as long. Stored.

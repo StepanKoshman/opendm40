@@ -646,7 +646,7 @@ or mA range, an overload moves the meter to the 10 A shunt and shows
   metals warmed unevenly, a thermocouple in the loop, the input's own
   offset) adds e / I to an ordinary reading: 0.7 mV at 0.8 mA is about
   0.9 Ω. With OCOMP each reading is taken at two test currents, the selected
-  one and about 4 % of it, and that voltage cancels. On 60 Ω … 60 kΩ; the
+  one and a small part of it, and that voltage cancels. On 60 Ω … 60 kΩ; the
   multimeter page shows **OCOMP** after the test current there (on higher
   ranges the reading is the ordinary one). A reading takes 4 to 5 times as
   long. It does not take off the leads' resistance (that is **Null**). Kept

@@ -4137,7 +4137,7 @@ impl Dmm {
     /// as `Ocomp` asks (R23 with ENAD1 off first, then back on: AD1
     /// restarts), the compensated code when a pair is complete. The first
     /// conversion after a row write starts the plan (the row's registers
-    /// read back as the chip has them). Each conversion feeds the
+    /// read back as the chip has them; that conversion is dropped). Each conversion feeds the
     /// watchdog: the phases between give no reading.
     /// Region D (the overlay; `ocomp` is on only with it): ohm only, never
     /// during an AD2 stream (the bus is the ISR's then).
@@ -4145,12 +4145,11 @@ impl Dmm {
     #[cfg_attr(target_os = "none", link_section = ".text.ovl.ocomp")]
     fn oc_step(&mut self, code: i32, now: u64) -> Option<i32> {
         self.wd_t = now;
-        let (w, out) = if self.oc.fresh() {
-            let regs = [hy::read1(0x23), hy::read1(0x24), hy::read1(0x28), hy::read1(0x31)];
-            (Some(self.oc.begin(regs)), None)
-        } else {
-            self.oc.step(code)
-        };
+        if self.oc.fresh() {
+            self.oc.begin([hy::read1(0x23), hy::read1(0x24), hy::read1(0x28), hy::read1(0x31)]);
+            return None;
+        }
+        let (w, out) = self.oc.step(code);
         if let Some([r23, r24, r28, r31]) = w {
             hy::write(0x23, &[r23 & !0x80]);
             hy::write(0x24, &[r24]);

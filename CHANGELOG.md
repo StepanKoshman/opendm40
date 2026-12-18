@@ -11,7 +11,7 @@ section named after the tag as the release notes; how to cut a release:
 
 - **OCOMP: offset-compensated ohms** (owner, after the Keithley 2001):
   Resistor Settings > OCOMP (SCPI `RES:OCOM ON|OFF`). On 60 Ω … 60 kΩ each
-  reading is taken at two test currents (the selected one and ~4 % of it),
+  reading is taken at two test currents (the selected one and a small part of it),
   so a voltage in series with the resistor (thermo-EMF, the input offset)
   cancels; "OCOMP" after the test current on the multimeter page. A
   reading takes 4 to 5 times as long. Device check of the method: a K

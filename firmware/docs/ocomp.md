@@ -31,23 +31,45 @@ The ohm row stays; only R31 SFUVR (OP3's reference tap) changes between
 two conversions:
 
 - A: the row's own tap (VDS15 = 0.90 mA, AGNDP7 for 0.28 mA ON);
-- B: AGNDP0, about 4 % of that current.
+- B: AGNDP0 (~0.09 V), a small part of that current.
 
-Both are ordinary ratiometric conversions, so with I_A, I_B the two
-currents and rho = I_B / I_A:
+Both are ordinary ratiometric conversions, calibrated as
+R_X = (I_X · Rx + e) / I_X (at e = 0 both give Rx: the device agrees within
+0.01 Ω at room temperature). With rho = I_B / I_A:
 
     R_A = Rx + e / I_A,   R_B = Rx + e / I_B
     Rx  = (R_A − rho · R_B) / (1 − rho)
 
 The firmware forms the effective code (c_A − rho · c_B) / (1 − rho) and
 gives it to the normal ohm path (gain, factory offset, OL, autorange, Null,
-REL). rho comes from two more conversions with AD1 on FB − RLU against
-VDDA − AGND (the `DBG:SRC` drop phase with the wide reference: 2.1 V drops
-on 6 k / 60 k fit), one per tap, first and then every 8 pairs (and after
-each pair while it is not known: open leads give no drop). An error in rho
-only scales the correction e / I_A; with e = 0, R_A = R_B and the result is
-R_A whatever rho is. The input path's own offset counts as part of e and
-goes too.
+REL). The input path's own offset counts as part of e and goes too.
+
+### rho
+
+The same input (the row's R24) converted against a fixed reference (R28
+PB6 − AGND, 1.25 V) at both taps: v_X = H · (I_X · Rx + e), with the same
+input offsets as the ratiometric conversions (only the reference differs).
+So v_X / c_X = (H / G) · I_X and
+
+    rho = (v_B / v_A) · (c_A / c_B)
+
+whatever e is, the gains, and whichever node pair the stock row's
+ratiometric reference (R28 = 0x00) really is. Measured after the first
+pair (whose reading waits for it), then every 8 pairs; while it cannot be
+taken (a code under 0.01 % of full scale or clipped: shorted leads with no
+series voltage, open leads) it keeps its value, and with none the reading
+is the uncompensated one. An error in rho only scales the correction.
+
+The first build (145411d .. d6ba1e3) took rho from the drops across Rref
+(FB − RLU against VDDA − AGND, as `DBG:SRC` reads them: 0.038 on 600 Ω).
+On the device that over-corrected 4.4 times (below): the drops' ratio is
+not the ratio of the currents the ratiometric conversions see. Either the
+true ratio is ~0.009 (a leak at the Rref node at the B tap) or the drop
+conversions read wrong; *unknown* which. The method check with `DBG:SRC`
+did not catch it: its two-level estimate of a *change* of e does not depend
+on rho.
+
+### Timing
 
 Each phase switch writes R23 with ENAD1 off, R24 / R28 / R31, then R23
 (AD1 restarts) and drops one conversion. A reading is then 4 conversions
@@ -56,9 +78,6 @@ normal time. Ranges: r0..r3 (60 Ω … 60 kΩ), as the Keithley's lower ranges.
 600 kΩ and up are left out: their nodes settle slowly after a step (6 MΩ /
 60 MΩ: [hy3131-frontend-2026-10-26.md](hy3131-frontend-2026-10-26.md)),
 and 600 MΩ has its own two-phase cycle. Not during the fuse check.
-
-Noise: with rho ≈ 0.04 the result's noise is about 1.5 × that of one
-conversion (R_B is ~25 times noisier, weighted by rho / (1 − rho)).
 
 ## Device check of the method (2026-12-18, DBG:SRC build 03d1d77)
 
@@ -89,12 +108,24 @@ the ratiometric B conversion itself (a 36 mV reference on 600 Ω), its
 settling after the tap switch, and whether the factory offset (cal 0x144,
 one value for r1..r6: a resistance, not a voltage, *inferred*) should stay.
 
-## Device check of the firmware (to do)
+## Device checks of the firmware
 
-1. Same set-up, OCOMP off / on at room temperature: the two readings agree
-   (within the noise; a constant difference = the input offset's e / I_A,
-   then compare with shorted leads).
+d6ba1e3 (rho from the drops), same set-up, 600 Ω manual, MED, `RES:OCOM`
+toggled every 15 s over USB, FETC? means of each block:
+
+| | OCOMP off | OCOMP on |
+|---|---|---|
+| room temperature | 114.618 .. 114.679 Ω | 114.631 Ω |
+| junction in the fingers | 113.76 .. 113.94 Ω | 116.90 .. 117.08 Ω |
+
+Off moved by −0.72 Ω (as expected), on by +2.45 Ω: 4.4 times the
+correction needed, the other way. A reading every ~1.7 s with OCOMP (0.46 s
+without); the +1 digit after 8 averaged readings (~14 s).
+
+To do with the rho of the fixed-reference conversions:
+
+1. OCOMP off / on at room temperature: the two readings agree.
 2. OCOMP on, the junction warmed: the reading stays (the stock one moves
-   by ~1 Ω) and comes back to the cold value.
+   by ~0.7 Ω) and comes back to the cold value.
 3. 6 kΩ and 60 kΩ (manual range), the 0.28 mA ON variant: the same.
 4. Open leads, a short, AUTO across 600 Ω / 6 kΩ: OL, ~0 Ω, no hunting.
