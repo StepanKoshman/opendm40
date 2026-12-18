@@ -74,6 +74,30 @@ pub fn run(ck: &mut Checker, out: &str) {
             ck.fail(&format!("wide/combined/{name}"), format!("strip ring at x 479: {ring} rows"));
         }
     }
+    // Inter-channel items (owner 2026-12-18): the widest texts, CH2 / REF
+    // marks, in the normal and the wide bar.
+    {
+        let sc = all.iter().find(|s| s.name == "st03-auto-square").unwrap();
+        for wide in [false, true] {
+            scope_ui::set_wide(wide);
+            host::reset(0);
+            scope_ui::invalidate();
+            stock::load(sc);
+            scope_ui::update(&sc.m);
+            let mut b = [[0u8; 24]; 4];
+            let vals = [(20u8, -179.9f32), (21, -444.4e-6), (22, -44.4), (20, 12.3)];
+            let mut t: Vec<String> = vec![];
+            for (k, (id, v)) in vals.iter().enumerate() {
+                let f = crate::scope_meas::format(&mut b[k], *id, *v).to_string();
+                let mark = if k == 1 { scope_ui::CELL_REF } else { scope_ui::CELL_CH2 };
+                t.push(format!("{}{}", mark as char, f));
+            }
+            let tr: Vec<&str> = t.iter().map(|s| s.as_str()).collect();
+            scope_ui::cells(&sc.m, &tr);
+            save(out, &format!("meas-inter-{}", wide as u8));
+        }
+        scope_ui::set_wide(false);
+    }
     // The cursor tab hidden (owner 2026-12-05): an update from the shown
     // tab equals a fresh draw without it, narrow and wide, both views.
     for wide in [false, true] {

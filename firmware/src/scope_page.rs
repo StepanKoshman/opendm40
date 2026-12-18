@@ -366,6 +366,8 @@ pub(super) struct Sp {
     /// REF (scope_ref.rs): a request waiting for the stopped record (1;
     /// 2: the scope ran, runs again after the save), its record being
     /// saved, the run to resume then.
+    /// MF > Measure: inter-channel items to REF (else to CH2).
+    meas_bref: bool,
     ref_pend: u8,
     ref_saving: bool,
     ref_resume: bool,
@@ -465,6 +467,7 @@ impl Sp {
             cur_hide: false,
             edge_y0: false,
             edge_p0: Point { x: 0, y: 0 },
+            meas_bref: false,
             ref_pend: 0,
             ref_saving: false,
             ref_resume: false,
@@ -959,8 +962,13 @@ impl App {
                 (_, Some(r)) => (b"Ip-p", r.as_bytes()),
                 _ => (b"", f.as_bytes()),
             };
-            // A CH2 item: the cell's colour mark first (su::meas_cell).
-            let mark: &[u8] = if c2 { &[su::CELL_CH2] } else { b"" };
+            // A CH2 item: the cell's colour mark first (su::meas_cell); an
+            // inter-channel one: CH2's, or REF's with the flag.
+            let mark: &[u8] = match (crate::scope_meas::is_inter(sel), c2) {
+                (true, true) => &[su::CELL_REF],
+                (true, false) | (false, true) => &[su::CELL_CH2],
+                _ => b"",
+            };
             let k = (mark.len() + pre.len() + rest.len()).min(24);
             let mut j = 0;
             for &c in mark.iter().chain(pre).chain(rest).take(k) {
@@ -2833,6 +2841,7 @@ impl App {
             ch2_vdiv: self.ch2_label(),
             ch2_func: self.ch2_func_idx(),
             meas_src2: self.meas_src2,
+            meas_bref: self.sp.meas_bref,
         }
     }
 
@@ -3124,8 +3133,10 @@ impl App {
                 return;
             }
             su::MfHit::Cell(i) => {
-                // The channel picked with the Source cell (opendm40).
-                let i = if self.meas_src2 { i | crate::scope_meas::CH2 } else { i };
+                // The channel picked with the Source cell (opendm40); an
+                // inter-channel item: CH1 to REF with the "vs" cell's REF.
+                let flag = if i >= crate::scope_meas::INTER { self.sp.meas_bref } else { self.meas_src2 };
+                let i = if flag { i | crate::scope_meas::CH2 } else { i };
                 // Refuse a duplicate or a 6th item silently (stock: 5th).
                 if self.meas_n < crate::scope_meas::MAX_SEL && !self.meas_sel[..self.meas_n].contains(&i) {
                     self.meas_sel[self.meas_n] = i;
@@ -3148,6 +3159,9 @@ impl App {
             }
             su::MfHit::MeasSrc => {
                 self.meas_src2 = !self.meas_src2;
+            }
+            su::MfHit::MeasVs => {
+                self.sp.meas_bref = !self.sp.meas_bref;
             }
             su::MfHit::Clear => {
                 self.meas_n = 0;

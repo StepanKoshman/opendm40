@@ -3,10 +3,16 @@
 //! Stock item IDs: 0 Freq 1 +Duty 2 -Duty 3 +Wid 4 -Wid 5 +Pul 6 -Pul
 //! 9 Cycl 10 Vpp 11 Vrms 12 Vmax 13 Vmin 14 Vtop 15 Vbas 16 Vamp 18 Vcrm 19 Vavg
 //! (7/8/17 are the cursor readouts). Invalid values: NaN.
+//! opendm40 (owner 2026-12-18): 20 Phase, 21 Delay, 22 Ratio between CH1
+//! and a second trace, CH2 (the DMM) or, with the CH2 flag, REF
+//! (scope_ref.rs): `inter`, the app's `meas_inter`.
 
 use crate::scope::Scope;
 
-pub const ITEMS: [(u8, &str, Unit); 20] = [
+/// Items (stock 0..20 and the inter-channel 20..23).
+pub const N: usize = 23;
+
+pub const ITEMS: [(u8, &str, Unit); N] = [
     (0, "Freq", Unit::Hz),
     (9, "Cycl", Unit::S),
     (10, "Vpp", Unit::V),
@@ -27,7 +33,19 @@ pub const ITEMS: [(u8, &str, Unit); 20] = [
     (7, "X2-1", Unit::S),
     (8, "Xf", Unit::Hz),
     (17, "Y2-1", Unit::V),
+    (20, "Phase", Unit::Deg),
+    (21, "Delay", Unit::Ds),
+    (22, "Ratio", Unit::Db),
 ];
+
+/// The first inter-channel item (20 Phase, 21 Delay, 22 Ratio): CH1 to
+/// CH2, or with the CH2 flag to REF.
+pub const INTER: u8 = 20;
+
+/// The item is an inter-channel one.
+pub const fn is_inter(sel: u8) -> bool {
+    item(sel) >= INTER
+}
 
 /// Default selection (stock 0x0804c6ac): Freq, Vpp, Cycl, Vrms.
 pub const DEFAULT_SEL: [u8; 4] = [0, 10, 9, 11];
@@ -51,7 +69,7 @@ pub const fn is_ch2(sel: u8) -> bool {
 
 /// A selection byte a saved setting may hold.
 pub const fn valid(sel: u8) -> bool {
-    item(sel) < 20
+    (item(sel) as usize) < N
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -61,12 +79,75 @@ pub enum Unit {
     S,
     Pct,
     N,
+    /// Degrees (Phase), signed seconds (Delay), dB (Ratio).
+    Deg,
+    Ds,
+    Db,
 }
 
-/// Results indexed by stock item ID (0..20).
+/// Results indexed by item ID (0..N).
 #[derive(Clone, Copy)]
 pub struct Results {
-    pub v: [f32; 20],
+    pub v: [f32; N],
+}
+
+impl Results {
+    pub const NONE: Results = Results { v: [f32::NAN; N] };
+}
+
+/// One trace for `inter`: peak-to-peak (its unit) and the first rising
+/// crossing of its middle (fractional index; armed below a quarter of the
+/// span, so noise on a level does not count).
+pub fn edge<F: Fn(usize) -> f32>(n: usize, f: F) -> (f32, Option<f32>) {
+    if n < 4 {
+        return (f32::NAN, None);
+    }
+    let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
+    for i in 0..n {
+        let v = f(i);
+        lo = lo.min(v);
+        hi = hi.max(v);
+    }
+    let (arm, mid) = (lo + 0.25 * (hi - lo), 0.5 * (lo + hi));
+    if !(hi > lo) {
+        return (hi - lo, None);
+    }
+    let mut armed = false;
+    let mut prev = f(0);
+    for i in 1..n {
+        let v = f(i);
+        if v < arm {
+            armed = true;
+        } else if armed && v >= mid && prev < mid {
+            return (hi - lo, Some(i as f32 - 1.0 + (mid - prev) / (v - prev)));
+        }
+        prev = v;
+    }
+    (hi - lo, None)
+}
+
+/// Phase (degrees) and delay (s) of B to A (`out[0..2]`; the ratio,
+/// out[2], is the caller's): their first rising crossings `ta` / `tb` (s
+/// from the window's start), A's period `per` (s; NaN: the delay is not
+/// folded into +-half a period, no phase).
+pub fn inter(ta: Option<f32>, tb: Option<f32>, per: f32, out: &mut [f32]) {
+    let (Some(ta), Some(tb)) = (ta, tb) else {
+        out[0] = f32::NAN;
+        out[1] = f32::NAN;
+        return;
+    };
+    let mut d = tb - ta;
+    if per.is_finite() && per > 0.0 {
+        d -= per * libm_round(d / per);
+        out[0] = d / per * 360.0;
+    } else {
+        out[0] = f32::NAN;
+    }
+    out[1] = d;
+}
+
+fn libm_round(x: f32) -> f32 {
+    if x >= 0.0 { (x + 0.5) as i32 as f32 } else { -((-x + 0.5) as i32 as f32) }
 }
 
 fn sqrt(x: f32) -> f32 {
@@ -117,7 +198,7 @@ fn sum_sq(n: u32, s1: u64, s2: u64, v_0: f32, v_k: f32) -> f64 {
 /// edges, Freq and the duty still look at every sample (their timing), and
 /// a clipped sample still voids Vpp / Vamp. `k` 0 / 1: every sample.
 pub fn compute_codes<S: Src + ?Sized>(d: &S, fs: f32, v_0: f32, v_k: f32, k: usize) -> Results {
-    let mut r = Results { v: [f32::NAN; 20] };
+    let mut r = Results::NONE;
     let n = d.len();
     if n < 4 {
         return r;
@@ -356,7 +437,7 @@ pub fn format_unit<'a>(buf: &'a mut [u8; 24], id: u8, v: f32, amps: bool) -> &'a
         put(buf, name.as_bytes());
     }
     put(buf, b":");
-    if !v.is_finite() || (v < 0.0 && unit != Unit::V) {
+    if !v.is_finite() || (v < 0.0 && !matches!(unit, Unit::V | Unit::Deg | Unit::Ds | Unit::Db)) {
         put(buf, b" --");
         return core::str::from_utf8(&buf[..n]).unwrap_or("");
     }
@@ -386,6 +467,23 @@ pub fn format_unit<'a>(buf: &'a mut [u8; 24], id: u8, v: f32, amps: bool) -> &'a
                 (v * 1e3, "mHz")
             }
         }
+        Unit::S | Unit::Ds => {
+            let s = if v < 0.0 { -1.0 } else { 1.0 };
+            let v = v.abs();
+            let (x, p) = if v >= 1.0 {
+                (v, "s")
+            } else if v >= 1e-3 {
+                (v * 1e3, "ms")
+            } else if v >= 1e-6 {
+                (v * 1e6, "us")
+            } else {
+                (v * 1e9, "ns")
+            };
+            (s * x, p)
+        }
+        Unit::Deg => (v, "deg"),
+        Unit::Db => (v, "dB"),
+        #[allow(unreachable_patterns)]
         Unit::S => {
             if v >= 1.0 {
                 (v, "s")

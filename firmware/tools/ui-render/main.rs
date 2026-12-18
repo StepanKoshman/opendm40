@@ -799,7 +799,7 @@ fn status(page: u8) -> ui::Status {
 }
 
 fn meas_worst() -> (Vec<u8>, scope_meas::Results) {
-    let mut res = scope_meas::Results { v: [f32::NAN; 20] };
+    let mut res = scope_meas::Results::NONE;
     // Widest strings per unit class.
     for (id, _, u) in scope_meas::ITEMS.iter() {
         res.v[*id as usize] = match u {
@@ -808,6 +808,9 @@ fn meas_worst() -> (Vec<u8>, scope_meas::Results) {
             scope_meas::Unit::S => 444.4e-6,
             scope_meas::Unit::Pct => 44.4,
             scope_meas::Unit::N => 4444.0,
+            scope_meas::Unit::Deg => -179.9,
+            scope_meas::Unit::Ds => -444.4e-6,
+            scope_meas::Unit::Db => -44.4,
         };
     }
     (vec![0, 10, 9, 11], res)

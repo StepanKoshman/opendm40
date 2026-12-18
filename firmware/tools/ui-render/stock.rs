@@ -318,6 +318,7 @@ pub fn popvals(m: &Model) -> su::PopVals {
         tsrc: 0,
         gen_trace: false,
         ref_on: false,
+        meas_bref: false,
         cur: false,
         ch2_on: false,
         ch2_vdiv: su::Txt::EMPTY,

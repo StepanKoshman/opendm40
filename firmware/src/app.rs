@@ -726,8 +726,8 @@ impl App {
             relay_next: 0,
             meas_sel: [0, 10, 9, 11, 0],
             meas_n: 4,
-            meas_res: crate::scope_meas::Results { v: [f32::NAN; 20] },
-            meas_res2: crate::scope_meas::Results { v: [f32::NAN; 20] },
+            meas_res: crate::scope_meas::Results::NONE,
+            meas_res2: crate::scope_meas::Results::NONE,
             meas_src2: false,
             roll: true,
             sp: scope_page::Sp::new(),
@@ -2257,7 +2257,7 @@ impl App {
     /// readouts): CH2's measurements are computed.
     fn meas_ch2_wanted(&self) -> bool {
         use crate::scope_meas as sm;
-        self.meas_sel[..self.meas_n].iter().any(|&s| sm::is_ch2(s) && !matches!(sm::item(s), 7 | 8 | 17))
+        self.meas_sel[..self.meas_n].iter().any(|&s| sm::is_ch2(s) && !sm::is_inter(s) && !matches!(sm::item(s), 7 | 8 | 17))
     }
 
     /// Open the keypad for `target`. The generator targets open with the
@@ -3037,8 +3037,8 @@ impl App {
                 // No linear record (rolling; a stopped record zoomed out beyond
                 // its length): no measurements, not the last frame's (#128).
                 if !self.meas_res.v[19].is_nan() || !self.meas_res2.v[19].is_nan() {
-                    self.meas_res = crate::scope_meas::Results { v: [f32::NAN; 20] };
-                    self.meas_res2 = crate::scope_meas::Results { v: [f32::NAN; 20] };
+                    self.meas_res = crate::scope_meas::Results::NONE;
+                    self.meas_res2 = crate::scope_meas::Results::NONE;
                     self.cursor_values();
                     self.meas = [f32::NAN; 4];
                     self.sp.cells_due = true;
@@ -3060,7 +3060,8 @@ impl App {
                 let t1 = cyc();
                 crate::prof::enter(crate::prof::MEAS);
                 self.meas_res = crate::scope_meas::compute(&f.data, f.fs as f32, &self.scope, self.sp.hires);
-                self.meas_res2 = if self.meas_ch2_wanted() { self.ch2_meas(&f) } else { crate::scope_meas::Results { v: [f32::NAN; 20] } };
+                self.meas_res2 = if self.meas_ch2_wanted() { self.ch2_meas(&f) } else { crate::scope_meas::Results::NONE };
+                self.meas_inter(&f);
                 self.cursor_values();
                 crate::prof::exit(crate::prof::MEAS);
                 self.prof[1] = self.prof[1].max(cyc().wrapping_sub(t1) / 200);

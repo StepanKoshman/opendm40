@@ -285,7 +285,7 @@ impl App {
     /// `run` (main.rs; tools/stack-depth headroom), where CH1's already is.
     #[inline(never)]
     pub(super) fn ch2_meas(&self, f: &scope::Frame) -> crate::scope_meas::Results {
-        let none = crate::scope_meas::Results { v: [f32::NAN; 20] };
+        let none = crate::scope_meas::Results::NONE;
         if !self.ch2.on || self.scope.wave_on() || f.cols.is_some() || f.data.len() < 2 {
             return none;
         }
@@ -297,6 +297,63 @@ impl App {
         let Some((ia, ib)) = st.range_run(&mut st.run(), t0, len) else { return none };
         let (src, v_0, v_k) = st.meas_src(ia, ib);
         crate::scope_meas::compute_codes(&src, st.fs(), v_0, v_k, 1)
+    }
+
+    /// The inter-channel items (scope_meas INTER.., owner 2026-12-18): CH1
+    /// to CH2 into `meas_res.v[20..23]`, CH1 to REF into
+    /// `meas_res2.v[20..23]` (Phase, Delay, Ratio). Each trace's first
+    /// rising crossing of its middle (`scope_meas::edge`, at most ~4000
+    /// samples of a window: a decimated one), from the frame's start.
+    #[inline(never)]
+    pub(super) fn meas_inter(&mut self, f: &scope::Frame) {
+        use crate::pack10::Src;
+        let sel = &self.meas_sel[..self.meas_n];
+        let (want2, wantr) = (sel.iter().any(|&s| crate::scope_meas::is_inter(s) && !crate::scope_meas::is_ch2(s)), sel.iter().any(|&s| crate::scope_meas::is_inter(s) && crate::scope_meas::is_ch2(s)));
+        let n = f.data.len();
+        if !(want2 || wantr) || n < 8 || f.cols.is_some() || self.scope.wave_on() {
+            return;
+        }
+        let fs = f.fs as f32;
+        let step = (n / 4000).max(1);
+        let (ppa, ia) = crate::scope_meas::edge(n / step, |i| f.data.at(i * step) as f32);
+        let v_k = (self.scope.volts(1.0) - self.scope.volts(0.0)).abs();
+        let ppa = ppa * v_k;
+        let ta = ia.map(|x| x * step as f32 / fs);
+        let fr = self.meas_res.v[0];
+        let per = if fr > 0.0 { 1.0 / fr } else { f32::NAN };
+        let db = |b: f32| if ppa > 0.0 && b > 0.0 { crate::fft::ln(b / ppa) * 8.685_89 } else { f32::NAN };
+        if want2 && self.ch2.on {
+            if let (Some((t0, tstep)), Some(off)) = (self.scope.rec_time(), self.scope.record().offset_of(&f.data)) {
+                let st = scope_ch2::store();
+                let t0 = t0.wrapping_add((off as f64 * tstep as f64) as u64 as u32);
+                if let Some((a, b)) = st.range_run(&mut st.run(), t0, n as f32 * tstep) {
+                    let (src, _, vk2) = st.meas_src(a, b);
+                    let m = src.len();
+                    let s2 = (m / 4000).max(1);
+                    let (pp, ib) = crate::scope_meas::edge(m / s2, |i| src.at(i * s2) as f32);
+                    let o = &mut self.meas_res.v[20..23];
+                    crate::scope_meas::inter(ta, ib.map(|x| x * s2 as f32 / st.fs()), per, o);
+                    o[2] = db(pp * vk2.abs());
+                }
+            }
+        }
+        if wantr && crate::scope_ref::r().ok {
+            let r = crate::scope_ref::r();
+            let (_, t0i, _) = self.scope.record_info();
+            if let Some(off) = self.scope.record().offset_of(&f.data) {
+                // The window in REF's points.
+                let ts = (off as f32 - t0i as f32) / fs;
+                let pa = ((ts - r.t0) / r.dt).max(0.0) as usize;
+                let pb = (((ts + n as f32 / fs - r.t0) / r.dt).max(0.0) as usize).min(r.n as usize);
+                if pb > pa + 4 {
+                    let (pp, ib) = crate::scope_meas::edge(pb - pa, |i| r.v[pa + i] as f32);
+                    let tb = ib.map(|x| (pa as f32 + x) * r.dt + r.t0 - ts);
+                    let o = &mut self.meas_res2.v[20..23];
+                    crate::scope_meas::inter(ta, tb, per, o);
+                    o[2] = db(pp * r.vk);
+                }
+            }
+        }
     }
 
     /// CH2 rows of a frame (model rows per engine column, 0 V on the

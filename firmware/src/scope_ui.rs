@@ -1277,15 +1277,18 @@ fn magnifier(r: Rect, plus: bool, x: i16, y: i16) -> bool {
 /// First byte of a measurement cell's text: the item measures CH2 (its
 /// text in the CH2 colour; not drawn).
 pub const CELL_CH2: u8 = 0x02;
+/// The same for REF (an inter-channel item to REF: its text in C_REF).
+pub const CELL_REF: u8 = 0x03;
 
 pub fn meas_cell(m: &Model, i: usize, text: &str) {
     // The wide bar's 95 px steps: 1 px apart, the cells as wide as the
     // normal ones (94 px: "Freq:1.00kHz" unshortened).
     let st = meas_step();
     let r = rect(MEAS_X + st * i as i16, 302, if wide() { st - 1 } else { st - 2 }, 17);
-    let (text, ch2) = match text.strip_prefix(CELL_CH2 as char) {
-        Some(t) => (t, true),
-        None => (text, false),
+    let (text, ch2, rf) = match (text.strip_prefix(CELL_CH2 as char), text.strip_prefix(CELL_REF as char)) {
+        (Some(t), _) => (t, true, false),
+        (_, Some(t)) => (t, false, true),
+        _ => (text, false, false),
     };
     // The widest texts ("Freq:444.4kHz", 98 px) do not fit the 94 px cell
     // of the 39 px divisions: the label's first letter then ("F:444.4kHz").
@@ -1298,7 +1301,13 @@ pub fn meas_cell(m: &Model, i: usize, text: &str) {
         _ => Txt::new(text),
     };
     let t = Ink::new(sf::SC_F12, r, text.as_str(), 8, 0);
-    let pal = if ch2 { c_ch2() } else { m.pal_text() };
+    let pal = if ch2 {
+        c_ch2()
+    } else if rf {
+        C_REF
+    } else {
+        m.pal_text()
+    };
     paint(r, &[(K_SHAPE, C_BAR), (K_TEXT, C_BAR)], |x, y| {
         if let Some(g) = t.at(x, y) {
             return (pal, tag(2, g));
@@ -3400,8 +3409,8 @@ impl Arm {
 // Settings), CH1 popup (Coupling / Probe / Color), Math popup (inert: no
 // math engine). Drawn by composition like the page; AA off.
 
-pub const MEAS_NAMES: [&str; 20] =
-    ["Freq", "+Duty", "-Duty", "+Wid", "-Wid", "+Pul", "-Pul", "X2-1", "Xf", "Cycl", "Vp-p", "Vrms", "Vmax", "Vmin", "Vtop", "Vbas", "Vamp", "Y2-1", "Vcrm", "Vavg"];
+pub const MEAS_NAMES: [&str; crate::scope_meas::N] =
+    ["Freq", "+Duty", "-Duty", "+Wid", "-Wid", "+Pul", "-Pul", "X2-1", "Xf", "Cycl", "Vp-p", "Vrms", "Vmax", "Vmin", "Vtop", "Vbas", "Vamp", "Y2-1", "Vcrm", "Vavg", "Phase", "Delay", "Ratio"];
 pub const PROBE_NAMES: [&str; 13] = ["0.1X", "0.2X", "0.5X", "1X", "2X", "5X", "10X", "20X", "50X", "100X", "200X", "500X", "1000X"];
 /// FFT windows (stock five, "Hanming" spelled Hamming, + flat-top; the same
 /// order as fft::WIN_NAMES).
@@ -3410,6 +3419,9 @@ pub const WINDOWS: [&str; 6] = ["Rectangular", "Blackman", "Hanning", "Hamming",
 pub const MF_TABS: [&str; 5] = ["Measure", "Display", "Trigger", "Settings", "Decode"];
 /// MF > Measure: the grid place of the Source cell (after the 20 items).
 const MEAS_SRC_CELL: i16 = 20;
+/// MF > Measure: the inter-channel items' "vs CH2 / vs REF" cell (the 4th
+/// row's last).
+const MEAS_VS_CELL: i16 = 27;
 /// Tab pitch (stock four tabs: 101 px; five: 80).
 const MF_TAB_W: i16 = 80;
 
@@ -3469,6 +3481,9 @@ pub struct PopVals {
     pub ch2_func: u8,
     /// MF > Measure: the next picked item measures CH2 (the Source cell).
     pub meas_src2: bool,
+    /// MF > Measure: the next inter-channel item is CH1 to REF (else to
+    /// CH2; its "vs" cell).
+    pub meas_bref: bool,
 }
 
 /// Which popup is open (tab).
@@ -3622,7 +3637,7 @@ pub fn slider_value(x: i16) -> f32 {
 /// MF popup page height per tab (box h = 40 + page).
 /// (Trigger: stock 55; opendm40 125 with the trigger-type rows, UF-13;
 /// Decode: ui_decode.rs.)
-const MF_PAGE_H: [i16; 5] = [150, 200, 225, 55, dec::PAGE_H];
+const MF_PAGE_H: [i16; 5] = [185, 200, 225, 55, dec::PAGE_H];
 
 /// The box a popup paints whole: a graph hole while it is open (a full
 /// repaint under an open popup does not draw the graph there first).
@@ -3663,29 +3678,39 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
     let pc = rect(14, 61, 399, page_h - 1);
     match tab {
         0 => {
-            fill_c(rect(15, 61, 398, 110), pc, C_POP_BG);
+            fill_c(rect(15, 61, 398, 145), pc, C_POP_BG);
             // The item names in the colour of the channel they measure.
             let ink = if v.meas_src2 { c_ch2() } else { C_WHITE };
+            let cell = |i: i16| rect(16 + 57 * (i % 7), 66 + 35 * (i / 7), 55, 30);
             for i in 0..20i16 {
-                let r = rect(16 + 57 * (i % 7), 66 + 35 * (i / 7), 55, 30);
                 let c = if v.pressed_cell == Some(i as u8) { C_DIS } else { C_BAR };
-                rbox_text(r, pc, 8, c, C_POP_BG, sf::SC_F16, MEAS_NAMES[i as usize], ink);
+                rbox_text(cell(i), pc, 8, c, C_POP_BG, sf::SC_F16, MEAS_NAMES[i as usize], ink);
             }
             // opendm40: the Source cell in the grid's free 21st place.
-            let i = MEAS_SRC_CELL;
-            let r = rect(16 + 57 * (i % 7), 66 + 35 * (i / 7), 55, 30);
             let (t, c) = if v.meas_src2 { ("CH2", c_ch2()) } else { ("CH1", C_YELLOW) };
-            rbox_text(r, pc, 8, C_POP_TAB, C_POP_BG, sf::SC_F16, t, c);
-            fill_c(rect(15, 171, 398, 40), pc, C_POP_BG);
+            rbox_text(cell(MEAS_SRC_CELL), pc, 8, C_POP_TAB, C_POP_BG, sf::SC_F16, t, c);
+            // opendm40 (owner 2026-12-18): the 4th row, CH1 to CH2 / REF
+            // (scope_meas INTER..N, grid cells 21..23; cell 27: "vs").
+            let ink2 = if v.meas_bref { C_REF } else { c_ch2() };
+            for k in 0..3i16 {
+                let c = if v.pressed_cell == Some(20 + k as u8) { C_DIS } else { C_BAR };
+                rbox_text(cell(21 + k), pc, 8, c, C_POP_BG, sf::SC_F16, MEAS_NAMES[20 + k as usize], ink2);
+            }
+            rbox_text(cell(MEAS_VS_CELL), pc, 8, C_POP_TAB, C_POP_BG, sf::SC_F16, if v.meas_bref { "B:REF" } else { "B:CH2" }, ink2);
+            fill_c(rect(15, 206, 398, 40), pc, C_POP_BG);
             // opendm40: 5 selected items (the wide graph shows the 5th).
             for k in 0..v.meas_n.min(crate::scope_meas::MAX_SEL as u8) as usize {
-                let r = rect(16 + 54 * k as i16, 176, 52, 30);
+                let r = rect(16 + 54 * k as i16, 211, 52, 30);
                 let sel = v.meas[k];
-                let c = if crate::scope_meas::is_ch2(sel) { c_ch2() } else { C_YELLOW };
-                rbox_text(r, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, MEAS_NAMES[crate::scope_meas::item(sel) as usize % 20], c);
+                let c = match (crate::scope_meas::is_inter(sel), crate::scope_meas::is_ch2(sel)) {
+                    (true, true) => C_REF,
+                    (true, false) | (false, true) => c_ch2(),
+                    _ => C_YELLOW,
+                };
+                rbox_text(r, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, MEAS_NAMES[crate::scope_meas::item(sel) as usize % crate::scope_meas::N], c);
             }
-            rbox_text(rect(288, 176, 56, 30), pc, 8, C_ORANGE, C_POP_BG, sf::SC_F16, "Clear", C_WHITE);
-            rbox_text(rect(348, 176, 60, 30), pc, 8, C_PURPLE, C_POP_BG, sf::SC_F16, "Default", C_WHITE);
+            rbox_text(rect(288, 211, 56, 30), pc, 8, C_ORANGE, C_POP_BG, sf::SC_F16, "Clear", C_WHITE);
+            rbox_text(rect(348, 211, 60, 30), pc, 8, C_PURPLE, C_POP_BG, sf::SC_F16, "Default", C_WHITE);
         }
         1 => {
             fill_c(rect(14, 61, 399, 100), pc, C_POP_BG);
@@ -3865,6 +3890,8 @@ pub enum MfHit {
     SelCell(u8),
     /// The Source cell (opendm40): CH1 / CH2 for the next picked item.
     MeasSrc,
+    /// MF > Measure: the inter-channel items' vs CH2 / vs REF.
+    MeasVs,
     Clear,
     Default,
     Roll(bool),
@@ -3923,13 +3950,17 @@ pub fn mf_hit(tab: u8, v: &PopVals, x: i16, y: i16) -> MfHit {
     match tab {
         0 => {
             // Each grid cell owns the gaps around it (pitch 57 x 35).
-            if y < 171 {
-                let (c, r) = (((x - 15) / 57).clamp(0, 6), ((y - 64) / 35).clamp(0, 2));
+            if y < 206 {
+                let (c, r) = (((x - 15) / 57).clamp(0, 6), ((y - 64) / 35).clamp(0, 3));
                 let i = r * 7 + c;
                 return if i < 20 {
                     MfHit::Cell(i as u8)
                 } else if i == MEAS_SRC_CELL {
                     MfHit::MeasSrc
+                } else if (21..24).contains(&i) {
+                    MfHit::Cell(i as u8 - 1)
+                } else if i == MEAS_VS_CELL {
+                    MfHit::MeasVs
                 } else {
                     MfHit::Inside
                 };

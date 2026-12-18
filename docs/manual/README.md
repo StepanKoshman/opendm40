@@ -1591,7 +1591,7 @@ menu.
 
 ### Measurements
 
-Press **MF**: the **Measure** tab lists 20 measurements. Tap up to four;
+Press **MF**: the **Measure** tab lists 23 measurements. Tap up to four;
 tap a selected one to remove it. **Clear** removes all, **Default**
 restores Freq, Vp-p, Cycl, Vrms.
 
@@ -1625,6 +1625,16 @@ widths of fast signals are coarse) and show **--** while CH2 is off.
 | **Y2-1** | Voltage between the Y cursors. |
 | **Vcrm** | RMS over whole cycles. |
 | **Vavg** | Mean. |
+| **Phase** | Phase of B to CH1, −180..180°: B's delay as a share of CH1's period. |
+| **Delay** | Time from CH1's first rising edge on screen to B's nearest one (± half a period). |
+| **Ratio** | B's peak to peak over CH1's, in dB. |
+
+The last three compare CH1 with a second trace **B**: the cell at the end
+of their row, **B:CH2** / **B:REF**, chooses it for the next tapped one —
+the multimeter channel ([CH2 (DMM)](#display-settings), magenta) or the
+[reference trace](#reference-trace-ref) (grey). An edge is the crossing of
+the middle between the trace's lowest and highest value, upwards. B = CH2
+has CH2's time resolution (38.4 k samples/s at most).
 
 The measurements use the part of the signal on screen and update up to
 about three times a second. While the trace rolls, and on a stopped

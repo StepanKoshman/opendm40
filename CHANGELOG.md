@@ -22,6 +22,8 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **Scope: Phase, Delay, Ratio between CH1 and CH2 or REF** (owner): a 4th
+  row in MF > Measure with a B:CH2 / B:REF cell.
 - **Scope reference trace (REF)** (owner): hold RUN (or the run badge)
   to stop, take the screen as REF and save the capture (SCOPnnn); MF >
   Display Trace Off / GEN / REF; the gallery shows scope captures and its
