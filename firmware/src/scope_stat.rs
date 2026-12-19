@@ -1,12 +1,15 @@
-//! Statistics of one scope measurement (owner 2026-12-18): a tap on a
-//! measurement cell of the bar shows the minimum, maximum and mean of its
-//! last `len` values (a sliding window, 2..=MAX, MF > Settings "Stat") in a
-//! translucent box above the cell (scope_ui `stat_box`); a tap again, or
-//! another selection, hides it. One value per measurement update (~300 ms,
-//! finite values only).
+//! Statistics of the scope measurements (owner 2026-12-18; per cell
+//! 2026-12-19): a tap on a measurement cell of the bar shows the minimum,
+//! maximum and mean of its last `len` values (a sliding window, 2..=MAX, MF
+//! > Settings "Stat") in a translucent box above the cell (scope_ui
+//! `stat_box`); a tap again hides it. Each cell has its own (owner
+//! 2026-12-19: turning on another cell kept the first one off), so any of
+//! the cells can show it at once. One value per measurement update (~300
+//! ms, finite values only); also while CH2 streams (owner: with CH1 + CH2
+//! the box stayed empty; region C code, a seldom call: link-native.x).
 //!
-//! RAM: the window in the backup SRAM (.bkp_bss, ~0.5 KB; the main SRAM is
-//! at its floor).
+//! RAM: the windows in .sram_bss (2 KB: scope::CAP gave 1 K samples), the
+//! rest in the backup SRAM (.bkp_bss).
 
 use crate::scope_ui::Txt;
 
@@ -14,23 +17,37 @@ use crate::scope_ui::Txt;
 pub const MAX: usize = 100;
 /// The window's default length.
 pub const DEF: u8 = 20;
+/// Cells with statistics (scope_ui::meas_cells, wide view).
+pub const CELLS: usize = 5;
 
-pub struct Stat {
-    /// The cell (1..=5; 0: off) and the selection byte it showed.
-    pub k: u8,
+#[derive(Clone, Copy)]
+pub struct Cell {
+    /// Shown, and the selection byte it shows.
+    pub on: bool,
     pub sel: u8,
-    /// Window length (0: DEF), values held, the next slot.
-    len: u8,
+    /// Values held, the next slot.
     n: u8,
     i: u8,
-    v: [f32; MAX],
     /// The box's lines (Max / Min / Avg / n) and whether they changed.
     pub txt: [Txt; 4],
     pub dirty: bool,
 }
 
+impl Cell {
+    const OFF: Cell = Cell { on: false, sel: 0, n: 0, i: 0, txt: [Txt::EMPTY; 4], dirty: false };
+}
+
+pub struct Stat {
+    /// Window length (0: DEF).
+    len: u8,
+    pub c: [Cell; CELLS],
+}
+
 #[cfg_attr(target_os = "none", link_section = ".bkp_bss")]
-static mut S: Stat = Stat { k: 0, sel: 0, len: 0, n: 0, i: 0, v: [0.0; MAX], txt: [Txt::EMPTY; 4], dirty: false };
+static mut S: Stat = Stat { len: 0, c: [Cell::OFF; CELLS] };
+
+#[cfg_attr(target_os = "none", link_section = ".sram_bss")]
+static mut V: [[f32; MAX]; CELLS] = [[0.0; MAX]; CELLS];
 
 pub fn st() -> &'static mut Stat {
     // SAFETY: main loop only, no reference kept across calls.
@@ -48,63 +65,78 @@ pub fn len() -> u8 {
 pub fn set_len(l: u8) {
     let s = st();
     s.len = l.clamp(2, MAX as u8);
-    s.n = s.n.min(s.len);
-    s.i %= s.len;
+    let l = s.len;
+    for c in s.c.iter_mut() {
+        c.n = c.n.min(l);
+        c.i %= l;
+    }
 }
 
-/// Show cell `k` (0..5) of item `sel`, or hide it when it is shown.
+/// Any cell shows statistics.
+pub fn any() -> bool {
+    st().c.iter().any(|c| c.on)
+}
+
+/// Cell `k` (0..CELLS) of item `sel`: shown, or hidden when it is shown.
 pub fn toggle(k: u8, sel: u8) {
-    let s = st();
-    if s.k == k + 1 {
-        s.k = 0;
+    let Some(c) = st().c.get_mut(k as usize) else { return };
+    if c.on {
+        c.on = false;
     } else {
-        s.k = k + 1;
-        s.sel = sel;
-        s.n = 0;
-        s.i = 0;
-        s.txt = [Txt::EMPTY; 4];
+        *c = Cell { on: true, sel, ..Cell::OFF };
     }
-    s.dirty = true;
+    c.dirty = true;
 }
 
-pub fn off() {
-    let s = st();
-    if s.k != 0 {
-        s.k = 0;
-        s.dirty = true;
+/// Cell `k` hidden.
+pub fn off(k: usize) {
+    if let Some(c) = st().c.get_mut(k) {
+        if c.on {
+            c.on = false;
+            c.dirty = true;
+        }
     }
 }
 
-/// A new value of the shown item; `fmt` writes a value in its unit.
+/// Every cell hidden.
+pub fn off_all() {
+    for k in 0..CELLS {
+        off(k);
+    }
+}
+
+/// A new value of cell `k`'s item; `fmt` writes a value in its unit.
 #[inline(never)]
 #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
-pub fn push(v: f32, fmt: &dyn Fn(&mut [u8; 24], f32) -> usize) {
-    let s = st();
-    if s.k == 0 || !v.is_finite() {
+pub fn push(k: usize, v: f32, fmt: &dyn Fn(&mut [u8; 24], f32) -> usize) {
+    let l = len();
+    let Some(c) = st().c.get_mut(k) else { return };
+    if !c.on || !v.is_finite() {
         return;
     }
-    let l = len();
-    s.v[s.i as usize % MAX] = v;
-    s.i = (s.i + 1) % l;
-    s.n = (s.n + 1).min(l);
+    // SAFETY: main loop only.
+    let w = unsafe { &mut (*core::ptr::addr_of_mut!(V))[k] };
+    w[c.i as usize % MAX] = v;
+    c.i = (c.i + 1) % l;
+    c.n = (c.n + 1).min(l);
     let (mut lo, mut hi, mut sum) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32);
-    for &x in &s.v[..s.n as usize] {
+    for &x in &w[..c.n as usize] {
         lo = lo.min(x);
         hi = hi.max(x);
         sum += x;
     }
     let mut b = [0u8; 24];
-    for (j, (name, x)) in [("Max ", hi), ("Min ", lo), ("Avg ", sum / s.n as f32)].into_iter().enumerate() {
+    for (j, (name, x)) in [("Max ", hi), ("Min ", lo), ("Avg ", sum / c.n as f32)].into_iter().enumerate() {
         let mut t = Txt::new(name);
-        let k = fmt(&mut b, x);
-        t.push(core::str::from_utf8(&b[..k]).unwrap_or("--"));
-        s.txt[j] = t;
+        let n = fmt(&mut b, x);
+        t.push(core::str::from_utf8(&b[..n]).unwrap_or("--"));
+        c.txt[j] = t;
     }
     let mut t = Txt::new("n ");
-    let mut c = [0u8; 16];
-    t.push(crate::dmm::format(&mut c, s.n as f32, 0));
+    let mut d = [0u8; 16];
+    t.push(crate::dmm::format(&mut d, c.n as f32, 0));
     t.push("/");
-    t.push(crate::dmm::format(&mut c, l as f32, 0));
-    s.txt[3] = t;
-    s.dirty = true;
+    t.push(crate::dmm::format(&mut d, l as f32, 0));
+    c.txt[3] = t;
+    c.dirty = true;
 }

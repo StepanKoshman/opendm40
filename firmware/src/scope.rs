@@ -68,8 +68,9 @@ const STREAM_SPIN_US: u64 = 1000;
 /// SRAM floor (docs/native-boot.md "SRAM audit"). Debug builds with RAM-hungry features (dbg-touch
 /// 1.9 KB, acdc-trace 1.8 KB, acdc-meth 0.5 KB) give up 1 K samples each
 /// to stay above the 8 KiB SRAM floor. 42 K since 0.4.31: the REF trace
-/// (scope_ref.rs, 2 KB) took 1 K (owner 2026-12-18).
-pub const CAP: usize = (42
+/// (scope_ref.rs, 2 KB) took 1 K (owner 2026-12-18); 41 K: the statistics'
+/// windows of every cell (scope_stat.rs, 2 KB; owner 2026-12-19).
+pub const CAP: usize = (41
     - cfg!(feature = "dbg-touch") as usize
     - cfg!(feature = "acdc-trace") as usize
     - cfg!(feature = "acdc-meth") as usize)

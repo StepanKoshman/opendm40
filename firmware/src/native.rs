@@ -202,7 +202,8 @@ pub fn boot_words() -> [u32; 31] {
 }
 
 /// Board bring-up + fatren + calibration backup, then opendm40 main (normal mode).
-fn normal(_info: &BootInfo, dry: bool) -> ! {
+fn normal(info: &BootInfo, dry: bool) -> ! {
+    crate::power::boot_check(info.unattended);
     pre_main(dry);
     crate::main()
 }

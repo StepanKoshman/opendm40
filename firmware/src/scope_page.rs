@@ -2741,12 +2741,13 @@ impl App {
         }
     }
 
-    /// The statistics' item (scope_stat.rs): its newest value; hidden when
-    /// the selection no longer holds it there. Region C: paused while the
-    /// AD2 stream runs (CH2 on).
+    /// The statistics' items (scope_stat.rs): their newest values; a cell
+    /// whose selection no longer holds its item hides. Region C, also while
+    /// the AD2 stream runs (CH2 on): once per measurement update, a seldom
+    /// call (link-native.x).
     #[inline]
     pub(super) fn sp_stat_push(&mut self) {
-        if crate::scope_stat::st().k != 0 && !crate::hy3131::streaming() {
+        if crate::scope_stat::any() {
             self.sp_stat_push_c();
         }
     }
@@ -2754,23 +2755,27 @@ impl App {
     #[inline(never)]
     #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     fn sp_stat_push_c(&mut self) {
-        let s = crate::scope_stat::st();
-        let k = s.k as usize - 1;
-        if k >= self.meas_n || self.meas_sel[k] != s.sel {
-            crate::scope_stat::off();
-            return;
+        for k in 0..crate::scope_stat::CELLS {
+            let c = crate::scope_stat::st().c[k];
+            if !c.on {
+                continue;
+            }
+            if k >= self.meas_n || self.meas_sel[k] != c.sel {
+                crate::scope_stat::off(k);
+                continue;
+            }
+            let sel = c.sel;
+            let id = crate::scope_meas::item(sel);
+            let c2 = crate::scope_meas::is_ch2(sel);
+            let res = if c2 { &self.meas_res2 } else { &self.meas_res };
+            let amps = if c2 && !crate::scope_meas::is_inter(sel) { crate::scope_ch2::store().scale().amps } else { self.sp.ch1_cur };
+            crate::scope_stat::push(k, res.v[id as usize], &|b: &mut [u8; 24], x: f32| {
+                let n = crate::scope_meas::format_unit(b, id, x, amps).len();
+                let p = b[..n].iter().position(|&c| c == b':').map_or(0, |p| p + 1);
+                b.copy_within(p..n, 0);
+                n - p
+            });
         }
-        let sel = s.sel;
-        let id = crate::scope_meas::item(sel);
-        let c2 = crate::scope_meas::is_ch2(sel);
-        let res = if c2 { &self.meas_res2 } else { &self.meas_res };
-        let amps = if c2 && !crate::scope_meas::is_inter(sel) { crate::scope_ch2::store().scale().amps } else { self.sp.ch1_cur };
-        crate::scope_stat::push(res.v[id as usize], &|b: &mut [u8; 24], x: f32| {
-            let n = crate::scope_meas::format_unit(b, id, x, amps).len();
-            let p = b[..n].iter().position(|&c| c == b':').map_or(0, |p| p + 1);
-            b.copy_within(p..n, 0);
-            n - p
-        });
     }
 
     /// After a REF's save: a scope that ran before runs again.

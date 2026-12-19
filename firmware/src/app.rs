@@ -1835,6 +1835,12 @@ impl App {
             self.note_host_activity(now);
         }
         self.power.poll(now);
+        // Battery empty (power.rs BAT_CUT, two reads = 4 s): off before a
+        // brown-out (device 2026-12-19: one looped through resets).
+        if self.power.low_n >= 2 {
+            self.persist_now();
+            power_off();
+        }
         // The external NTC (power.rs, every 2 s; NaN without it).
         self.dmm.set_ntc(self.power.ntc_t, now);
         self.gen.watch();

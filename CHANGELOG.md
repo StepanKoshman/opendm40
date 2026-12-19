@@ -71,6 +71,21 @@ section named after the tag as the release notes; how to cut a release:
 DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифмические счётчики,
 субпиксельные попадания из 10-битных отсчётов, 60 оттенков вместо 15.
 
+
+### Fixed
+
+- **Scope statistics with CH1 + CH2, and on several measurements** (owner
+  2026-12-19): with CH2 on the box stayed empty (the statistics paused
+  during the CH2 stream); now they run. Each measurement cell has its own
+  box: a tap on another cell no longer hides the first. The scope record
+  is 41 K samples (was 42 K) to pay for the windows.
+- **Empty battery: the meter no longer restarts in a loop** (owner
+  2026-12-19, a video: splash, main menu, black, again until the charger
+  went in). On battery power it now switches off below 3.30 V (two reads, 4
+  s; near empty the reading takes VDDA from the internal reference), does
+  not start below 3.30 V, and after a restart that nobody asked for (a power
+  reset with the power key up and no charger) starts only above 3.60 V.
+
 ## v0.4.30-S2084 (2026-11-29)
 
 ### Added

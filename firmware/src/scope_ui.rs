@@ -2130,7 +2130,7 @@ static mut GRAPH: Graph = Graph {
 /// tabs, the FFT label and boxes, the cursor tab, an open popup's box, the
 /// rows `regraph_rows` leaves alone, the protocol decoder's band, the
 /// frequency counter.
-const NH: usize = 13;
+const NH: usize = 12 + crate::scope_stat::CELLS;
 pub const H_BUBBLE: usize = 0;
 pub const H_TAB_L: usize = 1;
 pub const H_TAB_R: usize = 2;
@@ -2145,7 +2145,8 @@ const H_REST: usize = 9;
 pub const H_DEC: usize = 10;
 /// The frequency counter's box (`ctr_rect`).
 pub const H_CTR: usize = 11;
-/// A measurement's statistics (scope_stat.rs, `stat_rect`).
+/// The measurements' statistics (scope_stat.rs, `stat_rect`): cell k at
+/// H_STAT + k.
 pub const H_STAT: usize = 12;
 
 /// Set the graph state up in place (its static is not loaded on the
@@ -3063,22 +3064,27 @@ pub fn update(m: &Model) {
     }
     g.set_hole_at(H_CTR, ctr_on.then(|| ctr_rect(m)));
     // The statistics box (scope_stat.rs): gone, the graph under it again.
+    // One per cell (H_STAT + k).
     let stt = crate::scope_stat::st();
-    let stat_r = (stt.k != 0 && (stt.k as usize) <= meas_cells()).then(|| stat_rect(stt.k as usize - 1));
-    if stat_r != g.holes[H_STAT] {
-        if g.holes[H_STAT].is_some() {
-            g.invalidate();
+    for (k, c) in stt.c.iter_mut().enumerate() {
+        let r = (c.on && k < meas_cells()).then(|| stat_rect(k));
+        if r != g.holes[H_STAT + k] {
+            if g.holes[H_STAT + k].is_some() {
+                g.invalidate();
+            }
+            c.dirty = true;
         }
-        stt.dirty = true;
+        g.set_hole_at(H_STAT + k, r);
     }
-    g.set_hole_at(H_STAT, stat_r);
     let deco0 = g.d_deco;
     let valid0 = g.valid;
     g.flush(m);
-    // Its lines over the traces of this flush.
-    if let Some(r) = stat_r {
-        if core::mem::replace(&mut stt.dirty, false) || g.px > 0 || !valid0 {
-            stat_box(r, &stt.txt);
+    // Their lines over the traces of this flush.
+    for (k, c) in stt.c.iter_mut().enumerate() {
+        if let Some(r) = g.holes[H_STAT + k] {
+            if core::mem::replace(&mut c.dirty, false) || g.px > 0 || !valid0 {
+                stat_box(r, &c.txt);
+            }
         }
     }
     // The trigger badge after the graph: a level drag step repaints both

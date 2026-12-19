@@ -279,6 +279,8 @@ the combined view switches to the next sub-mode of the current function
 - To switch off: hold the power key 1.5 s, or swipe down with two fingers
   and tap **Yes**.
 - The battery charges from the USB port.
+- On battery power the meter switches itself off when the battery is empty
+  (below 3.30 V), and does not start then: charge it.
 
 ![The warning 30 s before the automatic power-off](img/auto-off.png)
 
@@ -1662,8 +1664,9 @@ has CH2's time resolution (38.4 k samples/s at most).
 **Statistics**: tap a measurement in the row under the graph: a box above
 it shows its **Max**, **Min** and **Avg** over the last *n* values and how
 many it holds (**n 12/20**); the graph shows through it. Tap it again to
-hide it. *n* is set in **MF > Settings** (**-** / **+**: 2, 5, 10, 20, 50 or
-100; kept over a restart). While CH2 (DMM) is on the statistics pause.
+hide it. Each measurement has its own box: several can show at once. *n*
+is set in **MF > Settings** (**-** / **+**: 2, 5, 10, 20, 50 or 100; kept
+over a restart). With CH2 (DMM) on as well.
 
 The measurements use the part of the signal on screen and update up to
 about three times a second. While the trace rolls, and on a stopped

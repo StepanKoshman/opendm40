@@ -131,6 +131,70 @@ pub struct Power {
     /// in a row decide a change).
     pub ntc_t: f32,
     ntc_n: u8,
+    /// Battery reads in a row below BAT_CUT on battery power.
+    pub low_n: u8,
+}
+
+/// Below this battery voltage on battery power the unit switches off
+/// (Power::poll, two reads in a row = 4 s; App::tick), and does not start
+/// (`boot_check`).
+pub const BAT_CUT: f32 = 3.30;
+/// After an unattended power reset (boot.rs BootInfo::unattended) the unit
+/// starts only above this: a battery that browned out reads higher once the
+/// load is gone.
+const BAT_UNATTENDED: f32 = 3.60;
+
+/// The battery voltage, VDDA taken from the internal reference (channel 17,
+/// 1.20 V typical) when the 3.0 V regulator is in dropout (below 2.95 V),
+/// else 3.0 V as `poll` always did: near empty the plain reading of PC5
+/// against a sagging VDDA reads high. ADC0 set up (`adc_init`).
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+pub fn vbat_read() -> f32 {
+    let (mut b, mut r) = (0u32, 0u32);
+    for _ in 0..4 {
+        b += convert(15);
+        r += convert(17);
+    }
+    unsafe { w32(ADC0 + 0x34, 15) };
+    let vdda = if r > 0 { 1.20 * 4096.0 * 4.0 / r as f32 } else { 3.0 };
+    let vdda = if vdda < 2.95 { vdda } else { 3.0 };
+    b as f32 / 4.0 * vdda / 4096.0 * 2.0
+}
+
+/// Before the splash (native.rs `normal`): on battery power, below BAT_CUT
+/// (BAT_UNATTENDED after an unattended power reset) the unit switches off
+/// at once instead of browning out again.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+pub fn boot_check(unattended: bool) {
+    adc_init();
+    pins_init();
+    crate::clock::delay_us(200);
+    let on_charger = unsafe { r32(GPIOB + 0x10) } & 1 << 10 != 0;
+    let v = vbat_read();
+    if !on_charger && v < if unattended { BAT_UNATTENDED } else { BAT_CUT } {
+        unsafe {
+            w32(0x4002_1000 + 0x18, 1 << (2 + 16)); // PE2 = 0
+            w32(0x4002_0800 + 0x18, 1 << (4 + 16)); // PC4 = 0
+        }
+        crate::wdt::powered_off()
+    }
+}
+
+/// ADC0 for the battery, the MCU sensor and the internal reference.
+fn adc_init() {
+    unsafe {
+        modify32(RCU_APB2EN, 0, 1 << 8); // ADC0
+        modify32(GPIOC, 3 << 10, 3 << 10); // PC5 analog
+        modify32(ADC0 + 0x304, 3 << 16, 1 << 16); // ADC clock PCLK2 / 4
+        modify32(ADC0 + 0x304, 0, 1 << 23); // TSVREN: temperature sensor, VREFINT on
+        w32(ADC0 + 0x08, 0); // CR2 off
+        w32(ADC0 + 0x0C, 6 << 15 | 7 << 18 | 7 << 21); // SMPR1: ch15 144, ch16 / ch17 480 cycles
+        w32(ADC0 + 0x2C, 0); // SQR1: 1 conversion
+        w32(ADC0 + 0x34, 15); // SQR3: ch15
+        w32(ADC0 + 0x08, 1); // ADON
+    }
 }
 
 /// One software-started conversion of ADC0 channel `ch` (raw 12 bit).
@@ -202,20 +266,12 @@ fn ntc_read() -> f32 {
 impl Power {
     pub fn new() -> Self {
         unsafe {
-            modify32(RCU_APB2EN, 0, 1 << 8); // ADC0
-            modify32(GPIOC, 3 << 10, 3 << 10); // PC5 analog
             modify32(GPIOC, 3 << 28, 0); // PC14 input
             modify32(GPIOC + 0x0C, 3 << 28, 2 << 28); // pull-down
-            modify32(ADC0 + 0x304, 3 << 16, 1 << 16); // ADC clock PCLK2 / 4
-            modify32(ADC0 + 0x304, 0, 1 << 23); // TSVREN: temperature sensor on
-            w32(ADC0 + 0x08, 0); // CR2 off
-            w32(ADC0 + 0x0C, 6 << 15 | 7 << 18); // SMPR1: ch15 144, ch16 480 cycles
-            w32(ADC0 + 0x2C, 0); // SQR1: 1 conversion
-            w32(ADC0 + 0x34, 15); // SQR3: ch15
-            w32(ADC0 + 0x08, 1); // ADON
         }
+        adc_init();
         pins_init();
-        Power { next: 0, vbat: 4.2, bars: 5, mcu_t: f32::NAN, ntc_t: f32::NAN, ntc_n: 0 }
+        Power { next: 0, vbat: 4.2, bars: 5, mcu_t: f32::NAN, ntc_t: f32::NAN, ntc_n: 0, low_n: 0 }
     }
 
     pub fn poll(&mut self, now: u64) -> bool {
@@ -233,7 +289,9 @@ impl Power {
             return false;
         }
         self.next = now + 2000;
-        self.vbat = convert(15) as f32 * 3.0 / 4096.0 * 2.0;
+        // (Not under the AD2 stream: region C code.)
+        self.vbat = if crate::hy3131::streaming() { convert(15) as f32 * 3.0 / 4096.0 * 2.0 } else { vbat_read() };
+        self.low_n = if self.vbat < BAT_CUT && !self.on_charger() { self.low_n.saturating_add(1) } else { 0 };
         let v = convert(16) as f32 * 3.0 / 4096.0;
         unsafe { w32(ADC0 + 0x34, 15) };
         self.mcu_t = (TS_V25 - v) / TS_SLOPE + 25.0;
