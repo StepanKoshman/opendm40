@@ -183,6 +183,9 @@ pub fn boot_check(unattended: bool) {
 }
 
 /// ADC0 for the battery, the MCU sensor and the internal reference.
+/// Region C: start-up only.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 fn adc_init() {
     unsafe {
         modify32(RCU_APB2EN, 0, 1 << 8); // ADC0

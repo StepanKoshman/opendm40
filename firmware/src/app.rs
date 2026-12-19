@@ -1838,8 +1838,7 @@ impl App {
         // Battery empty (power.rs BAT_CUT, two reads = 4 s): off before a
         // brown-out (device 2026-12-19: one looped through resets).
         if self.power.low_n >= 2 {
-            self.persist_now();
-            power_off();
+            self.bat_off();
         }
         // The external NTC (power.rs, every 2 s; NaN without it).
         self.dmm.set_ntc(self.power.ntc_t, now);
@@ -5118,6 +5117,15 @@ impl App {
             }
             _ => false,
         }
+    }
+
+    /// The battery is empty (power.rs BAT_CUT): settings kept, off. Region
+    /// C (once).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn bat_off(&mut self) -> ! {
+        self.persist_now();
+        power_off()
     }
 
     /// RES:OCOM ON|OFF / ? (scpi_dmm): true = a reply was put. Region D:

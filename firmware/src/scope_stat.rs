@@ -62,6 +62,8 @@ pub fn len() -> u8 {
     }
 }
 
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap / a setting
 pub fn set_len(l: u8) {
     let s = st();
     s.len = l.clamp(2, MAX as u8);
@@ -78,6 +80,8 @@ pub fn any() -> bool {
 }
 
 /// Cell `k` (0..CELLS) of item `sel`: shown, or hidden when it is shown.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap / a setting
 pub fn toggle(k: u8, sel: u8) {
     let Some(c) = st().c.get_mut(k as usize) else { return };
     if c.on {
@@ -89,6 +93,8 @@ pub fn toggle(k: u8, sel: u8) {
 }
 
 /// Cell `k` hidden.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap / a setting
 pub fn off(k: usize) {
     if let Some(c) = st().c.get_mut(k) {
         if c.on {
@@ -99,6 +105,8 @@ pub fn off(k: usize) {
 }
 
 /// Every cell hidden.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap / a setting
 pub fn off_all() {
     for k in 0..CELLS {
         off(k);
