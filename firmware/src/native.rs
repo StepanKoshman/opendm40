@@ -202,7 +202,8 @@ pub fn boot_words() -> [u32; 31] {
 }
 
 /// Board bring-up + fatren + calibration backup, then opendm40 main (normal mode).
-fn normal(_info: &BootInfo, dry: bool) -> ! {
+fn normal(info: &BootInfo, dry: bool) -> ! {
+    crate::power::boot_check(info.unattended);
     pre_main(dry);
     crate::main()
 }
@@ -223,6 +224,9 @@ fn pre_main(dry: bool) {
     // whose update header equals the 0x08008000 marker the loader wrote (none
     // if the marker is not valid); any other dm40*.bin is staged and stays.
     // Before USB exists. No reset-cause gate (review 2026-10-13 H1).
+    // The later units' FAT12 disk made the DM40 FAT16 one (fat16conv.rs),
+    // before anything that writes the disk.
+    crate::fat16conv::boot();
     let marker = if boot::marker_valid() {
         let mut m = [0u8; 12];
         for (d, w) in m.chunks_mut(4).zip(boot::marker()) {
@@ -242,6 +246,9 @@ fn pre_main(dry: bool) {
     // USB. Not affected by fatren-dry-run: it only creates its own files; it never
     // touches dm40*.bin or _DM40PRV.BIN names.
     crate::calbackup::boot();
+    // The overlay in sector 11 (ovl.rs): checked every boot (~5 ms), from
+    // _DM40OVL.BIN after an update (~1.5 s: erase + program). Before USB.
+    crate::ovl::boot();
     phase(3);
     // LOGS/ SHOTS/ SCOPE/ for our files (fatdir.rs): created on the first
     // boot (~1 s), nothing written afterwards.

@@ -70,6 +70,8 @@ All documentation of opendm40, by reader. Start at the
   the FTP-FTN pre-filter capacitor, the AC V coupling and compensation switches, measured.
 - [ohm-600m.md](../firmware/docs/ohm-600m.md): the experimental 600 MΩ range:
   method, the V/Ω node's leak, device checks.
+- [ocomp.md](../firmware/docs/ocomp.md): OCOMP, offset-compensated ohms with
+  two source levels: method, the thermocouple device check.
 - [dac-adc-paths.md](../firmware/docs/dac-adc-paths.md): DAC to ADC paths for
   self-test.
 - [combined-view-design.md](../firmware/docs/combined-view-design.md): the

@@ -137,7 +137,7 @@ def status_bar():
     bar = render('status-usb', scale=sc, crop=(0, 0, 480, 34))
     im, d = canvas(bar.size[0] + 40, bar.size[1] + 110)
     paste(im, d, bar, 20, 20)
-    spans = [(5, 75), (129, 179), (205, 305), (327, 350), (354, 383), (390, 405), (412, 425), (435, 474)]
+    spans = [(5, 75), (96, 132), (142, 193), (205, 305), (327, 350), (354, 383), (390, 405), (412, 425), (435, 474)]
     for k, (a, b) in enumerate(spans):
         x = 20 + (a + b) / 2 * sc
         d.line((x, 20 + bar.size[1] + 2, x, 20 + bar.size[1] + 38), fill=BLUE, width=2)
@@ -256,7 +256,7 @@ def whats_new():
         ('new-scope', [('scope-tb-corner', 'Timebase corner taps'), ('scope-trig-pos', 'Trigger position drag'), ('scope-cur-x', 'CUR: cursors in one tap')]),
         ('new-gen', [('gen-clamped', 'The 50 kHz limit shown'), ('gen-triangle', 'An adjustable offset')]),
         ('new-data', [('record', 'The Record page'), ('gallery', 'The gallery')]),
-        ('new-other', [('auto-off', 'Power-off warning'), ('help', 'On-screen help'), ('device', 'The Device page')]),
+        ('new-other', [('auto-off', 'Power-off warning'), ('device', 'The Device page')]),
     ]:
         save(strip_of([i[0] for i in items], [i[1] for i in items]), name)
 

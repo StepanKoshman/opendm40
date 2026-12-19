@@ -439,6 +439,9 @@ pub const EXT_TREND_SHIFT: u32 = 21;
 pub const EXT_RANGE_SHIFT: u32 = 24;
 /// p[38] bit 28: the continuity beeper with the volume (0 = always: older records).
 pub const EXT_CONT_VOL: u32 = 1 << 28;
+/// p[38] bit 29: the USB disk starts writable, "PC can edit" (opendm40
+/// fork, owner 2026-11-12; 0 = Files live: older records).
+pub const EXT_USB_RW: u32 = 1 << 29;
 
 /// Settings decoded from p[38].
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -629,6 +632,16 @@ pub struct Meter {
     sm: Smoother,
     /// When the readout was last handed out to be drawn (SHOW_MIN_MS).
     show_t: u64,
+    /// The previous reading's mode / range / OL (`st_key`): the first
+    /// reading after a change stays out of the statistics.
+    st_prev: u32,
+}
+
+/// A reading's mode, range and OL: a change of range or OL in the same
+/// mode is a transition (an autorange step, the leads touching or leaving
+/// the part).
+fn st_key(r: &Reading) -> u32 {
+    (r.mode as u32) << 16 | (r.range as u8 as u32) << 8 | r.main.ol as u32
 }
 
 impl Meter {
@@ -650,6 +663,7 @@ impl Meter {
             smooth: SMOOTH_DEFAULT,
             sm: Smoother::new(),
             show_t: 0,
+            st_prev: u32::MAX,
         }
     }
 
@@ -708,7 +722,6 @@ impl Meter {
 
     /// Readout state for the status label: 0 RUN, 1 HOLD (manual), 2
     /// AutoHold waiting / tracking, 3 AutoHold showing a captured value.
-    #[inline(never)] // one copy, not one per caller (region B audit #11)
     pub fn hold_state(&self) -> u8 {
         if self.hold {
             1
@@ -792,7 +805,17 @@ impl Meter {
         if self.hold && !arm {
             return u;
         }
-        if !raw.main.ol && !arm {
+        // The first reading after an autorange step or OL is a transition
+        // (owner 2026-11-28, ohm AUTO: MIN 0, MAX 36 MOhm with 0.04 Ohm on
+        // the leads: the first conversion on the top range as the leads
+        // came off, charging, and the first after the step down as they
+        // touched): not in the statistics.
+        let key = st_key(r);
+        // (Another mode, e.g. the AUTO coupling's DC -> AC part: its first
+        // reading starts the restarted statistics.)
+        let steady = key == self.st_prev || key >> 16 != self.st_prev >> 16;
+        self.st_prev = key;
+        if !raw.main.ol && !arm && steady {
             self.stats.add(raw.main.v * unit_scale(raw.main.unit), now);
         }
         let show = if arm || !self.ahold {
@@ -921,7 +944,6 @@ impl Meter {
         }
     }
 
-    #[inline(never)] // one copy, not one per caller (region B audit #11)
     pub fn rel_off(&mut self) {
         if self.rel.take().is_some() {
             self.ah_held = None;
@@ -987,6 +1009,36 @@ mod tests {
             power: None,
             prov: false,
         }
+    }
+
+    /// Ohm AUTO (owner 2026-11-28): the first reading after a range step or
+    /// OL stays out of MIN / MAX / AVG (the leads leaving: OL on 60 Ohm, the
+    /// top range's charging 36 MOhm, OL; touching: the step down's 0).
+    #[test]
+    fn stats_skip_transitions() {
+        let mut m = Meter::new();
+        m.set_smoothing(Smooth::Off);
+        let o = |v: f32, range: i8, unit: &'static str, k: f32, ol: bool| {
+            let mut r = rd(10, v, 2, unit, k);
+            r.range = range;
+            r.main.ol = ol;
+            r
+        };
+        let seq = [
+            o(0.04, 0, "\u{3a9}", 1.0, false),
+            o(0.05, 0, "\u{3a9}", 1.0, false),
+            o(0.0, 0, "\u{3a9}", 1.0, true),
+            o(36.0, 6, "M\u{3a9}", 1e6, false),
+            o(0.0, 6, "M\u{3a9}", 1e6, true),
+            o(0.0, 0, "\u{3a9}", 1.0, false),
+            o(0.04, 0, "\u{3a9}", 1.0, false),
+        ];
+        for (i, r) in seq.iter().enumerate() {
+            m.update(r, 500 * (i as u64 + 1));
+        }
+        let (mn, mx, _) = m.stats.si().unwrap();
+        assert_eq!(m.stats.n, 3);
+        assert!(close(mn, 0.04) && close(mx, 0.05), "{mn} {mx}");
     }
 
     /// Feed `vals` 110 ms apart (about the 100 ms moving / FAST DC rate); the

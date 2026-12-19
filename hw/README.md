@@ -309,6 +309,23 @@ neither does opendm40: in practice the pad is only the boot strap.
 PA2 reads low only when it is shorted to GND, or when something connected to
 the header pulls it low.
 
+### External NTC sensor
+
+opendm40 reads an optional NTC on this header (owner 2026-12-12,
+[`firmware/src/power.rs`](../firmware/src/power.rs) `ntc_read`): a 10 kΩ
+resistor (0.1 %) from **C** (PA14) to **RX** (PA3, ADC0 channel 3), a 10 kΩ
+NTC (B 3950) from **RX** to **GND** (or **G**). Every 2 s the firmware
+drives PA14 low with PA3's pull-up to detect it (PA3 low = connected),
+then PA14 high for ~0.4 ms and reads PA3 against VDD (VBAT / 4,
+channel 18); PA14 is SWCLK again after each read. `DBG:NTC?` shows the
+raw values. Keep the sensor and its wires on the MCU side, clear of the
+DMM shield and the isolation strip.
+
+![NTC wiring on the debug header](photos/ntc-wiring-annotated.jpg)
+
+*Marked-up crop of [main-board-mcu-gd32f427.jpg](photos/main-board-mcu-gd32f427.jpg)
+(photo © CTAHOK, mysku.club, see [photos/README.md](photos/README.md)).*
+
 ### Hardware recovery
 
 It works whatever the application does, because the decision is taken by the Alientek

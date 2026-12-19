@@ -51,6 +51,25 @@ use crate::scope_ui::{self as su, Model};
 use crate::stockfont::{self as sf, rect, Rect};
 use crate::touch::Point;
 
+/// The zero calibration in progress (`sp_zero_start`): the range measured,
+/// records seen since its settle time `t`, the time limit, the settings to
+/// restore.
+pub(super) struct ZeroCal {
+    r: u8,
+    k: u8,
+    t: u64,
+    end: u64,
+    saved: scope::Settings,
+}
+
+pub(super) static mut ZC: Option<ZeroCal> = None;
+
+/// A zero calibration runs (its records are not shown).
+pub(super) fn zero_cal_on() -> bool {
+    // SAFETY: main loop only.
+    unsafe { (*core::ptr::addr_of!(ZC)).is_some() }
+}
+
 /// Guide lines stay this long after the last drag event / release (stock).
 const GUIDE_MS: u64 = 2000;
 /// UF-09: two taps within this time (and 30 px) are a double tap.
@@ -165,6 +184,8 @@ struct Cache {
     ps_a: [(i16, i16); su::NCOL],
     ps_b: [(i16, i16); su::NCOL],
     ps_t: u64,
+    /// A fresh frame for `sp_render` (the digital phosphor counts it once).
+    fresh: bool,
 }
 
 // In SRAM (.dmabuf, NOLOAD) on the device (4.8 KB out of TCM); set up by
@@ -183,6 +204,7 @@ static mut CACHE: Cache = Cache {
     ps_a: [su::EMPTY; su::NCOL],
     ps_b: [su::EMPTY; su::NCOL],
     ps_t: 0,
+    fresh: false,
 };
 
 /// The shown frame's column rows (the decoder's bar, app_decode.rs).
@@ -213,6 +235,7 @@ pub(super) fn sp_init() {
     c.range = 8;
     c.tb = 13;
     c.ps_t = 0;
+    c.fresh = false;
     su::init();
     crate::scope_ch2::init();
 }
@@ -309,6 +332,14 @@ pub(super) struct Sp {
     /// CH1 hidden (owner 2026-11-03): a second tap on the CH1 block with
     /// its popup open, as stock math (`su::Model::ch1_on`).
     pub ch1_off: bool,
+    /// CH1 type Cur (CH1 popup > Probe > Type; owner 2026-11-04): CH1's
+    /// values, V/div, trigger level and measurements in amperes.
+    pub ch1_cur: bool,
+    /// MF > Display > Hi-res: a column shows the mean of its samples, not
+    /// their min .. max (owner 2026-11-12).
+    pub hires: bool,
+    /// MF > Display > Decay (Persist DPO / HOT): scope_dpo::DECAY_MS index.
+    pub decay: u8,
     pub sel_v: u8,
     pub sel_h: u8,
     /// Group of the last selection (false = level / V, true = time / H).
@@ -320,6 +351,28 @@ pub(super) struct Sp {
     /// a whole engine column; the graph has su::GW px per COLS columns).
     hpos_rem: i32,
     pub swipes: bool,
+    /// The wide graph (the panel hidden by a swipe; su::wide).
+    pub wide: bool,
+    /// A touch that began on the panel / the wide graph's right edge: its
+    /// touch-down x (the panel's own swipe, by the drag's travel).
+    edge_x0: Option<u16>,
+    /// The cursor tab hidden (a drag down from it; back with a swipe up
+    /// from the measurement bar).
+    pub cur_hide: bool,
+    /// A touch that began on the measurement bar with the cursor tab
+    /// hidden, at `edge_p0`.
+    edge_y0: bool,
+    edge_p0: Point,
+    /// REF (scope_ref.rs): a request waiting for the stopped record (1;
+    /// 2: the scope ran, runs again after the save), its record being
+    /// saved, the run to resume then.
+    /// MF > Measure: inter-channel items to REF (else to CH2).
+    meas_bref: bool,
+    ref_pend: u8,
+    ref_saving: bool,
+    ref_resume: bool,
+    /// The RUN key's press time (ms; 0: not down).
+    key_run: u64,
     pub press_fx: bool,
     pressed: u8,
     pressed_until: u64,
@@ -376,7 +429,7 @@ pub(super) struct Sp {
     /// The press picked the item that was already selected (a still tap
     /// then cycles to the next overlapping one, `sp_release`).
     presel: bool,
-    cur_saved: Option<([u8; 4], usize)>,
+    cur_saved: Option<([u8; crate::scope_meas::MAX_SEL], usize)>,
     last_tap: Option<(u64, Point)>,
     /// Math display settings; what the FFT additions show (from `sp_math`).
     pub math: Math,
@@ -398,6 +451,9 @@ impl Sp {
     pub const fn new() -> Sp {
         Sp {
             ch1_off: false,
+            ch1_cur: false,
+            hires: false,
+            decay: crate::scope_dpo::DECAY_DEF,
             sel_v: 0,
             sel_h: 0,
             last_h: false,
@@ -406,6 +462,16 @@ impl Sp {
             pinch: None,
             hpos_rem: 0,
             swipes: false,
+            wide: false,
+            edge_x0: None,
+            cur_hide: false,
+            edge_y0: false,
+            edge_p0: Point { x: 0, y: 0 },
+            meas_bref: false,
+            ref_pend: 0,
+            ref_saving: false,
+            ref_resume: false,
+            key_run: 0,
             press_fx: true,
             pressed: 0,
             pressed_until: 0,
@@ -539,7 +605,7 @@ impl App {
         if wave && s.tb <= scope::WAVE_TB_MIN {
             tabs &= !(su::TAB_SHOW_R | su::TAB_PRESS_R); // no faster wave timebase
         }
-        let amps = wave && self.scope.wave_scale_now().amps;
+        let amps = if wave { self.scope.wave_scale_now().amps } else { self.sp.ch1_cur };
         Model {
             status,
             tb: s.tb as u8,
@@ -608,7 +674,14 @@ impl App {
             ch2_pos: self.ch2.pos,
             gen_on: self.scope.gen_trace,
             gen_txt: self.gen_label(),
+            ctr: if wave || crate::hy3131::streaming() { su::Txt::EMPTY } else { su::Txt::new(self.scope.fcnt.text()) },
         }
+    }
+
+    /// The unit of CH1's values: "A" in the Wave view's current rows and with
+    /// CH1 type Cur, else "V".
+    fn ch1_unit(&self) -> &'static str {
+        if if self.scope.wave_on() { self.scope.wave_scale_now().amps } else { self.sp.ch1_cur } { "A" } else { "V" }
     }
 
     /// Math pill second line: FFT dB/div, else the math V/div.
@@ -618,7 +691,7 @@ impl App {
             su::Txt::new(su::FFT_DB[m.db.min(12) as usize])
         } else {
             let mut t = su::Txt::new(su::VDIV_LABELS[m.vdiv.min(21) as usize]);
-            t.push("V");
+            t.push(self.ch1_unit());
             t
         }
     }
@@ -676,8 +749,20 @@ impl App {
         self.sp.covered() || (self.view == View::DmmScope && self.band_until != 0)
     }
 
-    /// Combined view: the meter strip from the shown reading.
+    /// Combined view: the meter strip from the shown reading. Region C
+    /// (`sp_strip_draw`, owner 2026-12-18: room in B for REF): the combined
+    /// view has no AD2 stream of its own (CH2 streams in the scope view
+    /// only); a host logger session's stream skips it (the DMM poll is
+    /// suspended then anyway).
     pub(super) fn sp_strip(&mut self) {
+        if !crate::hy3131::streaming() {
+            self.sp_strip_draw();
+        }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn sp_strip_draw(&mut self) {
         if self.sp.covered() {
             return;
         }
@@ -710,6 +795,7 @@ impl App {
     /// Full page draw (after `redraw`).
     pub(super) fn sp_draw_static(&mut self) {
         self.sp.uncover = 0;
+        su::set_wide(self.sp_wide_on());
         su::invalidate();
         self.sp_draw_page();
     }
@@ -723,6 +809,7 @@ impl App {
 
     /// The page's graph rows from the cached frame (no drawing).
     pub(super) fn sp_prepare(&mut self) {
+        su::set_wide(self.sp_wide_on());
         // An open popup's box is drawn last: the graph leaves it alone.
         su::graph().set_hole_at(su::H_POPUP, su::popup_box(self.sp.popup));
         self.sp_render();
@@ -740,6 +827,8 @@ impl App {
             self.sp_strip();
             if self.band_until != 0 {
                 self.pw_btn_glyph();
+                ui::set_cpl_auto(self.dmm.cpl_auto());
+                ui::set_sub_mem(self.dmm.sub_mem());
                 ui::func_band(self.dmm.button(), self.dmm.shown_mode(), self.dmm.sub() == 2, self.dmm.ohm_var() == 1);
             }
         }
@@ -751,8 +840,88 @@ impl App {
         }
     }
 
+    /// The digital phosphor from the record (scope_dpo.rs): this frame's
+    /// columns as sub-row hits (the codes' own positions, 1/16 row), then
+    /// up to DPO_MORE further triggered screens of the record `f` was cut
+    /// from (scope::dpo_next; not `main`: dark cells only): a 29 K record
+    /// holds tens of screens on the fast timebases and showed one. Graph
+    /// column j: the samples j * n / GW .. as the shown frame's columns;
+    /// consecutive bars touch. Hi-res: the column's mean.
+    #[inline(never)] // .cold (link-native.x): the work is min_max / hit
+    fn sp_dpo_hits(&mut self, f: &scope::Frame, r0: f32, slope: f32) {
+        const DPO_MORE: usize = 16;
+        let h = if self.view == View::DmmScope { 301 - su::COMBINED_TOP } else { 281 };
+        let tau = crate::scope_dpo::DECAY_MS[(self.sp.decay as usize).min(crate::scope_dpo::DECAY_MS.len() - 1)];
+        crate::scope_dpo::begin(h as i16, self.now as u32, tau);
+        let n = f.data.len();
+        let gw = su::GW as usize;
+        let hires = self.sp.hires;
+        let mut w = f.data;
+        for k in 0..=DPO_MORE {
+            if k > 0 {
+                let Some(nx) = self.scope.dpo_next(&w) else {
+                    break;
+                };
+                w = nx;
+            }
+            let mut prev: Option<(f32, f32)> = None;
+            for j in 0..su::NCOL {
+                let a = j * n / gw;
+                let b = ((j + 1) * n / gw).max(a + 1).min(n);
+                let (lo, hi) = if hires && b - a >= 2 {
+                    let r = r0 + slope * w.mean(a, b);
+                    (r, r)
+                } else {
+                    let (cl, ch) = w.min_max(a, b);
+                    let (r1, r2) = (r0 + slope * cl as f32, r0 + slope * ch as f32);
+                    (r1.min(r2), r1.max(r2))
+                };
+                let (mut x, mut y) = (lo, hi);
+                if let Some((pa, pb)) = prev {
+                    x = x.min(pb);
+                    y = y.max(pa);
+                }
+                prev = Some((lo, hi));
+                // Off the graph: nothing (row16 clamps to its edge rows).
+                if y < 0.0 || x > 278.0 {
+                    continue;
+                }
+                crate::scope_dpo::hit(j, crate::scope_dpo::row16(h as _, x), crate::scope_dpo::row16(h as _, y), k == 0);
+            }
+        }
+        crate::scope_dpo::set_fed();
+    }
+
+    /// The wide graph shown: wanted, in the scope view or the combined one
+    /// (owner 2026-12-05; one setting for both).
+    fn sp_wide_on(&self) -> bool {
+        self.sp.wide && matches!(self.view, View::Scope | View::DmmScope)
+    }
+
+    /// Show (`on`) or hide the cursor tab.
+    fn sp_cur_show(&mut self, on: bool, now: u64) {
+        self.beep(now, 30);
+        self.sp.cur_hide = !on;
+    }
+
+    /// Hide (`on`) or bring back the right panel.
+    fn sp_set_wide(&mut self, on: bool, now: u64) {
+        self.beep(now, 30);
+        self.sp.wide = on;
+        self.redraw = true;
+    }
+
     /// Repaint whatever changed (model diff, graph rows).
     pub(super) fn sp_update(&mut self, now: u64) {
+        // Persist DPO / HOT wants the record buffer's tail (scope::dpo_want).
+        self.scope.dpo_want(self.sp.persist >= 4);
+        // The wide graph on / off: set here (the scope view's full redraw
+        // goes by App::repaint_strips, not sp_draw_static), then the whole
+        // page again.
+        if su::set_wide(self.sp_wide_on()) {
+            self.redraw = true;
+            return;
+        }
         let m = self.sp_model(now);
         su::update(&m);
         if self.sp.bubble && self.sp.bubble_dirty {
@@ -777,10 +946,10 @@ impl App {
     /// changed cell and return whether one was drawn.
     fn sp_cells_with(&mut self, one: bool) -> bool {
         let m = self.sp_model(self.now);
-        let mut b: [[u8; 24]; 4] = [[0; 24]; 4];
-        let mut n = [0usize; 4];
+        let mut b: [[u8; 24]; 5] = [[0; 24]; 5];
+        let mut n = [0usize; 5];
         let amps2 = crate::scope_ch2::store().scale().amps;
-        for i in 0..self.meas_n.min(4) {
+        for i in 0..self.meas_n.min(su::meas_cells()) {
             let sel = self.meas_sel[i];
             let id = crate::scope_meas::item(sel);
             let c2 = crate::scope_meas::is_ch2(sel);
@@ -793,8 +962,13 @@ impl App {
                 (_, Some(r)) => (b"Ip-p", r.as_bytes()),
                 _ => (b"", f.as_bytes()),
             };
-            // A CH2 item: the cell's colour mark first (su::meas_cell).
-            let mark: &[u8] = if c2 { &[su::CELL_CH2] } else { b"" };
+            // A CH2 item: the cell's colour mark first (su::meas_cell); an
+            // inter-channel one: CH2's, or REF's with the flag.
+            let mark: &[u8] = match (crate::scope_meas::is_inter(sel), c2) {
+                (true, true) => &[su::CELL_REF],
+                (true, false) | (false, true) => &[su::CELL_CH2],
+                _ => b"",
+            };
             let k = (mark.len() + pre.len() + rest.len()).min(24);
             let mut j = 0;
             for &c in mark.iter().chain(pre).chain(rest).take(k) {
@@ -804,11 +978,11 @@ impl App {
             n[i] = k;
         }
         let txt = |i: usize| core::str::from_utf8(&b[i][..n[i]]).unwrap_or("--");
-        let t: [&str; 4] = [txt(0), txt(1), txt(2), txt(3)];
+        let t: [&str; 5] = [txt(0), txt(1), txt(2), txt(3), txt(4)];
         if one {
-            return su::cells_step(&m, &t[..self.meas_n.min(4)]);
+            return su::cells_step(&m, &t[..self.meas_n.min(su::meas_cells())]);
         }
-        su::cells(&m, &t[..self.meas_n.min(4)]);
+        su::cells(&m, &t[..self.meas_n.min(su::meas_cells())]);
         false
     }
 
@@ -819,7 +993,8 @@ impl App {
         let s = self.scope.s;
         // Persistence: the previous frame joins the current layer (stock
         // 4.3); layers swap every period; off in roll and STOP.
-        let pm = if self.scope.rolling() || !s.run { 0 } else { self.sp.persist as usize };
+        // Persist DPO / HOT (4 / 5): no layers (the digital phosphor, sp_render).
+        let pm = if self.scope.rolling() || !s.run || self.sp.persist >= 4 { 0 } else { self.sp.persist as usize };
         if pm == 0 {
             c.ps_a = [su::EMPTY; su::NCOL];
             c.ps_b = [su::EMPTY; su::NCOL];
@@ -845,6 +1020,7 @@ impl App {
         let row = |code: u16| -> i32 { (r0 + slope * code as f32) as i32 };
         let n = f.data.len();
         let mut pseg: Option<(i32, i32)> = None;
+        crate::prof::enter(crate::prof::COLS);
         for i in 0..scope::COLS {
             let (lo, hi);
             if let Some(cols) = f.cols {
@@ -860,8 +1036,16 @@ impl App {
             } else if n >= scope::COLS {
                 let a = i * n / scope::COLS;
                 let b = ((i + 1) * n / scope::COLS).max(a + 1).min(n);
-                let (cl, ch) = f.data.min_max(a, b);
-                let (r1, r2) = (row(cl), row(ch));
+                // Hi-res: the mean of the column's samples (2 or more: the
+                // noise goes down with their number), else their span.
+                let (r1, r2) = if self.sp.hires && b - a >= 2 {
+                    // (the mean's fraction kept: sub-code rows)
+                    let r = (r0 + slope * f.data.mean(a, b)) as i32;
+                    (r, r)
+                } else {
+                    let (cl, ch) = f.data.min_max(a, b);
+                    (row(cl), row(ch))
+                };
                 lo = r1.min(r2);
                 hi = r1.max(r2);
             } else if n >= 2 {
@@ -886,17 +1070,26 @@ impl App {
             pseg = Some((lo, hi));
             c.seg[i] = (a.clamp(-30000, 30000) as i16, b.clamp(-30000, 30000) as i16);
         }
+        crate::prof::exit(crate::prof::COLS);
         c.valid = true;
         c.pos = s.pos;
         c.hpos = s.hpos;
         c.range = s.vidx();
         c.tb = s.tb;
+        // The digital phosphor is shown: the record's other triggered
+        // screens too (a rare event shows at once).
+        if su::graph().dpo != 0 && f.cols.is_none() && n >= scope::COLS {
+            crate::prof::enter(crate::prof::DMORE);
+            self.sp_dpo_hits(f, r0, slope);
+            crate::prof::exit(crate::prof::DMORE);
+        }
         self.sp_gen_frame(f);
         self.ch2_rows(f, &mut c.c2seg);
         c.c2pos = self.ch2.pos;
         // The protocol decoder's band (app_decode.rs).
         self.dec_frame(f);
         self.sp_math_frame(f);
+        cache().fresh = true;
         self.sp_render();
     }
 
@@ -932,6 +1125,29 @@ impl App {
                 (su::trace_fy(h, lo as i32), su::trace_fy(h, hi as i32))
             };
         }
+        // The digital phosphor (Persist DPO / HOT): CH1 from its counts, fed
+        // with each fresh frame's rows; a preview (drag, pinch), roll and
+        // STOP show the plain trace (and forget the counts).
+        let fresh = core::mem::replace(&mut c.fresh, false);
+        let ident = d_pos == 0 && hpos == c.hpos && ky == 1.0 && kx == 1.0;
+        // Its counts live in the record buffer's tail while the scope lends
+        // it (scope::dpo_tail: not in roll, the wave view, the log).
+        crate::scope_dpo::attach(crate::scope::dpo_tail());
+        let dm = if crate::scope_dpo::ENABLED && self.sp.persist >= 4 && ident && !self.scope.rolling() && s.run && self.scope.dpo_mem() { self.sp.persist - 3 } else { 0 };
+        if dm != 0 {
+            // Fed from the record by sp_frame (sp_dpo_hits); else (the
+            // comparator / sin(x)/x frames) from the whole rows here.
+            if fresh && !crate::scope_dpo::take_fed() {
+                let tau = crate::scope_dpo::DECAY_MS[(self.sp.decay as usize).min(crate::scope_dpo::DECAY_MS.len() - 1)];
+                crate::prof::enter(crate::prof::DFADE);
+                crate::scope_dpo::frame(&g.tr, h as i16, self.now as u32, tau);
+                crate::prof::exit(crate::prof::DFADE);
+            }
+            g.tr = [su::EMPTY; su::NCOL];
+        } else if g.dpo != 0 {
+            crate::scope_dpo::clear();
+        }
+        g.dpo = dm;
         // ABS math follows CH1's columns (the FFT keeps its spectrum).
         if self.sp.math.on && self.sp.math.mode != 5 {
             self.sp_math();
@@ -989,7 +1205,7 @@ impl App {
         let mut t = [0u8; 16];
         h.s(crate::cold_str!("# Alientek ")).s(crate::ident::model_name()).s(crate::cold_str!(", opendm40 ")).s(crate::ident::VERSION).s(crate::cold_str!(", scope record (no real-time clock)\r\n"));
         let wave = self.scope.wave_on();
-        let amps = wave && self.scope.wave_scale_now().amps;
+        let amps = if wave { self.scope.wave_scale_now().amps } else { self.sp.ch1_cur };
         let unit = if amps { "A" } else { "V" };
         let mut v = su::Buf::new();
         // From the value: the label table index (vdiv_idx) is wrong with
@@ -1018,15 +1234,17 @@ impl App {
             scope::TrigMode::Single => crate::cold_str!("Single"),
         });
         h.s(if trig { crate::cold_str!(", triggered\r\n") } else { crate::cold_str!(", untriggered\r\n") });
-        h.s(if wave {
-            if amps {
-                crate::cold_str!("# time_s = seconds from the trigger point (untriggered: from the screen centre); the value column is amperes through the DMM A jack (DMM calibration applied)\r\n")
-            } else {
-                crate::cold_str!("# time_s = seconds from the trigger point (untriggered: from the screen centre); the value column is volts at the DMM jacks (DMM calibration applied)\r\n")
-            }
+        // The shared start once (each long text is a copy in region C).
+        h.s(crate::cold_str!("# time_s = seconds from the trigger point (untriggered: from the screen centre); "));
+        if wave {
+            h.s(crate::cold_str!("the value column is ")).s(if amps { crate::cold_str!("amperes through the DMM A jack") } else { crate::cold_str!("volts at the DMM jacks") });
+            h.s(crate::cold_str!(" (DMM calibration applied)\r\n"));
+        } else if amps {
+            // CH1 type Cur: the probe factor reads amperes per input volt.
+            h.s(crate::cold_str!("the value column is amperes (CH1 type Cur; probe factor = A per input volt)\r\n"));
         } else {
-            crate::cold_str!("# time_s = seconds from the trigger point (untriggered: from the screen centre); volts at the probe tip\r\n")
-        });
+            h.s(crate::cold_str!("volts at the probe tip\r\n"));
+        }
         crate::scope_csv::set(rec, a, b, fs as f32, t0, &h, amps);
         if !crate::screenshot::start_csv() {
             self.toast(now, "CSV save failed", false);
@@ -1046,8 +1264,7 @@ impl App {
             }
             crate::trigsoft::RUNT => {
                 let mut b = su::Buf::new();
-                let unit = if self.scope.wave_on() && self.scope.wave_scale_now().amps { "A" } else { "V" };
-                su::fmt_v(&mut b, runt_v, unit);
+                su::fmt_v(&mut b, runt_v, self.ch1_unit());
                 h.s(crate::cold_str!("Runt, 2nd level ")).s(b.as_str()).s(crate::cold_str!(" (software),"));
             }
             _ => {
@@ -1060,7 +1277,14 @@ impl App {
     pub(super) fn sp_csv_poll(&mut self, now: u64) {
         let Some(r) = crate::screenshot::take_csv_result() else { return };
         self.scope.hold = false;
+        let is_ref = core::mem::replace(&mut self.sp.ref_saving, false);
         let mut t = *b"Saved SCOP000.DLG";
+        if is_ref {
+            t[..5].copy_from_slice(b"REF =");
+            if let crate::screenshot::Shot::Saved(n) = r {
+                crate::scope_ref::r().num = n as u16;
+            }
+        }
         let (txt, ok) = match r {
             crate::screenshot::Shot::Saved(n) => {
                 t[10] = b'0' + (n / 100 % 10) as u8;
@@ -1074,6 +1298,9 @@ impl App {
         };
         self.toast(now, txt, ok);
         self.beep(now, if ok { 100 } else { 500 });
+        if is_ref {
+            self.sp_ref_resume(now);
+        }
     }
 
     // ------------------------------------------------------------ math / FFT
@@ -1090,6 +1317,17 @@ impl App {
     fn sp_gen_frame(&mut self, f: &scope::Frame) {
         let c = cache();
         c.gseg = [su::EMPTY; scope::COLS];
+        // The screen's part of the record (REF's window, scope_ref.rs) and
+        // REF in the GEN trace's place while it is shown.
+        let rec = self.scope.record();
+        let t0 = self.scope.record_info().1;
+        if let Some(off) = rec.offset_of(&f.data).filter(|_| f.data.len() >= 2 && !self.scope.wave_on()) {
+            crate::scope_ref::window(off, f.data.len(), f.fs, t0);
+            if !self.scope.gen_trace && crate::scope_ref::shown() {
+                let z = 140.0 + self.scope.s.pos as f32;
+                crate::scope_ref::cols(&mut c.gseg, off, f.data.len(), f.fs, t0, z, 141.0 / (4.0 * self.scope.vdiv()));
+            }
+        }
         if !self.scope.gen_trace || f.data.len() < 2 {
             return;
         }
@@ -1301,7 +1539,7 @@ impl App {
                 su::fmt_hz(&mut pk, pf);
                 pk.push(" ");
                 if m.vrms {
-                    su::fmt_v(&mut pk, crate::fft::db_to_v(pd), "V");
+                    su::fmt_v(&mut pk, crate::fft::db_to_v(pd), self.ch1_unit());
                 } else {
                     let mut t = [0u8; 16];
                     pk.push(crate::dmm::format(&mut t, pd, if pd.abs() < 99.95 { 1 } else { 0 })).push("dBV");
@@ -1332,12 +1570,20 @@ impl App {
         let c = cache();
         c.ps_a = [su::EMPTY; su::NCOL];
         c.ps_b = [su::EMPTY; su::NCOL];
+        crate::scope_dpo::clear();
     }
 
     /// Per main-loop pass on the scope page (from scope_poll): timers, the
     /// diff repaint.
     pub(super) fn sp_tick(&mut self, now: u64) {
         self.sp_csv_poll(now);
+        if self.sp.key_run != 0 && now.saturating_sub(self.sp.key_run) >= 1000 {
+            self.sp.key_run = 0;
+            self.sp_ref_req(now);
+        }
+        if self.sp.ref_pend != 0 && !self.scope.s.run {
+            self.sp_ref_take(now);
+        }
         if self.sp.pressed != 0 && now >= self.sp.pressed_until {
             self.sp.pressed = 0;
         }
@@ -1465,6 +1711,10 @@ impl App {
         if self.sp.popup != su::Popup::None {
             return self.sp_popup_gesture(clk, g);
         }
+        if let Gesture::Down(_) = g {
+            self.sp.edge_x0 = None;
+            self.sp.edge_y0 = false;
+        }
         if self.view == View::DmmScope {
             // Combined view: DMM keys; the strip and the function band keep
             // their own handling (app.rs); the strip is not a drag area (a
@@ -1491,7 +1741,84 @@ impl App {
                         return Some(true);
                     }
                 }
-                Gesture::SwipeLeft | Gesture::SwipeRight => return None,
+                // A view change, but not the panel's own swipe (below).
+                Gesture::SwipeLeft if !(su::wide() && crate::gesture::swipe_x0() >= su::EDGE_X) => return None,
+                Gesture::SwipeRight if !(!su::wide() && crate::gesture::swipe_x0() >= su::PANEL_X as u16) => return None,
+                _ => {}
+            }
+        }
+        // opendm40 (owner 2026-11-07): the right panel hides with a swipe
+        // right on it and comes back with a swipe left from the screen's
+        // right edge (EDGE_X.., where no marker is grabbed: not a graph
+        // touch there, so its release is a swipe). The combined view too
+        // (owner 2026-12-05). The cursor tab (owner 2026-12-05): hidden by
+        // a drag down from it (`sp_move`), back with a swipe up from the
+        // measurement bar (CUR_EDGE_Y..).
+        if matches!(self.view, View::Scope | View::DmmScope) {
+            const EDGE_X: u16 = su::EDGE_X;
+            // The panel is 89 px wide: by the drag's travel (25 px right on
+            // the panel, 30 px left from the edge), not gesture.rs's swipe
+            // (60 px within 800 ms).
+            const HIDE_DX: u16 = 25;
+            const SHOW_DX: u16 = 30;
+            const CUR_EDGE_Y: u16 = su::MEAS_BAR.y as u16;
+            const CUR_SHOW_DY: u16 = 25;
+            match g {
+                Gesture::Down(p) if su::wide() && p.x >= EDGE_X => {
+                    let m = self.sp_model(now);
+                    if !matches!(su::graph_press(&m, su::TAP_OFF, self.sp.sel_v, self.sp.sel_h, self.sp.last_h, p.x as i16, p.y as i16), su::Press::Marker(..)) {
+                        self.sp.edge_x0 = Some(p.x);
+                        return Some(false);
+                    }
+                }
+                Gesture::Down(p) if !su::wide() && p.x >= su::PANEL_X as u16 => self.sp.edge_x0 = Some(p.x),
+                Gesture::Down(p) if self.sp.cur_hide && p.y >= CUR_EDGE_Y && (p.x as i16) < su::gr() => {
+                    let m = self.sp_model(now);
+                    if !matches!(su::graph_press(&m, su::TAP_OFF, self.sp.sel_v, self.sp.sel_h, self.sp.last_h, p.x as i16, p.y as i16), su::Press::Marker(..)) {
+                        self.sp.edge_y0 = true;
+                        self.sp.edge_p0 = p;
+                        return Some(false);
+                    }
+                }
+                Gesture::Drag(_, p, _) | Gesture::Move(_, p) if self.sp.edge_y0 => {
+                    if p.y + CUR_SHOW_DY <= self.sp.edge_p0.y {
+                        self.sp.edge_y0 = false;
+                        self.sp_cur_show(true, now);
+                        return Some(true);
+                    }
+                    return Some(false);
+                }
+                // (A tap there: the statistics below.)
+                Gesture::Tap(_) if self.sp.edge_y0 => self.sp.edge_y0 = false,
+                Gesture::SwipeUp if self.sp.edge_y0 => {
+                    self.sp.edge_y0 = false;
+                    self.sp_cur_show(true, now);
+                    return Some(false);
+                }
+                Gesture::Drag(_, p, _) | Gesture::Move(_, p) if self.sp.edge_x0.is_some() => {
+                    let x0 = self.sp.edge_x0.unwrap_or(0);
+                    if !su::wide() && p.x >= x0 + HIDE_DX {
+                        self.sp.edge_x0 = None;
+                        self.sp.pressed = 0;
+                        self.sp_set_wide(true, now);
+                        return Some(true);
+                    }
+                    if su::wide() && p.x + SHOW_DX <= x0 {
+                        self.sp.edge_x0 = None;
+                        self.sp_set_wide(false, now);
+                        return Some(true);
+                    }
+                    return Some(false);
+                }
+                Gesture::Tap(p) if su::wide() && p.x >= EDGE_X => return Some(false),
+                Gesture::SwipeLeft if su::wide() && crate::gesture::swipe_x0() >= EDGE_X => {
+                    self.sp_set_wide(false, now);
+                    return Some(false);
+                }
+                Gesture::SwipeRight if !su::wide() && crate::gesture::swipe_x0() >= su::PANEL_X as u16 => {
+                    self.sp_set_wide(true, now);
+                    return Some(false);
+                }
                 _ => {}
             }
         }
@@ -1499,7 +1826,7 @@ impl App {
             // A top-bar badge (before the graph area: INNER starts at y 15):
             // not captured, its release is the Tap below.
             Gesture::Down(p) if su::top_badge(p.x, p.y).is_some() => Some(false),
-            Gesture::Down(p) if su::INNER.has(p.x as i16, p.y as i16) => {
+            Gesture::Down(p) if su::inner().has(p.x as i16, p.y as i16) => {
                 let prev = (self.sp.sel_v, self.sp.sel_h, self.sp.last_h);
                 let (hit, side) = self.sp_select(p);
                 // A marker grab zone: that marker along its own axis.
@@ -1583,6 +1910,11 @@ impl App {
                 }
                 Some(true)
             }
+            // The RUN / STOP badge held: REF (scope_ref.rs).
+            Gesture::LongPress(p) if su::top_badge(p.x, p.y) == Some(0) => {
+                self.sp_ref_req(now);
+                Some(true)
+            }
             Gesture::LongPress(_) => {
                 // opendm40: a still long press on a marker recentres its item:
                 // trigger position -> screen centre, trigger level -> the
@@ -1610,6 +1942,13 @@ impl App {
                     self.sp_panel(clk, k, now);
                     return Some(false);
                 }
+                // A measurement cell: its statistics on / off (scope_stat.rs).
+                if let Some(k) = su::meas_cell_hit(p.x, p.y).filter(|&k| k < self.meas_n) {
+                    self.beep(now, 30);
+                    crate::scope_stat::toggle(k as u8, self.meas_sel[k]);
+                    self.sp_stat_push();
+                    return Some(false);
+                }
                 // opendm40 additions (the stock top bar is not tappable): the
                 // status badge = RUN/STOP, the timebase badge = timebase
                 // list, the trigger badge = Trigger tab (the V/div badge
@@ -1632,6 +1971,18 @@ impl App {
                 Some(false)
             }
             Gesture::SwipeLeft | Gesture::SwipeRight if !self.sp.swipes => Some(false),
+            // The RUN key (owner 2026-12-18): RUN / STOP on its release,
+            // held 1 s: REF (`sp_tick`, scope_ref.rs).
+            Gesture::KeyDown(1) => {
+                self.beep(now, 50);
+                self.sp.key_run = now.max(1);
+                Some(false)
+            }
+            Gesture::KeyUp(1) if self.sp.key_run != 0 => {
+                self.sp.key_run = 0;
+                self.sp_key(clk, 1);
+                Some(false)
+            }
             Gesture::KeyDown(c) => {
                 self.beep(now, 50);
                 self.sp_key(clk, c);
@@ -1644,6 +1995,17 @@ impl App {
     /// One move report of the scope touch.
     fn sp_move(&mut self, p: Point, now: u64) {
         let Some(mut t) = self.sp.touch else { return };
+        // A press on the cursor tab moves nothing: a drag down from it
+        // hides the tab (owner 2026-12-05; the tab is 20 px above the
+        // measurement bar).
+        if self.sp.cur_press {
+            if p.y as i32 >= t.p0.y as i32 + 12 {
+                self.sp.cur_press = false;
+                self.sp.touch = None;
+                self.sp_cur_show(false, now);
+            }
+            return;
+        }
         t.last = p;
         let d0 = (p.x as i32 - t.p0.x as i32).abs().max((p.y as i32 - t.p0.y as i32).abs());
         t.far = t.far.max(d0);
@@ -1673,7 +2035,8 @@ impl App {
             // refreshes as for any drag.
             self.sp.frozen = true;
         }
-        let (mut dx, mut dy) = (p.x as i32 - t.applied.x as i32, p.y as i32 - t.applied.y as i32);
+        // In graph columns (the wide graph: screen px over 1.23 columns).
+        let (mut dx, mut dy) = (su::lcol(p.x as i16) as i32 - su::lcol(t.applied.x as i16) as i32, p.y as i32 - t.applied.y as i32);
         (dx, dy) = su::drag_delta(t.axis == Some(Axis::H), dx, dy);
         t.applied = p;
         self.sp.touch = Some(t);
@@ -1957,7 +2320,7 @@ impl App {
             }
         };
         let rest = base.0[..base.1].iter().copied().filter(|id| !cur(id));
-        let mut sel = [0u8; 4];
+        let mut sel = [0u8; crate::scope_meas::MAX_SEL];
         let mut n = 0;
         let lead: &[u8] = match state {
             su::CUR_OFF => &XS,
@@ -1972,7 +2335,7 @@ impl App {
             self.sp.cur_saved = None;
         } else {
             for id in lead.iter().copied().chain(rest) {
-                if n < 4 {
+                if n < crate::scope_meas::MAX_SEL {
                     sel[n] = id;
                     n += 1;
                 }
@@ -1987,6 +2350,9 @@ impl App {
 
     /// Cursor tab state from the measurement selection.
     fn sp_cur_state(&self) -> u8 {
+        if self.sp.cur_hide {
+            return 0;
+        }
         let sel = &self.meas_sel[..self.meas_n];
         let has = |id: u8| sel.iter().any(|&s| crate::scope_meas::item(s) == id);
         let x = has(7) || has(8);
@@ -2193,10 +2559,10 @@ impl App {
         if p.axis == Axis::H {
             b.push(su::TB_LABELS[p.i.min(29)]).push("/div");
         } else if self.scope.wave_on() {
-            su::fmt_div(&mut b, self.wave_step_vdiv(p.i), if self.scope.wave_scale_now().amps { "A" } else { "V" });
+            su::fmt_div(&mut b, self.wave_step_vdiv(p.i), self.ch1_unit());
             b.push("/div");
         } else {
-            su::fmt_div(&mut b, scope::VSTEPS[p.i.min(scope::VIDX_MAX)] * self.scope.s.probe, "V");
+            su::fmt_div(&mut b, scope::VSTEPS[p.i.min(scope::VIDX_MAX)] * self.scope.s.probe, self.ch1_unit());
             b.push("/div");
             if p.i < 2 {
                 b.push(" zoom"); // digital: range 0's codes stretched
@@ -2301,6 +2667,126 @@ impl App {
         self.sp_settings_changed();
     }
 
+    /// MF > Display Trace: 0 off, 1 GEN, 2 REF (scope_ref.rs). REF with
+    /// none held, or tapped again while shown: the gallery, to pick a scope
+    /// record (its viewer's REF).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap on the MF popup
+    pub(super) fn sp_trace_set(&mut self, clk: &mut Clock, i: u8, now: u64) {
+        let r = crate::scope_ref::r();
+        if i == 2 && (!r.ok || r.on) {
+            self.sp_popup_close();
+            self.gallery_open(clk);
+            return;
+        }
+        r.on = i == 2;
+        if self.scope.gen_trace != (i == 1) {
+            self.gen_trace_set(i == 1, now);
+        } else {
+            self.scope_invalidate();
+        }
+    }
+
+    /// A long press on the RUN / STOP badge (scope_ref.rs): REF from the
+    /// screen and the record saved. Running: STOP first (its full
+    /// capture), `sp_ref_poll` takes it and runs again after the save.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a long press
+    pub(super) fn sp_ref_req(&mut self, now: u64) {
+        if self.scope.wave_on() {
+            self.toast(now, crate::cold_str!("REF: CH1 only"), false);
+            return;
+        }
+        if crate::screenshot::busy() || crate::csvlog::writing() || self.sp.ref_pend != 0 {
+            self.toast(now, crate::cold_str!("Disk busy, try again"), false);
+            return;
+        }
+        self.beep(now, 100);
+        if self.scope.s.run {
+            self.sp.ref_pend = 2;
+            let mut s = self.scope.s;
+            s.run = false;
+            self.scope_set(s, now);
+        } else {
+            self.sp.ref_pend = 1;
+        }
+    }
+
+    /// Per pass: a REF request whose record is in (the scope stopped):
+    /// REF from it, the record saved, and a run resumed after the save
+    /// (`sp_csv_poll`).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: after a long press only
+    fn sp_ref_take(&mut self, now: u64) {
+        let resume = self.sp.ref_pend == 2;
+        self.sp.ref_pend = 0;
+        let rec = self.scope.record();
+        let a = self.scope.volts(0.0);
+        let b = self.scope.volts(1.0) - a;
+        if !crate::scope_ref::take(&rec, a, b) {
+            self.toast(now, crate::cold_str!("REF: no record"), false);
+            return;
+        }
+        if self.scope.gen_trace {
+            self.gen_trace_set(false, now);
+        }
+        self.scope_invalidate();
+        self.sp.ref_resume = resume;
+        self.sp.ref_saving = true;
+        self.sp_save_csv(now);
+        if !self.scope.hold {
+            // Not saved (no disk, busy): REF is held anyway.
+            self.sp.ref_saving = false;
+            self.sp_ref_resume(now);
+        }
+    }
+
+    /// The statistics' items (scope_stat.rs): their newest values; a cell
+    /// whose selection no longer holds its item hides. Region C, also while
+    /// the AD2 stream runs (CH2 on): once per measurement update, a seldom
+    /// call (link-native.x).
+    #[inline]
+    pub(super) fn sp_stat_push(&mut self) {
+        if crate::scope_stat::any() {
+            self.sp_stat_push_c();
+        }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn sp_stat_push_c(&mut self) {
+        for k in 0..crate::scope_stat::CELLS {
+            let c = crate::scope_stat::st().c[k];
+            if !c.on {
+                continue;
+            }
+            if k >= self.meas_n || self.meas_sel[k] != c.sel {
+                crate::scope_stat::off(k);
+                continue;
+            }
+            let sel = c.sel;
+            let id = crate::scope_meas::item(sel);
+            let c2 = crate::scope_meas::is_ch2(sel);
+            let res = if c2 { &self.meas_res2 } else { &self.meas_res };
+            let amps = if c2 && !crate::scope_meas::is_inter(sel) { crate::scope_ch2::store().scale().amps } else { self.sp.ch1_cur };
+            crate::scope_stat::push(k, res.v[id as usize], &|b: &mut [u8; 24], x: f32| {
+                let n = crate::scope_meas::format_unit(b, id, x, amps).len();
+                let p = b[..n].iter().position(|&c| c == b':').map_or(0, |p| p + 1);
+                b.copy_within(p..n, 0);
+                n - p
+            });
+        }
+    }
+
+    /// After a REF's save: a scope that ran before runs again.
+    fn sp_ref_resume(&mut self, now: u64) {
+        if core::mem::replace(&mut self.sp.ref_resume, false) {
+            let mut s = self.scope.s;
+            s.run = true;
+            self.scope_set(s, now);
+        }
+    }
+
     /// The GEN V/div one step (zoom in = smaller).
     fn gen_step(&mut self, zin: bool, now: u64) {
         let i = self.gen_vdiv_idx();
@@ -2327,7 +2813,7 @@ impl App {
     /// The GEN block's scale ("1V", "500mV").
     fn gen_label(&self) -> su::Txt {
         let mut b = su::Buf::new();
-        su::vdiv_text(&mut b, self.gen_vdiv_idx());
+        su::vdiv_text(&mut b, self.gen_vdiv_idx(), "V");
         su::Txt::new(b.as_str())
     }
 
@@ -2358,6 +2844,9 @@ impl App {
             meas_n: self.meas_n as u8,
             roll: self.roll,
             persist: self.sp.persist,
+            hires: self.sp.hires,
+            decay: self.sp.decay,
+            ctr: self.scope.fcnt.want,
             bright: self.sp.bright,
             grid: self.sp.grid,
             rising: s.rising,
@@ -2391,9 +2880,14 @@ impl App {
             dec: self.dec_setup_vals(),
             tsrc: s.tsrc,
             gen_trace: self.scope.gen_trace,
+            ref_on: crate::scope_ref::shown(),
+            cur: self.sp.ch1_cur,
             ch2_on: self.ch2.on,
             ch2_vdiv: self.ch2_label(),
+            ch2_func: self.ch2_func_idx(),
             meas_src2: self.meas_src2,
+            meas_bref: self.sp.meas_bref,
+            stat_len: crate::scope_stat::len(),
         }
     }
 
@@ -2653,6 +3147,7 @@ impl App {
         }
     }
 
+    #[inline(never)] // .cold (link-native.x), as su::mf_hit: a tap on the MF popup
     fn sp_mf_tap(&mut self, clk: &mut Clock, tab: u8, h: su::MfHit, now: u64) {
         let mut st = self.scope.s;
         match h {
@@ -2684,10 +3179,12 @@ impl App {
                 return;
             }
             su::MfHit::Cell(i) => {
-                // The channel picked with the Source cell (opendm40).
-                let i = if self.meas_src2 { i | crate::scope_meas::CH2 } else { i };
-                // Refuse a duplicate or a 5th item silently (stock).
-                if self.meas_n < 4 && !self.meas_sel[..self.meas_n].contains(&i) {
+                // The channel picked with the Source cell (opendm40); an
+                // inter-channel item: CH1 to REF with the "vs" cell's REF.
+                let flag = if i >= crate::scope_meas::INTER { self.sp.meas_bref } else { self.meas_src2 };
+                let i = if flag { i | crate::scope_meas::CH2 } else { i };
+                // Refuse a duplicate or a 6th item silently (stock: 5th).
+                if self.meas_n < crate::scope_meas::MAX_SEL && !self.meas_sel[..self.meas_n].contains(&i) {
                     self.meas_sel[self.meas_n] = i;
                     self.meas_n += 1;
                     self.cursors_from_selection();
@@ -2709,12 +3206,24 @@ impl App {
             su::MfHit::MeasSrc => {
                 self.meas_src2 = !self.meas_src2;
             }
+            su::MfHit::MeasVs => {
+                self.sp.meas_bref = !self.sp.meas_bref;
+            }
+            su::MfHit::StatStep(up) => {
+                // 2, 5, 10, 20, 50, 100 values.
+                const L: [u8; 6] = [2, 5, 10, 20, 50, 100];
+                let l = crate::scope_stat::len();
+                let i = L.iter().position(|&x| x >= l).unwrap_or(5);
+                let j = if up { (i + 1).min(5) } else { i.saturating_sub(1) };
+                crate::scope_stat::set_len(L[j]);
+                self.sp_settings_changed();
+            }
             su::MfHit::Clear => {
                 self.meas_n = 0;
                 self.cursors_from_selection();
             }
             su::MfHit::Default => {
-                self.meas_sel = crate::scope_meas::DEFAULT_SEL;
+                self.meas_sel[..4].copy_from_slice(&crate::scope_meas::DEFAULT_SEL);
                 self.meas_n = 4;
                 self.cursors_from_selection();
             }
@@ -2724,8 +3233,17 @@ impl App {
                 // Stock: roll on with a slower index enters roll at 22.
                 self.scope_set(st, now);
             }
+            su::MfHit::HiRes(on) => {
+                self.sp.hires = on;
+                self.sp_settings_changed();
+            }
+            su::MfHit::Decay(up) => {
+                let n = crate::scope_dpo::DECAY_MS.len() as u8;
+                self.sp.decay = if up { (self.sp.decay + 1).min(n - 1) } else { self.sp.decay.saturating_sub(1) };
+                self.sp_settings_changed();
+            }
             su::MfHit::Persist(i) => {
-                self.sp.persist = i.min(3);
+                self.sp.persist = i.min(if crate::scope_dpo::ENABLED { 5 } else { 3 });
                 self.sp_settings_changed();
             }
             su::MfHit::Rising(r) => {
@@ -2760,6 +3278,7 @@ impl App {
             su::MfHit::Ch2Step(up) => {
                 self.ch2_step(up, now);
             }
+            su::MfHit::Ch2Func(amps) => self.ch2_func(clk, amps),
             su::MfHit::GenColour => {
                 // The next GEN colour: the whole page again (as CH2's).
                 su::set_gen_colour(su::gen_colour_idx() + 1);
@@ -2773,7 +3292,14 @@ impl App {
                 self.sp_settings_changed();
                 self.redraw = true;
             }
-            su::MfHit::GenTrace(on) => self.gen_trace_set(on, now),
+            su::MfHit::Trace(i) => self.sp_trace_set(clk, i, now),
+            su::MfHit::Ctr(on) => {
+                // The next acquisition is a software-triggered one
+                // (scope.rs `hw`); fcnt_poll starts the counter after it.
+                self.scope.fcnt.want = on;
+                self.scope_set(st, now);
+                self.sp_settings_changed();
+            }
             su::MfHit::PCond(c) => {
                 st.pcond = c.min(2);
                 self.scope_set(st, now);
@@ -2796,6 +3322,11 @@ impl App {
             su::MfHit::SaveCsv => {
                 self.sp_popup_close();
                 self.sp_save_csv(now);
+                return;
+            }
+            su::MfHit::ZeroCal => {
+                self.sp_popup_close();
+                self.sp_zero_start(now);
                 return;
             }
             su::MfHit::Dec(h) => {
@@ -2829,6 +3360,15 @@ impl App {
             su::SideHit::Probe(i) => {
                 st.probe = scope::PROBES[(i as usize).min(12)];
                 self.scope_set(st, now);
+            }
+            su::SideHit::Type(i) => {
+                if (i == 1) != self.sp.ch1_cur {
+                    self.sp.ch1_cur = i == 1;
+                    // The new unit on the V/div, the level badge, the
+                    // measurements and the frame's cursor readouts.
+                    self.scope.refresh();
+                    self.sp_settings_changed();
+                }
             }
             su::SideHit::Colour(i) => self.sp.colour = i.min(su::NPAL as u8 - 1),
             su::SideHit::MathMode(md) => {
@@ -2905,6 +3445,89 @@ impl App {
         as_log_clear();
         self.sp.autoset = Some(Autoset { phase: 1, idx: 0, round: 0, saved, settle: now + 200, abort: now + 15_000, refined: false, min_r: 0 });
         self.scope.apply(st, now);
+    }
+
+    /// Settings > Save > Zero cal (opendm40, owner 2026-11-14): the offset is
+    /// the same in AC and DC (owner), so it is behind the coupling capacitor
+    /// and is measured in AC: the probe's DC does not reach the front end,
+    /// nothing to short or unplug. Each hardware range in turn at position
+    /// 0, 2 ms/div (20 ms: whole 50 Hz periods of hum average out), AC,
+    /// Auto; after 800 ms (the relays, the offset PWM's filter, the coupling
+    /// capacitor) the second record's mean code sets the range's trim
+    /// (scope::zero_add), used in AC and DC. A clipped record (a large AC
+    /// signal) or one far off zero stops it, the ranges done so far kept.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.a2.sp_zero_start")] // region A2: C and B are full
+    pub(super) fn sp_zero_start(&mut self, now: u64) {
+        if self.scope.wave_on() {
+            return;
+        }
+        self.sp_end_hold(now);
+        // SAFETY: main loop only.
+        unsafe { ZC = Some(ZeroCal { r: 0, k: 0, t: 0, end: now + 30_000, saved: self.scope.s }) };
+        self.toast(now, "Zero cal...", true);
+        self.sp_zero_range(now);
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.a2.sp_zero_range")] // region A2: C and B are full
+    fn sp_zero_range(&mut self, now: u64) {
+        // SAFETY: main loop only.
+        let Some(z) = (unsafe { (*core::ptr::addr_of_mut!(ZC)).as_mut() }) else { return };
+        let mut st = z.saved;
+        st.range = z.r as usize;
+        st.vzoom = 0;
+        st.pos = 0;
+        st.ac = true;
+        st.tb = 16;
+        st.mode = scope::TrigMode::Auto;
+        st.run = true;
+        st.ttype = 0;
+        st.tsrc = scope::TSRC_CH1;
+        z.t = now + 800;
+        z.k = 0;
+        self.scope_set(st, now);
+    }
+
+    /// One record during the zero calibration (App::scope_poll).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.a2.sp_zero_step")] // region A2: C and B are full
+    pub(super) fn sp_zero_step(&mut self, f: &scope::Frame, now: u64) {
+        // SAFETY: main loop only.
+        let Some(z) = (unsafe { (*core::ptr::addr_of_mut!(ZC)).as_mut() }) else { return };
+        let n = f.data.len();
+        if now < z.t || n < 16 {
+            if now > z.end {
+                self.sp_zero_end(now, "Zero cal: no records", false);
+            }
+            return;
+        }
+        z.k += 1;
+        if z.k < 2 {
+            return;
+        }
+        let (lo, hi) = f.data.min_max(0, n);
+        let sum: u64 = (0..n).map(|i| f.data.at(i) as u64).sum();
+        let ok = lo > 0 && hi < 1023 && self.scope.zero_add(sum as f32 / n as f32).is_some();
+        if !ok {
+            self.sp_zero_end(now, "Zero cal: signal too large", false);
+            return;
+        }
+        z.r += 1;
+        if z.r >= 10 {
+            self.sp_zero_end(now, "Zero calibrated", true);
+        } else {
+            self.sp_zero_range(now);
+        }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.a2.sp_zero_end")] // region A2: C and B are full
+    fn sp_zero_end(&mut self, now: u64, msg: &str, ok: bool) {
+        // SAFETY: main loop only.
+        let Some(z) = (unsafe { (*core::ptr::addr_of_mut!(ZC)).take() }) else { return };
+        self.scope_set(z.saved, now);
+        self.toast(now, msg, ok);
     }
 
     /// One record during AUTO-set.
@@ -3045,7 +3668,7 @@ impl App {
         st.range = r;
         st.pos = ((141.0 * mid / (4.0 * scope::VDIV[r] * probe)) as i32).clamp(-392, 392);
         st.trig_row = 140;
-        let res = crate::scope_meas::compute(&f.data, f.fs as f32, &self.scope);
+        let res = crate::scope_meas::compute(&f.data, f.fs as f32, &self.scope, false);
         let cyc = res.v[9];
         if period > 0.0 {
             let ok = cyc.is_finite() && cyc > 0.0 && cyc < 2.0 * period && cyc > 0.5 * period;
@@ -3100,7 +3723,9 @@ impl App {
             | ((m.vdiv ^ d.vdiv) as u32 & 0x1F) << 10
             | (m.vrms as u32) << 15
             | ((m.win ^ d.win) as u32 & 7) << 16
-            | ((m.hz ^ d.hz) as u32 & 3) << 19;
+            | ((m.hz ^ d.hz) as u32 & 3) << 19
+            // Bit 21: Display > Hi-res.
+            | (self.sp.hires as u32) << 21;
         p[1] = ((m.fft_off - d.fft_off) as i16 as u16 as u32) | ((m.abs_off - d.abs_off) as i16 as u16 as u32) << 16;
         p[2] = m.ctr.to_bits();
         // [3] trigger type / pulse condition / runt row - default; [4] the
@@ -3120,6 +3745,10 @@ impl App {
             | ((self.scope.gen_vdiv as u32 + 1) & 0x1F) << 8
             // Bit 13: CH1 hidden.
             | (self.sp.ch1_off as u32) << 13
+            // Bit 14: CH1 type Cur.
+            | (self.sp.ch1_cur as u32) << 14
+            // Bit 15: Persist DPO / HOT (p[11] bits 4..5 then 0 / 1).
+            | ((self.sp.persist >= 4) as u32) << 15
             | ((s.runt_row - dr) as i16 as u16 as u32) << 16;
         p[4] = if s.pwidth == scope::Settings::DEFAULT.pwidth { 0 } else { s.pwidth.to_bits() };
         // [5] bits 0..15: the CH2 (DMM) trace's position (i16 rows, 0 = centre).
@@ -3129,6 +3758,19 @@ impl App {
         // [5] bits 20..23: the GEN colour (PALETTE index XOR its default
         // cyan, so 0 = cyan in older records).
         p[5] |= ((su::gen_colour_idx() ^ su::GEN_COLOUR_DEFAULT) as u32 & 0xF) << 20;
+        // [5] bits 24..26: Display > Decay as the 0.4.25 index (0.3 s .. INF,
+        // XOR its default 1 s, so 0 = 1 s in older records); 7 = 0.1 s, 6 =
+        // 0.2 s (the entries added since, 0.4.26 / 0.4.27), so older records
+        // keep their value.
+        p[5] |= (match self.sp.decay {
+            0 => 7,
+            1 => 6,
+            d => (d - 2) ^ 1,
+        } as u32
+            & 7)
+            << 24;
+        // [5] bit 27: Trigger > Counter.
+        p[5] |= (self.scope.fcnt.want as u32) << 27;
     }
 
     pub(super) fn sp_restore_ext(&mut self, p: &[u32]) {
@@ -3157,6 +3799,17 @@ impl App {
         self.scope.gen_vdiv = ((p[3] >> 8 & 0x1F) as u8).wrapping_sub(1);
         self.ch2.on = p[3] >> 6 & 1 != 0;
         self.sp.ch1_off = p[3] >> 13 & 1 != 0;
+        self.sp.ch1_cur = p[3] >> 14 & 1 != 0;
+        self.sp.hires = p[0] >> 21 & 1 != 0;
+        self.sp.decay = match (p[5] >> 24 & 7) as u8 {
+            7 => 0,
+            6 => 1,
+            s => ((s ^ 1) + 2).min(crate::scope_dpo::DECAY_MS.len() as u8 - 1),
+        };
+        if p[3] >> 15 & 1 != 0 && crate::scope_dpo::ENABLED {
+            self.sp.persist = 4 + (self.sp.persist & 1);
+        }
+        self.scope.fcnt.want = p[5] >> 27 & 1 != 0;
         self.ch2.pos = (p[5] as u16 as i16).clamp(-392, 392);
         su::set_ch2_colour(((p[5] >> 16 & 0xF) as u8).min(su::NPAL as u8));
         su::set_gen_colour(((p[5] >> 20 & 0xF) as u8 ^ su::GEN_COLOUR_DEFAULT).min(su::NPAL as u8 - 1));

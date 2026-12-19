@@ -1141,12 +1141,23 @@ impl Dmm {
     }
 
     /// Values for the UI / SCPI (None before V, I and P were measured).
+    /// The body is in region C (`pw_vals_c`, owner 2026-12-18: room in B):
+    /// the power meter runs no AD2 stream (CH2, the loggers and the wave
+    /// view refuse it), and off this returns before reaching it.
+    #[inline]
     pub fn pw_vals(&self) -> Option<PowerVals> {
         let pw = &*self.pw;
         let need = if pw.alt && !pw.dc { 6 } else { 7 };
         if !pw.on || pw.seen & need != need {
             return None;
         }
+        self.pw_vals_c()
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn pw_vals_c(&self) -> Option<PowerVals> {
+        let pw = &*self.pw;
         let (iu, _) = iu_ir(pw.ik);
         let r = if pw.comp { pw.r_path[iu as usize] } else { 0.0 };
         // AC: the DC parts are not used (doc 3.14).

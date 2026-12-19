@@ -151,13 +151,15 @@ pub const FW_MS: u64 = 60_000;
 /// The toast for a DM40*.BIN that is no valid update file.
 pub const FW_BAD: &str = "Not a DM40 update file";
 
-pub fn fw_install() {
+/// `keep`: the left button keeps the file in the version list (fwlist.rs,
+/// with a valid overlay) instead of deleting it.
+pub fn fw_install(keep: bool) {
     let b = BOX;
     centred((b.0, b.1, b.2, 40), FW_TITLE, FG, TITLE_BG);
     centred((b.0, b.1 + 40, b.2, 60), FW_BODY, FG, BODY_BG);
     lcd::fill_rect(b.0, b.1 + 100, b.2, b.3 - 100, BODY_BG);
     frame(b, FRAME);
-    button(NO, "No", BTN);
+    button(NO, if keep { "Keep" } else { "No" }, BTN);
     button(YES, "Yes", BTN_RED);
 }
 

@@ -470,6 +470,60 @@ for name, order in (('dm40fw.bin', 'asc'), ('DM40FW.BIN', 'data-first'), ('dm40_
     v.close()
     ok('firmware %s (%s): staged, checked, DM40FW.BIN == the file on the SPI disk, dialog; host view exact' % (name, order))
 
+print('--- firmware: the full file (update + overlay, src/ovl.rs) as opendm40_v*.bin')
+import zlib
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '../../../stock'))
+import dm40fw
+upd = open(FW1, 'rb').read()
+_, ln, w2, _ = dm40fw.split(dm40fw.decode(upd))
+random.seed(7)
+pay = bytes(random.randrange(256) for _ in range(70000))
+ovl = struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), ln, w2) + b'\xff' * 12 + pay
+FULL = os.path.join(WORK, 'opendm40_v9.9.9.bin')
+open(FULL, 'wb').write(upd + b'\xff' * (-len(upd) % 4096) + ovl)
+for name, order in (('opendm40_v9.9.9.bin', 'asc'), ('OPENDM40.BIN', 'random')):
+    tag = 'full-%s-%s' % (name.replace('.', '_'), order)
+    v, spi, base, host = fresh(tag)
+    v.lock(True)
+    mtools(host, ('mcopy', FULL, '::' + name))
+    apply(v, base, host, order)
+    settle(v)
+    st = v.stats()
+    if st['fw_ok'] != '1' or st['refused'] != '0' or v.dialog() != 1:
+        fail('%s: %s dialog %s' % (tag, st, v.dialog()))
+    sp = v.save()
+    fsck_clean(sp, tag)
+    if run('mcopy', '-n', '-i', sp, '::DM40FW.BIN', '-') != upd:
+        fail('%s: DM40FW.BIN is not the update part' % tag)
+    if run('mcopy', '-n', '-i', sp, '::_DM40OVL.BIN', '-') != ovl:
+        fail('%s: _DM40OVL.BIN is not the overlay' % tag)
+    same_tree(SPI0, sp, tag, new=['::/DM40FW.BIN', '::/_DM40OVL.BIN'])
+    v.answer(False)
+    settle(v)
+    sp = v.save()
+    fsck_clean(sp, tag + ' declined')
+    same_tree(SPI0, sp, tag + ' declined', new=['::/_DM40OVL.BIN'])
+    release(v)
+    v.close()
+    ok('full file %s (%s): DM40FW.BIN = the update part, _DM40OVL.BIN = the overlay; No keeps the overlay' % (name, order))
+bad = bytearray(open(FULL, 'rb').read())
+bad[-1] ^= 1
+BAD = os.path.join(WORK, 'opendm40_bad.bin')
+open(BAD, 'wb').write(bad)
+v, spi, base, host = fresh('full-bad')
+v.lock(True)
+mtools(host, ('mcopy', BAD, '::opendm40_bad.bin'))
+apply(v, base, host, 'asc')
+settle(v)
+st = v.stats()
+if st['fw_bad'] != '1' or st['fw_ok'] != '0':
+    fail('full-bad: %s' % st)
+sp = v.save()
+same_tree(SPI0, sp, 'full-bad')
+release(v)
+v.close()
+ok('a full file with a broken overlay CRC: refused, nothing on the SPI disk')
+
 print('--- firmware: the Allow right after the write-back (cp + eject at once): the check runs first')
 v, spi, base, host = fresh('fw-allow-at-once')
 v.lock(True)
