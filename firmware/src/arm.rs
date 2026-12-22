@@ -387,3 +387,30 @@ pub unsafe fn pack10(p: *mut u8, groups: usize) {
         p.add(5 * g + 4).write((b >> 18) as u8);
     }
 }
+
+/// Two codes (halfwords) at once into a running min `lo` and max `hi`, each
+/// lane its own.
+#[inline(always)]
+pub fn mm2(lo: u32, hi: u32, x: u32) -> (u32, u32) {
+    #[cfg(target_os = "none")]
+    {
+        let (a, b): (u32, u32);
+        // SAFETY: registers only.
+        unsafe {
+            core::arch::asm!(
+                "uqsub16 {a}, {lo}, {x}",
+                "uqsub16 {b}, {x}, {hi}",
+                a = out(reg) a, b = lateout(reg) b, lo = in(reg) lo, hi = in(reg) hi, x = in(reg) x,
+                options(pure, nomem, nostack, preserves_flags)
+            );
+        }
+        // No lane borrows or carries: lo >= a, hi + b = max.
+        (lo - a, hi + b)
+    }
+    #[cfg(not(target_os = "none"))]
+    {
+        let f = |sh: u32| ((lo >> sh & 0xFFFF).min(x >> sh & 0xFFFF) << sh, (hi >> sh & 0xFFFF).max(x >> sh & 0xFFFF) << sh);
+        let ((a, c), (b, d)) = (f(0), f(16));
+        (a | b, c | d)
+    }
+}

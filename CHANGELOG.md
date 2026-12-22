@@ -76,6 +76,12 @@ section named after the tag as the release notes; how to cut a release:
   clear) are assembler with load / store multiple and the DSP instructions
   (`src/arm.rs`). In the emulator at 200 us/div: 99 frames per second
   instead of 73, the main loop twice as often.
+- **Persist DPO / HOT twice as fast** (owner: ARM): the phosphor's own loops
+  rewritten (a column's samples two at a time, whole numbers instead of
+  floats, dark and lit cells skipped in groups, a column's levels worked out
+  once before it is painted): 97 frames / s instead of 51 at 100 kHz in the
+  emulator, 9 screens of the record each. The brightness no longer grows
+  with the frame rate above 50 / s.
 - **The inrush page and the decoder's Log need the full update file** (the
   overlay): moved there with other rarely used code, 5 KB of the fast flash
   and 7 KB of the slow one freed for the next changes.

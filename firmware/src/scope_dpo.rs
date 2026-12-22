@@ -46,11 +46,17 @@ pub const ENABLED: bool = cfg!(feature = "dpo") || cfg!(not(target_os = "none"))
 pub const NC: usize = 140;
 const PER: usize = NC / 2;
 const BYTES: usize = if ENABLED { su::NCOL * PER } else { 0 };
+/// `levels`' rows: by frame row, 0 and the two past the last cell too.
+pub const ROWS: usize = 2 * NC + 3;
 /// Colour levels (0: none; `colours`).
 pub const NLV: usize = 61;
 /// A shown frame's hit weight (x 256): its core settles near the top state
 /// at the 1 s decay and ~25 frames / s (12 x 25 = 300 hits: state 15).
 const W: u32 = 12 * 256;
+/// The frame interval (ms) below which the weight goes down with it (the
+/// brightness stays that of 50 frames / s), and the least one between two
+/// decays.
+const DT: u32 = 20;
 /// Hits (x 256) state s stands for: 256 x 1.5^(s - 1).
 const V: [u32; 16] = [0, 256, 384, 576, 864, 1296, 1944, 2916, 4374, 6561, 9842, 14762, 22143, 33215, 49823, 74734];
 /// State steps per tau (x 65536): 1 / ln 1.5.
@@ -72,8 +78,11 @@ pub struct Dpo {
     /// so the all-zero .sram_bss start is "nothing").
     dirty: [(u8, u8); su::NCOL],
     any: bool,
-    /// The time (ms) of the last decay.
+    /// The times (ms) of the last decay and of the last frame.
     t_fade: u32,
+    t_hit: u32,
+    /// This frame's hit weight (`W`, less above 50 frames / s).
+    w: u32,
     /// Frame height the cells were taken at (another view: start over).
     h: i16,
     /// The random state (xorshift32; 0 at reset: seeded on first use).
@@ -83,7 +92,7 @@ pub struct Dpo {
 }
 
 #[cfg_attr(target_os = "none", link_section = ".sram_bss")]
-static mut D: Dpo = Dpo { cnt: core::ptr::null_mut(), gen: 0, dirty: [(0, 0); su::NCOL], any: false, t_fade: 0, h: 0, rng: 0, fed: false };
+static mut D: Dpo = Dpo { cnt: core::ptr::null_mut(), gen: 0, dirty: [(0, 0); su::NCOL], any: false, t_fade: 0, t_hit: 0, w: 0, h: 0, rng: 0, fed: false };
 /// The host tools' cells (no scope buffer there).
 #[cfg(not(target_os = "none"))]
 static mut HOST: [u8; BYTES] = [0; BYTES];
@@ -142,18 +151,6 @@ fn cells() -> Option<&'static mut [u8]> {
     (!p.is_null() && ENABLED).then(|| unsafe { core::slice::from_raw_parts_mut(p, BYTES) })
 }
 
-#[inline(always)]
-fn get(m: &[u8], i: usize, c: usize) -> u8 {
-    m[i * PER + c / 2] >> (4 * (c & 1)) & 15
-}
-
-#[inline(always)]
-fn put(m: &mut [u8], i: usize, c: usize, s: u8) {
-    let k = i * PER + c / 2;
-    let sh = 4 * (c & 1);
-    m[k] = m[k] & !(15 << sh) | s << sh;
-}
-
 /// The scope's loan (scope::dpo_tail, each render): none: no cells; a new
 /// claim: the cells start dark.
 pub fn attach(mem: Option<(*mut u8, u32)>) {
@@ -170,6 +167,37 @@ pub fn attach(mem: Option<(*mut u8, u32)>) {
                 s.any = false;
             }
         }
+    }
+}
+
+/// `get_px` of the rows a ..= b of column `i`, each at its own index of
+/// `out` (rows a - 1 and b + 1 may be written too).
+#[inline]
+pub fn levels(i: usize, a: i16, b: i16, out: &mut [u8; ROWS]) {
+    let (Some(m), true) = (cells(), i < su::NCOL && a <= b) else {
+        out.fill(0);
+        return;
+    };
+    let col = &m[i * PER..][..PER];
+    let at = |c: usize| if c < NC { col[c / 2] >> (4 * (c & 1)) & 15 } else { 0 };
+    // Cell c: rows 2 c + 1, 2 c + 2.
+    let (mut c, end) = ((a.max(1) as usize - 1) / 2, (b.max(1) as usize + 1) / 2);
+    let mut up = if c > 0 { at(c - 1) } else { 0 };
+    let mut own = at(c);
+    while c < end.min(NC + 1) {
+        let dn = at(c + 1);
+        let (x, y) = if own == 0 {
+            (up, dn)
+        } else {
+            (3 * own + if up == 0 { own } else { up }, 3 * own + if dn == 0 { own } else { dn })
+        };
+        // (Past the last cell: nothing.)
+        let k = (c < NC) as u8;
+        out[2 * c + 1] = x * k;
+        out[2 * c + 2] = y * k;
+        up = own;
+        own = dn;
+        c += 1;
     }
 }
 
@@ -225,8 +253,9 @@ pub fn clear() {
 }
 
 /// Graph row `r` (0..278, fractional: the code's own position) as a frame
-/// row x 16 for a frame `h` high (scope_ui::trace_fy without its rounding).
-#[inline]
+/// row x 16 for a frame `h` high (scope_ui::trace_fy without its rounding;
+/// scope_page::dpo_screen has it inline).
+#[cfg(test)]
 pub fn row16(h: i16, r: f32) -> i32 {
     16 + (r.clamp(0.0, 278.0) * ((h as i32 - 3) * 16) as f32 / 278.0) as i32
 }
@@ -244,9 +273,14 @@ pub fn begin(h: i16, now: u32, tau: u32) {
         d().h = h;
     }
     let s = d();
+    s.w = W * now.wrapping_sub(s.t_hit).min(DT) / DT;
+    s.t_hit = now;
     let dt = now.wrapping_sub(s.t_fade);
+    if dt < DT {
+        return;
+    }
     s.t_fade = now;
-    if tau != 0 && dt != 0 {
+    if tau != 0 {
         decay(m, s, ((dt as u64 * STEP / tau as u64).min(15 << 16)) as u32);
     }
 }
@@ -256,9 +290,18 @@ pub fn begin(h: i16, now: u32, tau: u32) {
 #[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 fn decay(m: &mut [u8], s: &mut Dpo, k: u32) {
     for i in 0..su::NCOL {
-        for j in 0..PER {
-            let b = m[i * PER + j];
+        let col = &mut m[i * PER..][..PER];
+        let mut j = 0;
+        while j < PER {
+            // Mostly dark: four bytes at once.
+            // SAFETY: j + 4 <= PER.
+            if j + 4 <= PER && unsafe { col.as_ptr().add(j).cast::<u32>().read_unaligned() } == 0 {
+                j += 4;
+                continue;
+            }
+            let b = col[j];
             if b == 0 {
+                j += 1;
                 continue;
             }
             let mut nb = 0u8;
@@ -275,7 +318,8 @@ fn decay(m: &mut [u8], s: &mut Dpo, k: u32) {
                 }
                 nb |= ns << (4 * h);
             }
-            m[i * PER + j] = nb;
+            col[j] = nb;
+            j += 1;
         }
     }
 }
@@ -295,41 +339,77 @@ fn add(s: &mut Dpo, st: u8, w: u32) -> u8 {
     n as u8
 }
 
-/// A trace over column `i` from frame row `a16` to `b16` (x 16, a16 <=
-/// b16; the brush's top edges): the shown frame's (`main`) or a further
-/// screen of the record (dark cells only, half the weight).
+/// The brush of one screen's columns: the cells, borrowed once.
+pub struct Pen {
+    m: &'static mut [u8],
+    s: &'static mut Dpo,
+    /// The first frame row (x 16) below the graph.
+    bot: i32,
+    /// A full row's weight.
+    w: u32,
+    main: bool,
+}
+
+/// For the shown frame's columns (`main`) or a further screen's of the record
+/// (dark cells only, half the weight). None: no cells.
+#[inline]
+pub fn pen(main: bool) -> Option<Pen> {
+    let (m, s) = (cells()?, d());
+    let w = if main { s.w } else { s.w / 2 };
+    Some(Pen { m, bot: 16 * (s.h as i32 - 1).min(2 * NC as i32 + 1), w, main, s })
+}
+
+/// `Pen::hit` of a single column (the host tools).
+#[cfg(not(target_os = "none"))]
 pub fn hit(i: usize, a16: i32, b16: i32, main: bool) {
-    let Some(m) = cells() else {
-        return;
-    };
-    let s = d();
-    if i >= su::NCOL || a16 > b16 {
-        return;
+    if let Some(mut p) = pen(main) {
+        p.hit(i, a16, b16);
     }
-    // The brush [a16, b16 + 16) within frame rows 1 ..= h - 2 (and the cells).
-    let top = 16;
-    let bot = 16 * (s.h as i32 - 1).min(2 * NC as i32 + 1);
-    let (lo, hi) = (a16.max(top), (b16 + 16).min(bot));
-    if lo >= hi {
-        return;
-    }
-    let len = (b16 + 16 - a16).clamp(16, 96) as u32;
-    let w = if main { W } else { W / 2 };
-    // Cell c: frame rows 2c + 1, 2c + 2, i.e. [32 c + 16, 32 c + 48).
-    let (c0, c1) = (((lo - 16) / 32) as usize, ((hi - 17) / 32) as usize);
-    for c in c0..=c1.min(NC - 1) {
-        let (ca, cb) = (32 * c as i32 + 16, 32 * c as i32 + 48);
-        let ov = (hi.min(cb) - lo.max(ca)).max(0) as u32;
-        let st = get(m, i, c);
-        if ov == 0 || (!main && st != 0) {
-            continue;
+}
+
+impl Pen {
+    /// A trace over column `i` from frame row `a16` to `b16` (x 16, a16 <= b16;
+    /// the brush's top edges).
+    #[inline(always)]
+    pub fn hit(&mut self, i: usize, a16: i32, b16: i32) {
+        let (m, s, main) = (&mut *self.m, &mut *self.s, self.main);
+        // The brush [a16, b16 + 16) within frame rows 1 ..= h - 2 (and the cells).
+        let (lo, hi) = (a16.max(16), (b16 + 16).min(self.bot));
+        if i >= su::NCOL || a16 > b16 || lo >= hi {
+            return;
         }
-        let ns = add(s, st, w * ov / len);
-        if ns != st {
-            put(m, i, c, ns);
-            mark(&mut s.dirty[i], c);
-            s.any = true;
+        let len = (b16 + 16 - a16).clamp(16, 96) as u32;
+        // Cell c: frame rows 2c + 1, 2c + 2, i.e. [32 c + 16, 32 c + 48).
+        let (mut c, end) = ((lo as u32 as usize - 16) / 32, ((hi as u32 as usize - 17) / 32 + 1).min(NC));
+        let col = &mut m[i * PER..][..PER];
+        let mut ch = false;
+        while c < end {
+            // A further screen only lights dark cells: eight lit ones at once.
+            if !main && c & 1 == 0 && c + 8 <= end {
+                // SAFETY: c / 2 + 4 <= end / 2 <= PER.
+                let x = unsafe { col.as_ptr().add(c / 2).cast::<u32>().read_unaligned() };
+                if (x | x >> 1 | x >> 2 | x >> 3) & 0x1111_1111 == 0x1111_1111 {
+                    c += 8;
+                    continue;
+                }
+            }
+            let (b, sh) = (&mut col[c / 2], 4 * (c & 1));
+            let st = *b >> sh & 15;
+            if main || st == 0 {
+                let ca = 32 * c as i32 + 16;
+                let ov = (hi.min(ca + 32) - lo.max(ca)).max(0) as u32;
+                if ov != 0 {
+                    let ns = add(s, st, self.w * ov / len);
+                    if ns != st {
+                        *b = *b & !(15 << sh) | ns << sh;
+                        mark(&mut s.dirty[i], c);
+                        ch = true;
+                    }
+                }
+            }
+            c += 1;
         }
+        s.any |= ch;
     }
 }
 
@@ -349,9 +429,12 @@ pub fn take_fed() -> bool {
 #[inline(never)] // .cold (link-native.x): per frame / flush, never with a stream
 pub fn frame(tr: &[(i16, i16); su::NCOL], h: i16, now: u32, tau: u32) {
     begin(h, now, tau);
+    let Some(mut p) = pen(true) else {
+        return;
+    };
     for (i, &(a, b)) in tr.iter().enumerate() {
         if a <= b {
-            hit(i, 16 * a as i32, 16 * b as i32, true);
+            p.hit(i, 16 * a as i32, 16 * b as i32);
         }
     }
     #[cfg(all(target_os = "none", feature = "dbg-prof"))]
@@ -447,5 +530,117 @@ mod tests {
         assert!((mean - want).abs() / want < 0.02, "{mean} vs {want}");
         assert_eq!(add(s, 15, 100_000), 15);
         assert_eq!(add(s, 0, 256), 1);
+    }
+
+    // The plain versions `hit` and `decay` must match (state by state, with
+    // the same random numbers).
+    #[inline(always)]
+    fn get(m: &[u8], i: usize, c: usize) -> u8 {
+        m[i * PER + c / 2] >> (4 * (c & 1)) & 15
+    }
+
+    #[inline(always)]
+    fn put(m: &mut [u8], i: usize, c: usize, s: u8) {
+        let k = i * PER + c / 2;
+        let sh = 4 * (c & 1);
+        m[k] = m[k] & !(15 << sh) | s << sh;
+    }
+
+    fn ref_hit(m: &mut [u8], s: &mut Dpo, i: usize, a16: i32, b16: i32, main: bool) {
+        let bot = 16 * (s.h as i32 - 1).min(2 * NC as i32 + 1);
+        let (lo, hi) = (a16.max(16), (b16 + 16).min(bot));
+        if lo >= hi {
+            return;
+        }
+        let len = (b16 + 16 - a16).clamp(16, 96) as u32;
+        let w = if main { W } else { W / 2 };
+        let (c0, c1) = (((lo - 16) / 32) as usize, ((hi - 17) / 32) as usize);
+        for c in c0..=c1.min(NC - 1) {
+            let (ca, cb) = (32 * c as i32 + 16, 32 * c as i32 + 48);
+            let ov = (hi.min(cb) - lo.max(ca)).max(0) as u32;
+            let st = get(m, i, c);
+            if ov == 0 || (!main && st != 0) {
+                continue;
+            }
+            let ns = add(s, st, w * ov / len);
+            if ns != st {
+                put(m, i, c, ns);
+                mark(&mut s.dirty[i], c);
+                s.any = true;
+            }
+        }
+    }
+
+    fn ref_decay(m: &mut [u8], s: &mut Dpo, k: u32) {
+        for i in 0..su::NCOL {
+            for c in 0..NC {
+                let st = get(m, i, c);
+                if st != 0 {
+                    let ns = st.saturating_sub(((k + rnd(s)) >> 16).min(15) as u8);
+                    if ns != st {
+                        mark(&mut s.dirty[i], c);
+                        s.any = true;
+                        put(m, i, c, ns);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn levels_match_get_px() {
+        let m = cells().unwrap();
+        let mut x = 5u32;
+        for b in m.iter_mut() {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            *b = if x >> 30 == 0 { (x >> 16) as u8 } else { 0 };
+        }
+        for i in [0, 1, 200, su::NCOL - 1] {
+            for (a, b) in [(1, 1), (1, 280), (2, 2), (2, 3), (57, 190), (279, 280), (280, 280), (100, 101)] {
+                let mut o = [77u8; ROWS];
+                levels(i, a, b, &mut o);
+                for fy in a..=b {
+                    assert_eq!(o[fy as usize], get_px(i, fy), "column {i} row {fy} of {a}..{b}");
+                }
+            }
+        }
+        m.fill(0);
+    }
+
+    #[test]
+    fn fast_loops_match_plain() {
+        let mk = || Dpo { cnt: core::ptr::null_mut(), gen: 0, dirty: [(0, 0); su::NCOL], any: false, t_fade: 0, t_hit: 0, w: W, h: 281, rng: 7, fed: false };
+        let (mut rs, mut rm) = (mk(), std::vec![0u8; BYTES]);
+        let m = cells().unwrap();
+        let s = d();
+        *s = mk();
+        m.fill(0);
+        let mut x = 1u32;
+        let mut r = |n: u32| {
+            x = x.wrapping_mul(1664525).wrapping_add(1013904223);
+            (x >> 8) % n
+        };
+        for round in 0..60 {
+            let h = [281i16, 281, 200, 90][round / 15];
+            s.h = h;
+            rs.h = h;
+            for _ in 0..3000 {
+                let (i, a, main) = (r(20) as usize * 19, r(4700) as i32 - 60, r(4) == 0);
+                let b = a + [0, 5, 40, 700, 4600][r(5) as usize].min(4700);
+                hit(i, a, b, main);
+                ref_hit(&mut rm, &mut rs, i, a, b, main);
+            }
+            let k = [3000, 65536, 200_000, 40][r(4) as usize];
+            decay(m, s, k);
+            ref_decay(&mut rm, &mut rs, k);
+            assert!(m == &rm[..], "round {round}: cells");
+            assert!(s.rng == rs.rng && s.dirty == rs.dirty && s.any == rs.any, "round {round}: state");
+            assert!(round < 5 || rm.iter().any(|&b| b != 0));
+            if round % 3 == 0 {
+                discard();
+                rs.dirty = [(0, 0); su::NCOL];
+                rs.any = false;
+            }
+        }
     }
 }

@@ -314,6 +314,7 @@ impl Codes {
     /// speed: the per-code `at` took 5 ms for the 25 000 codes of a
     /// 200 us/div screen).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(speed))]
     fn scan(&self, a: usize, b: usize) -> (u16, u16, u32) {
         let mut m = [u16::MAX as u32, 0, 0];
         if a >= b {
@@ -379,6 +380,7 @@ impl Codes {
 
     /// Smallest and largest code of a .. b ((u16::MAX, 0) when empty).
     #[inline(never)]
+    #[cfg_attr(target_os = "none", optimize(speed))]
     pub fn min_max(&self, a: usize, b: usize) -> (u16, u16) {
         if self.cap == 0 {
             let b = b.min(self.len);
@@ -398,6 +400,57 @@ impl Codes {
             lo = lo.min(v);
             hi = hi.max(v);
         }
+        (lo, hi)
+    }
+}
+
+/// `Codes::min_max` over many short neighbouring runs (the columns of a
+/// screen on the fast timebases: a few codes each): the codes come unpacked a
+/// chunk at a time.
+pub struct MmRun {
+    buf: [u16; CHUNK],
+    /// buf holds the codes at .. at + n.
+    at: usize,
+    n: usize,
+}
+
+impl MmRun {
+    #[inline(always)]
+    pub fn new() -> Self {
+        MmRun { buf: [0; CHUNK], at: 0, n: 0 }
+    }
+
+    /// As `c.min_max(a, b)`; `c` the same view on every call.
+    #[inline(always)]
+    pub fn min_max(&mut self, c: &Codes, a: usize, b: usize) -> (u16, u16) {
+        let b = b.min(c.len);
+        // (The coded ring's own min / max is a table look-up.)
+        if a >= b || b - a > CHUNK / 2 || c.cap == 0 {
+            return c.min_max(a, b);
+        }
+        if a < self.at || b > self.at + self.n {
+            self.at = a;
+            self.n = c.read(a, &mut self.buf[..(c.len - a).min(CHUNK)]);
+        }
+        // SAFETY: at <= a < b <= at + n (above; a refill reads CHUNK codes or
+        // to the end, b - a <= CHUNK / 2 and b <= c.len), n <= CHUNK; the
+        // pairs lie within a .. b.
+        let (p, m) = unsafe { (self.buf.as_ptr().add(a - self.at), b - a) };
+        let pair = |k: usize| unsafe { p.add(k).cast::<u32>().read_unaligned() };
+        if m == 1 {
+            let v = unsafe { *p };
+            return (v, v);
+        }
+        // Two at a time; the last pair may overlap the one before.
+        let mut x = pair(m - 2);
+        let (mut lo, mut hi) = (x, x);
+        let mut k = 0;
+        while k + 2 < m {
+            x = pair(k);
+            (lo, hi) = arm::mm2(lo, hi, x);
+            k += 2;
+        }
+        let (lo, hi) = ((lo as u16).min((lo >> 16) as u16), (hi as u16).max((hi >> 16) as u16));
         (lo, hi)
     }
 }
@@ -440,6 +493,27 @@ mod tests {
         assert_eq!(c.at(3), get(p, 63));
         assert_eq!(c.at(4), get(p, 0));
         assert_eq!(c.sub(2, 6).at(2), get(p, 0));
+    }
+
+    #[test]
+    fn mm_run_matches_min_max() {
+        let cap = 1003;
+        let mut buf = std::vec![0u16; cap + 4];
+        let p = buf.as_mut_ptr() as *mut u8;
+        for i in 0..cap {
+            set(p, i, (i as u32 * 7919 % 1021) as u16);
+        }
+        for (off, len) in [(0, 1003), (990, 700), (17, 389), (500, 1000), (1002, 60)] {
+            let c = Codes::new(p, off, len, cap);
+            for gw in [390, 100, 30, 7] {
+                let mut r = MmRun::new();
+                for j in 0..gw {
+                    let a = j * len / gw;
+                    let b = ((j + 1) * len / gw).max(a + 1);
+                    assert_eq!(r.min_max(&c, a, b), c.min_max(a, b), "off {off} len {len} gw {gw} j {j}");
+                }
+            }
+        }
     }
 
     #[test]

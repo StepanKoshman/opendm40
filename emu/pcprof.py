@@ -25,6 +25,8 @@ ap.add_argument('--at', type=float, default=6)
 ap.add_argument('--scope', default='square,1000,3')
 ap.add_argument('--dmm', default='dcv:1.234')
 ap.add_argument('--top', type=int, default=28)
+ap.add_argument('--dump', help='write every sampled address to this file')
+ap.add_argument('--pcs', default='', help='also the hottest addresses of functions with this name (substring)')
 ap.add_argument('--count', default='', help='comma-separated: calls per virtual second of functions with these names (substrings)')
 ap.add_argument('events', nargs='*')
 A = ap.parse_args()
@@ -58,7 +60,9 @@ p = subprocess.Popen([run.RENODE, '--console', '--disable-xwt', '--hide-log', '-
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 out = p.stdout.read()
 p.wait()
-vals = [int(x, 16) for x in re.findall(r'^0x([0-9A-Fa-f]{6,10})\s*$', out, re.M)]
+vals = [int(x, 16) for x in re.findall(r'^0x([0-9A-Fa-f]{1,8})\s*$', out, re.M)]
+# (LR is a plain register in between: any value.)
+assert len(vals) == 2 * A.samples, '%d values of %d samples' % (len(vals), A.samples)
 pcs, lrs = vals[::2], vals[1::2]
 at = [a for a, _ in syms]
 c = collections.Counter(syms[bisect.bisect_right(at, p) - 1][1] if p >= at[0] else hex(p) for p in pcs)
@@ -75,6 +79,12 @@ for f, k in c.items():
     g['soft double' if re.search(r'aeabi_[df]|__(add|sub|mul|div|float|fix|cmp|extend|trunc)\w*[ds]f|compiler_builtins::float', f)
       else 'memcpy/memset' if re.search(r'mem(cpy|set|move|clr)', f) else 'rest'] += k
 print('  '.join('%s %.1f %%' % (n, 100 * k / max(1, len(pcs))) for n, k in g.most_common()))
+if A.dump:
+    open(A.dump, 'w').write('\n'.join('%08X' % p for p in pcs) + '\n')
+if A.pcs:
+    h = collections.Counter(p & ~7 for p in pcs if A.pcs in syms[bisect.bisect_right(at, p) - 1][1])
+    for p, k in h.most_common(12):
+        print('   %5.1f %%  %08X  %s' % (100 * k / max(1, len(pcs)), p, syms[bisect.bisect_right(at, p) - 1][1][:80]))
 for f, k in callers.most_common(10):
     print('   %5.1f %%  %s' % (100 * k / max(1, len(pcs)), f))
 m = re.search(r'CALLS.*?(\{.*?\})', out)

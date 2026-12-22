@@ -540,14 +540,50 @@ pub(super) fn col_rows(seg: &[(i16, i16); scope::COLS], j: usize) -> (i16, i16) 
     if lo > hi { su::EMPTY } else { (lo, hi) }
 }
 
-/// Rows of the frame (13 + 280-row model) a pinch / pan preview maps: target
-/// column j of the graph from the cached columns, with a vertical scale `ky`
-/// around the zero row and a time scale `kx` around the trigger column.
-/// `seg`: CH1's, the GEN trace's or CH2's cached rows (CH2 with `d_pos` 0,
-/// `ky` 1: its scale is not CH1's).
-fn preview_rows(c: &Cache, seg: &[(i16, i16); scope::COLS], j: i32, d_pos: i32, hpos: i32, ky: f32, kx: f32, zr: f32) -> (i16, i16) {
-    // Source columns covering target column j.
-    // (Graph column j shows the engine columns from j * ENG_PER_COL.)
+/// One screen of `n` codes into the phosphor (`App::sp_dpo_hits`; region B,
+/// compiled for speed: half of a phosphor frame's time). A code c is at
+/// `at.0 + at.1 * c` 1/16 rows below the graph's first (0 ..= `end`).
+#[inline(never)]
+#[cfg_attr(target_os = "none", optimize(speed))]
+fn dpo_screen(w: &crate::pack10::Codes, n: usize, at: (f32, f32), end: i32, hires: bool, main: bool) {
+    let Some(mut pen) = crate::scope_dpo::pen(main) else {
+        return;
+    };
+    // Whole numbers from here on, 1 / 4096 of a 1/16 row (codes to 1023: a
+    // trace up to 58 graphs off its place).
+    const Q: f32 = 4096.0;
+    let (q0, q1) = ((at.0.clamp(-262_144.0, 262_144.0) * Q) as i32, (at.1.clamp(-255.0, 255.0) * Q) as i32);
+    let gw = su::GW as usize;
+    // The column before (none: a bar that joins nothing).
+    let (mut pa, mut pb) = (i32::MIN, i32::MAX);
+    let mut run = crate::pack10::MmRun::new();
+    let mut nx = 0;
+    for j in 0..su::NCOL {
+        let a = nx;
+        nx = (j + 1) * n / gw;
+        let b = nx.max(a + 1).min(n);
+        let (lo, hi) = if hires && b - a >= 2 {
+            let r = (at.0 + at.1 * w.mean(a, b)) as i32;
+            (r, r)
+        } else {
+            let (cl, ch) = run.min_max(w, a, b);
+            let (r1, r2) = ((q0 + q1 * cl as i32) >> 12, (q0 + q1 * ch as i32) >> 12);
+            (r1.min(r2), r1.max(r2))
+        };
+        let (x, y) = (lo.min(pb), hi.max(pa));
+        (pa, pb) = (lo, hi);
+        // Off the graph: nothing (the clamp would put it on its edge rows).
+        if y >= 0 && x <= end {
+            pen.hit(j, 16 + x.max(0), 16 + y.min(end));
+        }
+    }
+}
+
+/// The cached (engine) columns s0 .. s1 that graph column j shows with a
+/// time scale `kx` around the trigger column.
+/// (Graph column j shows the engine columns from j * ENG_PER_COL.)
+#[cfg_attr(target_os = "none", optimize(speed))]
+fn preview_cols(c: &Cache, j: i32, hpos: i32, kx: f32) -> (i32, i32) {
     let (s0, s1) = if kx == 1.0 && su::GW as usize == scope::COLS {
         let s = j - (hpos - c.hpos);
         (s, s + 1)
@@ -559,9 +595,17 @@ fn preview_rows(c: &Cache, seg: &[(i16, i16); scope::COLS], j: i32, d_pos: i32, 
         let (a, b) = (fl(a), (-fl(-b)).max(fl(a) + 1));
         (a, b)
     };
+    (s0.clamp(0, scope::COLS as i32), s1.clamp(0, scope::COLS as i32))
+}
+
+/// Rows of the frame (13 + 280-row model) a pinch / pan preview maps: the
+/// cached columns `cols` (preview_cols) with a vertical scale `ky` around the
+/// zero row. `seg`: CH1's, the GEN trace's or CH2's cached rows (CH2 with
+/// `d_pos` 0, `ky` 1: its scale is not CH1's).
+#[cfg_attr(target_os = "none", optimize(speed))]
+fn preview_rows(c: &Cache, seg: &[(i16, i16); scope::COLS], cols: (i32, i32), d_pos: i32, ky: f32, zr: f32) -> (i16, i16) {
     let (mut lo, mut hi) = (i32::MAX, i32::MIN);
-    for s in s0.max(0)..s1.min(scope::COLS as i32) {
-        let (a, b) = seg[s as usize];
+    for &(a, b) in seg.get(cols.0 as usize..cols.1 as usize).unwrap_or(&[]) {
         if a > b {
             continue;
         }
@@ -854,7 +898,8 @@ impl App {
         let tau = crate::scope_dpo::DECAY_MS[(self.sp.decay as usize).min(crate::scope_dpo::DECAY_MS.len() - 1)];
         crate::scope_dpo::begin(h as i16, self.now as u32, tau);
         let n = f.data.len();
-        let gw = su::GW as usize;
+        // Rows of the 280-row model -> 1/16 frame rows (scope_dpo::row16).
+        let k16 = ((h - 3) * 16) as f32 / 278.0;
         let hires = self.sp.hires;
         let mut w = f.data;
         for k in 0..=DPO_MORE {
@@ -864,30 +909,7 @@ impl App {
                 };
                 w = nx;
             }
-            let mut prev: Option<(f32, f32)> = None;
-            for j in 0..su::NCOL {
-                let a = j * n / gw;
-                let b = ((j + 1) * n / gw).max(a + 1).min(n);
-                let (lo, hi) = if hires && b - a >= 2 {
-                    let r = r0 + slope * w.mean(a, b);
-                    (r, r)
-                } else {
-                    let (cl, ch) = w.min_max(a, b);
-                    let (r1, r2) = (r0 + slope * cl as f32, r0 + slope * ch as f32);
-                    (r1.min(r2), r1.max(r2))
-                };
-                let (mut x, mut y) = (lo, hi);
-                if let Some((pa, pb)) = prev {
-                    x = x.min(pb);
-                    y = y.max(pa);
-                }
-                prev = Some((lo, hi));
-                // Off the graph: nothing (row16 clamps to its edge rows).
-                if y < 0.0 || x > 278.0 {
-                    continue;
-                }
-                crate::scope_dpo::hit(j, crate::scope_dpo::row16(h as _, x), crate::scope_dpo::row16(h as _, y), k == 0);
-            }
+            dpo_screen(&w, n, (r0 * k16, slope * k16), (h as i32 - 3) * 16, hires, k == 0);
         }
         crate::scope_dpo::set_fed();
     }
@@ -1095,6 +1117,7 @@ impl App {
 
     /// Graph rows from the cache with the current settings (identity for a
     /// fresh frame; the drag / pinch preview otherwise).
+    #[cfg_attr(target_os = "none", optimize(speed))]
     pub(super) fn sp_render(&mut self) {
         let c = cache();
         let g = su::graph();
@@ -1110,13 +1133,14 @@ impl App {
         let gky = if (self.scope.gen_vdiv as usize) < su::VDIV_VAL.len() { 1.0 } else { ky };
         for j in 0..su::NCOL {
             let fy = |(a, b): (i16, i16)| if a > b { su::EMPTY } else { (su::trace_fy(h, a as i32), su::trace_fy(h, b as i32)) };
-            g.tr[j] = fy(preview_rows(c, &c.seg, j as i32, d_pos, hpos, ky, kx, zr));
+            let cols = preview_cols(c, j as i32, hpos, kx);
+            g.tr[j] = fy(preview_rows(c, &c.seg, cols, d_pos, ky, zr));
             // The GEN trace keeps CH1's zero row, on CH1's scale until its
             // own V/div is set; CH2 on its own (only the time axis moves).
             // Owner 2026-11-01: both vanished while a stopped record was
             // panned.
-            g.gn[j] = fy(preview_rows(c, &c.gseg, j as i32, d_pos, hpos, gky, kx, zr));
-            g.c2[j] = fy(preview_rows(c, &c.c2seg, j as i32, (self.ch2.pos - c.c2pos) as i32, hpos, 1.0, kx, 0.0));
+            g.gn[j] = fy(preview_rows(c, &c.gseg, cols, d_pos, gky, zr));
+            g.c2[j] = fy(preview_rows(c, &c.c2seg, cols, (self.ch2.pos - c.c2pos) as i32, 1.0, 0.0));
             let (pa, pb) = (c.ps_a[j], c.ps_b[j]);
             let (lo, hi) = (pa.0.min(pb.0), pa.1.max(pb.1));
             g.ps[j] = if lo > hi || d_pos != 0 || hpos != c.hpos || ky != 1.0 || kx != 1.0 {
@@ -1476,7 +1500,7 @@ impl App {
             // drag / pinch preview's time axis; the volts stay.
             let (_, kx, hpos) = self.sp_view();
             for j in 0..su::NCOL {
-                let (lo, hi) = preview_rows(c, &c.seg, j as i32, 0, hpos, 1.0, kx, 0.0);
+                let (lo, hi) = preview_rows(c, &c.seg, preview_cols(c, j as i32, hpos, kx), 0, 1.0, 0.0);
                 if !c.valid || lo > hi {
                     g.ma[j] = su::EMPTY;
                     continue;

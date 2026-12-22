@@ -308,7 +308,7 @@ recorded.
 | [`faulttest.py`](faulttest.py) | the built image's fault handler in Unicorn (no Renode, no dumps): the record, the return addresses, the reset or the wait | ~10 s | - |
 | [`faultlivetest.py`](faultlivetest.py) | faults on purpose (DBG:FAULT TEST, HANG, NULL, STACK): the restart, the reason, the record's function | ~2 min | free |
 | [`kernelstest.py`](kernelstest.py) | the asm kernels of the built image (src/arm.rs) in Unicorn against plain Python: random lengths, alignments, registers | ~10 s | - |
-| [`pcprof.py`](pcprof.py) | not a test: where the CPU time goes on a page (PC samples by function, callers), calls per second (`--count`) | ~1 min | - |
+| [`pcprof.py`](pcprof.py) | not a test: where the CPU time goes on a page (PC samples by function, callers), calls per second (`--count`), the hottest addresses of a function (`--pcs`, all: `--dump`) | ~1 min | - |
 | [`xramtest.py`](xramtest.py) | the extra RAM areas (backup SRAM after the settings record, USBHS FIFO RAM) start zeroed over stale bytes; the settings record survives DBG:RESET while their buffers are in use | ~4 min | 64600-64699 |
 | [`smoothtest.py`](smoothtest.py) | page, popup and DMM function changes: no refresh shows a large part of the screen neither old nor new (a cleared background, a popup closed and reopened); prints each redraw's time | ~2 min | - |
 | [`tempinfotest.py`](tempinfotest.py) | the temperature page's cold junction line follows an offset step (#142) | | free |

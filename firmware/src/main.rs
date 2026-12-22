@@ -1,4 +1,6 @@
 #![no_std]
+// (`optimize(speed)` on the few hot functions of an image built for size.)
+#![feature(optimize_attribute)]
 #![no_main]
 
 mod app;

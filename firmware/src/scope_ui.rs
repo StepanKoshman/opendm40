@@ -2530,6 +2530,8 @@ impl Graph {
         let tf1 = cycles();
         #[cfg(all(target_os = "none", feature = "dbg-prof"))]
         crate::prof::add(crate::prof::FLPRE, tf1.wrapping_sub(tf0));
+        // The phosphor's levels of a column (by frame row).
+        let mut lv = [0u8; crate::scope_dpo::ROWS];
         for j in 0..if band.is_some() { 0 } else { NCOL } {
             let i = (start + j) % NCOL;
             #[cfg(target_os = "none")]
@@ -2609,6 +2611,14 @@ impl Graph {
                 continue;
             }
             let (tr, ps, ma, c2, gn) = (self.tr[i], self.ps[i], self.ma[i], self.c2[i], self.gn[i]);
+            // The rows any of them reaches (none: past the last).
+            let (mut olo, mut ohi) = (i16::MAX, i16::MIN);
+            for r in [tr, ps, ma, c2, gn] {
+                if r.0 <= r.1 {
+                    olo = olo.min(r.0);
+                    ohi = ohi.max(r.1);
+                }
+            }
             for sx in sx0..=sx1 {
                 #[cfg(all(target_os = "none", feature = "dbg-prof"))]
                 let tq1 = cycles();
@@ -2675,21 +2685,27 @@ impl Graph {
                     // Never in a strip pass (a full graph there goes by rows,
                     // below; this loop has no columns then).
                     lcd::set_window(sx as u16, (d.top + a) as u16, sx as u16, (d.top + b) as u16);
-                    for fy in a..=b {
+                    if dm != 0 {
+                        crate::scope_dpo::levels(i, a, b, &mut lv);
+                    }
+                    let mut fy = a;
+                    while fy <= b {
                         let rc = rows[fy as usize];
+                        let over = fy >= olo && fy <= ohi;
+                        let k = if dm != 0 { lv[fy as usize] as usize } else { 0 };
                         lcd::data_panel(if nm > 0 || rc & R_LINE != 0 {
                             pix(fx, sx, fy, (tr, ps, ma, c2, gn), vcol, &mcol[..nm], cm)
-                        } else if fy >= ma.0 && fy <= ma.1 {
+                        } else if over && fy >= ma.0 && fy <= ma.1 {
                             d.math
-                        } else if fy >= tr.0 && fy <= tr.1 {
+                        } else if over && fy >= tr.0 && fy <= tr.1 {
                             d.trace
-                        } else if fy >= c2.0 && fy <= c2.1 {
+                        } else if over && fy >= c2.0 && fy <= c2.1 {
                             c_ch2()
-                        } else if fy >= gn.0 && fy <= gn.1 {
+                        } else if over && fy >= gn.0 && fy <= gn.1 {
                             c_gn()
-                        } else if let Some(c) = dpx(fx, fy) {
-                            c
-                        } else if fy >= ps.0 && fy <= ps.1 {
+                        } else if k != 0 {
+                            dcol[k]
+                        } else if over && fy >= ps.0 && fy <= ps.1 {
                             d.half
                         } else if fy & 1 == 1 && fy <= vrow {
                             vcol.unwrap_or(C_FILL)
@@ -2698,6 +2714,7 @@ impl Graph {
                         } else {
                             C_FILL
                         });
+                        fy += 1;
                     }
                 }
                 #[cfg(all(target_os = "none", feature = "dbg-prof"))]

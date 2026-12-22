@@ -6,11 +6,15 @@
 # DBG:TOUCH?; off in the firmware's default build).
 #   tools/touch-test/run.sh [-v]     -v: per-case lines, hit reach per button
 # Exit status 1 on any failure.
-set -e
+set -e -o pipefail
 cd "$(dirname "$0")"
 RUSTUP_HOME="$(cd ../../../toolchain/rustup && pwd)"; CARGO_HOME="$(cd ../../../toolchain/cargo && pwd)"; export RUSTUP_HOME CARGO_HOME; PATH="$CARGO_HOME/bin:$PATH"
 B=$(mktemp -d)
 trap 'rm -rf "$B"' EXIT
-CARGO_PKG_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' ../../Cargo.toml | head -1) \
-    rustc --edition 2021 -O --cfg test --cfg 'feature="dbg-touch"' -A warnings main.rs -o "$B/t"
+CARGO_PKG_VERSION=$(sed -n 's/^version = "\(.*\)"/\1/p' ../../Cargo.toml | head -1); export CARGO_PKG_VERSION
+rustc --edition 2021 -O --cfg test --cfg 'feature="dbg-touch"' -A warnings main.rs -o "$B/t"
+# The unit tests of the modules that only this build has (scope_dpo.rs ...);
+# one thread: they share the modules' statics.
+rustc --edition 2021 -O --test --cfg 'feature="dbg-touch"' -A warnings main.rs -o "$B/u"
+"$B/u" --test-threads=1 -q | tail -3
 "$B/t" "$@"
