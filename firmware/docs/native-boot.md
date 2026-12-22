@@ -248,6 +248,8 @@ is exposed.
 | [`src/scpi.rs`](../src/scpi.rs) | `DBG:BOOT?`; `DBG:UPDATE`: zero the marker + reset; `DBG:LOADER` = `DBG:RECOVER`: PA2 entry |
 | [`src/fault.rs`](../src/fault.rs), [`src/guard.rs`](../src/guard.rs) | the fault record and the restart after it; the hang timer, the MPU regions |
 | [`src/host.rs`](../src/host.rs), [`src/streams.rs`](../src/streams.rs) | parts of the main loop: the host's DBG: / LOG: / MMEM: commands and READ? time-outs; the pages' AD2 streams (CH2, Wave, inrush) |
+| [`src/dmm.rs`](../src/dmm.rs) and `dmm_*.rs` | the multimeter: types, `new`, `poll` and what the parts share; settings (`set`), corrections and temperatures (`comp`), protections (`guard`), V / A (`va`), `ohm`, `freq`, `cap`, the tests |
+| [`src/app.rs`](../src/app.rs) and `app_*.rs` | the pages and the main tick; `pages` (whole-page drawing and taps), `input` (gestures, keys), `scpi`, `persist`, `rec` (limits, recording), `keypad`, `alert`; the scope page is scope_page.rs |
 | [`src/arm.rs`](../src/arm.rs) | assembler kernels: memcpy / memset, packed-code scan / pack / unpack, word compare |
 | [`tools/fatren-test/run.sh`](../tools/fatren-test/run.sh) | host tests of fatren, calbackup, fatdir, upload, vdisk and vwrite on mkfs.fat images (fsck.fat + mtools) |
 

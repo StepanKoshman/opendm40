@@ -647,7 +647,13 @@ sections by commit ("f80524f", "d8e249d", "519fb8a", "469f354", "6bc494a",
   `stock/re/analysis/scope_gen_v2_6.h`, [`dac-adc-paths.md`](../firmware/docs/dac-adc-paths.md) 3):
   - PC13: input attenuator relay, 1 = direct, 0 = /50; 200 ms settle.
   - PB15 / PD12 / PD13: 4051 select code, gain x0.5 .. x20 in the amplifier
-    feedback (which pin is A / B / C is unknown).
+    feedback (which pin is A / B / C is unknown). The stock uses the codes
+    (PB15 PD12 PD13) 1, 2, 3, 5, 6 (x20) and 7. **0 and 4 pass no signal**
+    (*measured* 2026-12-22, `DBG:MUX?`, 10 mVpp at 1 kHz: 107 ADC codes p-p at
+    code 6, 5 codes at 0 and 4, the same as without a signal), so x20 is the
+    highest gain. The offset PWM shifts all of them alike (0.155 codes per
+    count): it comes in after the gain. Noise at x20 with the input open: 7
+    codes (1 %..99 %), 0.65 mV.
   - PE3: coupling, 1 = DC, 0 = AC.
   - PC8 = TIM3_CH3 (AF2) PWM ~10 kHz: vertical offset.
   - Trigger (stock only): DAC channel 2 on PA5 sets the level of an external
