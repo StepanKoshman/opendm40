@@ -827,7 +827,9 @@ impl App {
         // (restore).
         if let Some(rec) = crate::setfile::pick(crate::persist::load()) {
             let from_bkp = crate::setfile::info().0 == crate::setfile::From::Bkp;
-            a.restore(&rec, from_bkp && crate::persist::same_session(), clk);
+            // (The third crash in a row: the measurement at its defaults, in
+            // case its settings are what crashes.)
+            a.restore(&rec, from_bkp && crate::persist::same_session() && crate::boot::crashes() < 3, clk);
         }
         backlight(a.backlight);
         let g = a.gen.s;
@@ -839,6 +841,14 @@ impl App {
         if a.sp_on() {
             a.sp_enter(clk.now_ms());
         }
+        // After a crash: say so (shown with the first page, `toast_later`).
+        let t = match crate::boot::info().map(|i| i.reason) {
+            Some(crate::boot::Reason::Fault) => crate::cold_str!("Restarted: fault, see Device info"),
+            Some(crate::boot::Reason::WdtRetry) => crate::cold_str!("Restarted: the firmware hung"),
+            _ => "",
+        };
+        a.toast_later[..t.len()].copy_from_slice(t.as_bytes());
+        a.toast_later_n = t.len() as u8;
         a
     }
 
@@ -891,6 +901,7 @@ impl App {
             self.host_scope = false;
         }
         self.view = v;
+        crate::fault::view(v as u8);
         self.update_rails(clk);
         self.redraw = true;
     }
@@ -1032,59 +1043,7 @@ impl App {
                     ui::ohm_null_button(self.dmm.null_cells());
                 }
             }
-            View::Settings => {
-                // Every setting's value text, by id (ui::S_*); the shown
-                // section picks its rows.
-                // FR-05: rate setting and the measured readings/s.
-                let mut rb = [0u8; 16];
-                let rps = ui::rps_text(&mut rb, self.dmm.reading_period_ms());
-                let mut vb = [0u8; 32];
-                let mut n = 0;
-                let applies = self.dmm.rate_applies();
-                for part in [dmm::RATE_NAMES[self.dmm.rate() as usize], if applies { "  " } else { " (n/a here)" }, if applies { rps } else { "" }] {
-                    let k = part.len().min(32 - n);
-                    vb[n..n + k].copy_from_slice(&part.as_bytes()[..k]);
-                    n += k;
-                }
-                let mut ab = [0u8; 16];
-                self.usb_ro_drawn = usb_ro();
-                let mut b = [[0u8; 8]; 2];
-                let pct = |b: &mut [u8; 8], v: u8| -> usize {
-                    let mut t = [0u8; 16];
-                    let s = crate::dmm::format(&mut t, v as f32, 0);
-                    b[..s.len()].copy_from_slice(s.as_bytes());
-                    b[s.len()] = b'%';
-                    s.len() + 1
-                };
-                let [b0, b1] = &mut b;
-                let n0 = pct(b0, self.backlight);
-                let n1 = pct(b1, self.volume);
-                let mut vals = [""; ui::SET_N];
-                vals[ui::S_DIM as usize] = DIM_TXT[self.dim_idx];
-                vals[ui::S_SHUTDOWN as usize] = OFF_TXT[self.off_idx];
-                vals[ui::S_BACKLIGHT as usize] = core::str::from_utf8(&b0[..n0]).unwrap_or("");
-                vals[ui::S_VOLUME as usize] = core::str::from_utf8(&b1[..n1]).unwrap_or("");
-                vals[ui::S_BT as usize] = if self.bt_on { "ON" } else { "OFF" };
-                vals[ui::S_START as usize] = ui::view_name(START[self.start_page]);
-                vals[ui::S_RAILS as usize] = if self.rails_both { "Both always" } else { "Auto (per view)" };
-                vals[ui::S_RATE as usize] = core::str::from_utf8(&vb[..n]).unwrap_or("");
-                vals[ui::S_SMOOTH as usize] = crate::meter::SMOOTH_NAMES[self.meter.smoothing() as usize];
-                vals[ui::S_DMM_ROW as usize] = if self.dmm_view.bar_on { "Bargraph" } else { "History" };
-                vals[ui::S_TEMP_UNIT as usize] = if self.dmm.temp_f() { "\u{2109} (Fahrenheit)" } else { "\u{2103} (Celsius)" };
-                vals[ui::S_SWIPE as usize] = if self.sp.swipes { "Top bar" } else { "Off (stock)" };
-                vals[ui::S_PRESS as usize] = if self.sp.press_fx { "ON" } else { "OFF (stock)" };
-                vals[ui::S_TAP_STEP as usize] = crate::scope_ui::TAP_NAMES[self.sp.tap_mode.min(2) as usize];
-                vals[ui::S_JACK as usize] = alert_mask_name(&mut ab, self.dmm.alert_mask());
-                vals[ui::S_ALARM as usize] = crate::danger::NAMES[self.alarm_mode.min(2) as usize];
-                vals[ui::S_USB as usize] = ui::usb_disk_name(self.usb_ro_drawn.0, self.usb_ro_drawn.1);
-                vals[ui::S_BURDEN as usize] = if self.dmm.burden_show { "ON (A, mA, uA)" } else { "OFF (stock)" };
-                vals[ui::S_ACC as usize] = if self.dmm_view.acc_on { "ON" } else { "OFF" };
-                vals[ui::S_OHM_NEG as usize] = if self.dmm.ohm_neg { "ON" } else { "OFF (stock)" };
-                vals[ui::S_TCOR as usize] = if self.dmm.tc_on { "ON" } else { "OFF" };
-                vals[ui::S_REMEMBER as usize] = if self.mode_remember { "ON" } else { "OFF" };
-                vals[ui::S_CONT as usize] = if self.cont_always { "Always" } else { "With volume" };
-                ui::settings(self.set_tab, &vals);
-            }
+            View::Settings => self.settings_draw(),
             View::Gallery => crate::gallery::get().draw(),
             View::Device => self.device_draw(),
             // Only opened with a valid overlay (Device page tap below).
@@ -1092,6 +1051,64 @@ impl App {
             View::Tcor => crate::tcorpage::draw(&self.dmm, self.now),
         }
         self.draw_reading();
+    }
+
+    /// Settings (View::Settings): every value text, then the page. Region C:
+    /// a page draw, no stream runs there.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn settings_draw(&mut self) {
+        // Every setting's value text, by id (ui::S_*); the shown
+        // section picks its rows.
+        // FR-05: rate setting and the measured readings/s.
+        let mut rb = [0u8; 16];
+        let rps = ui::rps_text(&mut rb, self.dmm.reading_period_ms());
+        let mut vb = [0u8; 32];
+        let mut n = 0;
+        let applies = self.dmm.rate_applies();
+        for part in [dmm::RATE_NAMES[self.dmm.rate() as usize], if applies { "  " } else { " (n/a here)" }, if applies { rps } else { "" }] {
+            let k = part.len().min(32 - n);
+            vb[n..n + k].copy_from_slice(&part.as_bytes()[..k]);
+            n += k;
+        }
+        let mut ab = [0u8; 16];
+        self.usb_ro_drawn = usb_ro();
+        let mut b = [[0u8; 8]; 2];
+        let pct = |b: &mut [u8; 8], v: u8| -> usize {
+            let mut t = [0u8; 16];
+            let s = crate::dmm::format(&mut t, v as f32, 0);
+            b[..s.len()].copy_from_slice(s.as_bytes());
+            b[s.len()] = b'%';
+            s.len() + 1
+        };
+        let [b0, b1] = &mut b;
+        let n0 = pct(b0, self.backlight);
+        let n1 = pct(b1, self.volume);
+        let mut vals = [""; ui::SET_N];
+        vals[ui::S_DIM as usize] = DIM_TXT[self.dim_idx];
+        vals[ui::S_SHUTDOWN as usize] = OFF_TXT[self.off_idx];
+        vals[ui::S_BACKLIGHT as usize] = core::str::from_utf8(&b0[..n0]).unwrap_or("");
+        vals[ui::S_VOLUME as usize] = core::str::from_utf8(&b1[..n1]).unwrap_or("");
+        vals[ui::S_BT as usize] = if self.bt_on { "ON" } else { "OFF" };
+        vals[ui::S_START as usize] = ui::view_name(START[self.start_page]);
+        vals[ui::S_RAILS as usize] = if self.rails_both { "Both always" } else { "Auto (per view)" };
+        vals[ui::S_RATE as usize] = core::str::from_utf8(&vb[..n]).unwrap_or("");
+        vals[ui::S_SMOOTH as usize] = crate::meter::SMOOTH_NAMES[self.meter.smoothing() as usize];
+        vals[ui::S_DMM_ROW as usize] = if self.dmm_view.bar_on { "Bargraph" } else { "History" };
+        vals[ui::S_TEMP_UNIT as usize] = if self.dmm.temp_f() { "\u{2109} (Fahrenheit)" } else { "\u{2103} (Celsius)" };
+        vals[ui::S_SWIPE as usize] = if self.sp.swipes { "Top bar" } else { "Off (stock)" };
+        vals[ui::S_PRESS as usize] = if self.sp.press_fx { "ON" } else { "OFF (stock)" };
+        vals[ui::S_TAP_STEP as usize] = crate::scope_ui::TAP_NAMES[self.sp.tap_mode.min(2) as usize];
+        vals[ui::S_JACK as usize] = alert_mask_name(&mut ab, self.dmm.alert_mask());
+        vals[ui::S_ALARM as usize] = crate::danger::NAMES[self.alarm_mode.min(2) as usize];
+        vals[ui::S_USB as usize] = ui::usb_disk_name(self.usb_ro_drawn.0, self.usb_ro_drawn.1);
+        vals[ui::S_BURDEN as usize] = if self.dmm.burden_show { "ON (A, mA, uA)" } else { "OFF (stock)" };
+        vals[ui::S_ACC as usize] = if self.dmm_view.acc_on { "ON" } else { "OFF" };
+        vals[ui::S_OHM_NEG as usize] = if self.dmm.ohm_neg { "ON" } else { "OFF (stock)" };
+        vals[ui::S_TCOR as usize] = if self.dmm.tc_on { "ON" } else { "OFF" };
+        vals[ui::S_REMEMBER as usize] = if self.mode_remember { "ON" } else { "OFF" };
+        vals[ui::S_CONT as usize] = if self.cont_always { "Always" } else { "With volume" };
+        ui::settings(self.set_tab, &vals);
     }
 
     /// Menu > Gallery: the gallery lives in the overlay (ovl.rs, region D):
@@ -1104,6 +1121,21 @@ impl App {
         } else {
             let now = clk.now_ms();
             self.toast(now, crate::cold_str!("Needs the full update file"), false);
+        }
+    }
+
+    /// The inrush page from the MF page, or a long press on A (`long`): its
+    /// code is in the overlay (a tap: region C).
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn inrush_go(&mut self, clk: &mut Clock, long: bool) {
+        if !crate::ovl::ok() {
+            let now = clk.now_ms();
+            self.toast(now, crate::cold_str!("Needs the full update file"), false);
+        } else if long {
+            self.inrush_long_a(clk);
+        } else {
+            let _ = self.inrush_open(clk);
         }
     }
 
@@ -1208,8 +1240,19 @@ impl App {
             tn += 8;
         }
         let mcu = if tn > 0 { core::str::from_utf8(&tb[..tn]).unwrap_or("--") } else { "--" };
+        // A fault of this image (fault.rs) in the Vendor line's place.
+        let mut fb = [b' '; 19];
+        let first = match crate::fault::last() {
+            Some((pc, by)) => {
+                fb[..8].copy_from_slice(&crate::fault::hex(pc).0);
+                fb[9] = b'<';
+                fb[11..].copy_from_slice(&crate::fault::hex(by).0);
+                (crate::cold_str!("Last fault"), core::str::from_utf8(&fb).unwrap_or(""))
+            }
+            None => ("Vendor", "Alientek"),
+        };
         let lines = [
-            ("Vendor", "Alientek"),
+            first,
             ("Model", model_name),
             ("SN", sn),
             ("Bootloader", bl),
@@ -3533,7 +3576,7 @@ impl App {
             // Long press on the A button: the inrush page (app_inrush.rs).
             Gesture::LongPress(p) if self.view == View::Dmm && p.y >= ui::BTN_Y && ui::button_hit(p.x, p.y) == Some(1) => {
                 captured = true;
-                self.inrush_long_a(clk);
+                self.inrush_go(clk, true);
             }
             // Power meter: a long press on the energy readout (aux2) or the
             // side column asks to reset the energy.
@@ -4115,6 +4158,84 @@ impl App {
             View::Decode => {}
             View::Device | View::Firmware => self.device_tap(clk, y, false),
             View::Tcor => self.tcor_tap(clk, x, y, false),
+            View::Keypad | View::Range | View::Limits | View::Record | View::Settings | View::Gen => self.tap_page(clk, x, y),
+            View::Dmm => {
+                if y < 37 && ui::bar_temp_hit(x) {
+                    // The status bar temperature on / off (owner
+                    // 2026-11-29): off = no sensor read, no gap in the
+                    // readings (unless the temperature correction is on).
+                    self.dmm.bar_t = !self.dmm.bar_t;
+                } else if ui::value_hit(x, y) {
+                    self.resolution_cycle(now);
+                } else if ui::rate_chip_hit(x, y) {
+                    self.rate_cycle(now);
+                } else if self.wave_avail() && ui::wave_chip_hit(x, y) {
+                    self.wave_open(clk);
+                } else if x < ui::CHART_X && ui::chart_rows().contains(&y) {
+                    self.chart_rate = ui::trend_next(self.chart_rate);
+                    self.chart_n = 0;
+                    self.chart_dirty = true;
+                } else if x < ui::CHART_X + ui::CHART_W && ui::chart_rows().contains(&y) {
+                    // The plot (a single tap does nothing there): a double
+                    // tap switches the bargraph <-> the history row, as
+                    // Settings > Display > DMM row (not with the power
+                    // meter, which has its own row).
+                    if self.chart_tap != 0 && now.saturating_sub(self.chart_tap) <= CHART_DOUBLE_MS {
+                        self.chart_tap = 0;
+                        if !self.dmm.pw.on {
+                            self.dmm_view.bar_on = !self.dmm_view.bar_on;
+                            self.redraw = true;
+                        }
+                    } else {
+                        self.chart_tap = now.max(1);
+                    }
+                } else if let Some(i) = ui::button_hit(x, y) {
+                    self.press_func(clk, i);
+                }
+            }
+            View::DmmScope => {
+                // Open function band: its buttons (kept open 4 s from the
+                // last tap); a tap anywhere else closes it first.
+                if self.band_until != 0 {
+                    if let Some(i) = ui::func_band_hit(x, y) {
+                        self.band_until = now + BAND_MS;
+                        self.press_func(clk, i);
+                        return;
+                    }
+                    self.band_close();
+                    return;
+                }
+                // (Strip, panel, badges: scope_page.rs.)
+            }
+            // The scope page handles its own taps (scope_page.rs).
+            View::Scope => {}
+            View::GenMod => self.gen_mod_tap(clk, y),
+            View::Menu => match ui::main_menu_hit(x, y) {
+                Some(0) => self.show(View::Dmm, clk),
+                Some(1) => self.show(View::Scope, clk),
+                Some(2) => self.show(View::Gen, clk),
+                Some(3) => {
+                    self.set_tab = 0;
+                    self.show(View::Settings, clk)
+                }
+                Some(5) => self.gallery_open(clk),
+                Some(_) => {
+                    let c = self.combo;
+                    self.show(c, clk);
+                }
+                None => {}
+            },
+        }
+        let _ = dmm::button_of;
+    }
+
+    /// `tap` on the pages (keypad, range, limits, record, settings, the
+    /// generator). Region C: a tap where no AD2 stream runs.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn tap_page(&mut self, clk: &mut Clock, x: u16, y: u16) {
+        let now = clk.now_ms();
+        match self.view {
             View::Keypad => {
                 let freq = self.kp_target == 0;
                 let back = self.kp_back();
@@ -4244,7 +4365,7 @@ impl App {
                     return;
                 }
                 if app_wave::WAVE_BUILD && b == Button::Amp && ui::inrush_hit(x, y) {
-                    let _ = self.inrush_open(clk);
+                    self.inrush_go(clk, false);
                     return;
                 }
                 match ui::range_hit(b, self.range_sel(), x, y) {
@@ -4295,56 +4416,6 @@ impl App {
                     Some(Err(_)) | None => {}
                 }
             }
-            View::Dmm => {
-                if y < 37 && ui::bar_temp_hit(x) {
-                    // The status bar temperature on / off (owner
-                    // 2026-11-29): off = no sensor read, no gap in the
-                    // readings (unless the temperature correction is on).
-                    self.dmm.bar_t = !self.dmm.bar_t;
-                } else if ui::value_hit(x, y) {
-                    self.resolution_cycle(now);
-                } else if ui::rate_chip_hit(x, y) {
-                    self.rate_cycle(now);
-                } else if self.wave_avail() && ui::wave_chip_hit(x, y) {
-                    self.wave_open(clk);
-                } else if x < ui::CHART_X && ui::chart_rows().contains(&y) {
-                    self.chart_rate = ui::trend_next(self.chart_rate);
-                    self.chart_n = 0;
-                    self.chart_dirty = true;
-                } else if x < ui::CHART_X + ui::CHART_W && ui::chart_rows().contains(&y) {
-                    // The plot (a single tap does nothing there): a double
-                    // tap switches the bargraph <-> the history row, as
-                    // Settings > Display > DMM row (not with the power
-                    // meter, which has its own row).
-                    if self.chart_tap != 0 && now.saturating_sub(self.chart_tap) <= CHART_DOUBLE_MS {
-                        self.chart_tap = 0;
-                        if !self.dmm.pw.on {
-                            self.dmm_view.bar_on = !self.dmm_view.bar_on;
-                            self.redraw = true;
-                        }
-                    } else {
-                        self.chart_tap = now.max(1);
-                    }
-                } else if let Some(i) = ui::button_hit(x, y) {
-                    self.press_func(clk, i);
-                }
-            }
-            View::DmmScope => {
-                // Open function band: its buttons (kept open 4 s from the
-                // last tap); a tap anywhere else closes it first.
-                if self.band_until != 0 {
-                    if let Some(i) = ui::func_band_hit(x, y) {
-                        self.band_until = now + BAND_MS;
-                        self.press_func(clk, i);
-                        return;
-                    }
-                    self.band_close();
-                    return;
-                }
-                // (Strip, panel, badges: scope_page.rs.)
-            }
-            // The scope page handles its own taps (scope_page.rs).
-            View::Scope => {}
             View::Gen => {
                 let mut st = self.gen.s;
                 if ui::gen_run_hit(x, y) {
@@ -4374,22 +4445,6 @@ impl App {
                 // so cycling back to Square restores it.
                 self.gen_set(st);
             }
-            View::GenMod => self.gen_mod_tap(clk, y),
-            View::Menu => match ui::main_menu_hit(x, y) {
-                Some(0) => self.show(View::Dmm, clk),
-                Some(1) => self.show(View::Scope, clk),
-                Some(2) => self.show(View::Gen, clk),
-                Some(3) => {
-                    self.set_tab = 0;
-                    self.show(View::Settings, clk)
-                }
-                Some(5) => self.gallery_open(clk),
-                Some(_) => {
-                    let c = self.combo;
-                    self.show(c, clk);
-                }
-                None => {}
-            },
             View::Limits => {
                 if ui::title_back_hit(y) {
                     let v = self.limits_back();
@@ -4625,8 +4680,8 @@ impl App {
                     _ => self.redraw = true,
                 }
             }
+            _ => {}
         }
-        let _ = dmm::button_of;
     }
 }
 

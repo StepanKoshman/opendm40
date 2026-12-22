@@ -1429,8 +1429,8 @@ named outside wordram.rs. The probe results:
   [persist.rs](../src/persist.rs) into the link. Asserted at 0x40024000 and
   non-empty.
 - `.bkp_bss` follows it; asserted to start at or after the record's end and
-  to end at or below `0x40024FE8` (`persist::BKP_SEQ`: the sequence words,
-  then the boot words; persist.rs asserts the same constant).
+  to end at or below `0x40024F80` (`fault::REC`: the fault record, then
+  `persist::BKP_SEQ`, the sequence words, then the boot words).
 - `.usbhs_bss`, asserted inside the 4 KiB; only `wordram::usbhs_static!`
   places anything there (build.sh).
 
@@ -1667,10 +1667,22 @@ The letter-number tags (B2, H2, ...) are items of the safety review
 
 8. **Hand over:** write NRML to `BKP_LAST`, then call `native::start`.
 
-**Crash counter** (M1, M4): a diagnostic only (`DBG:BOOT?` `crash_word`).
+**Crash counter** (M1, M4; `DBG:BOOT?` `crash_word`).
 - Every genuine watchdog reset adds 1 and reboots normally (`WDT_RETRY`);
-  no count leads to the loader (removed in 0.4.0, owner 2026-10-29). A
-  panic stops feeding, so it ends in the same watchdog reset.
+  no count leads to the loader (removed in 0.4.0, owner 2026-10-29).
+- **A fault** (2026-12-22, [`src/fault.rs`](../src/fault.rs)): every
+  exception but the stream ISR goes to `default_handler`; the release image
+  has no panic text (`-Cpanic=immediate-abort`), so a panic is a HardFault
+  too. The handler writes the fault record to the backup SRAM and resets
+  with SYSRESETREQ at once; the shim counts it (`FAULT`). From the third
+  crash in a row the handler waits for the watchdog instead (no fast reboot
+  loop) and App::new starts the measurement with its defaults. The record is
+  read with `DBG:FAULT?` and decoded by [`tools/fault.py`](../tools/fault.py)
+  (the symbols: `symbols-b64` in the CI log, from tools/size-report.py). Test
+  of the built image's handler: [`emu/faulttest.py`](../../emu/faulttest.py).
+- **Hardware waits** that had no end are `mmio::wait_eq`: ~5 ms, then a
+  panic, so a recorded fault. A flash erase / program keeps its own time-out
+  (spiflash.rs `wait_ready`).
 - `boot::mark_healthy(now_ms)` clears it once after 60 s of running main
   loop since the boot ([`src/main.rs`](../src/main.rs)), so it shows the
   hangs in a row. Emulator test: [`emu/recoverytest.py`](../../emu/recoverytest.py)
@@ -1681,7 +1693,7 @@ The letter-number tags (B2, H2, ...) are items of the safety review
 
 **Backup-SRAM words** (4 KiB at `0x40024000`; [`src/persist.rs`](../src/persist.rs)
 keeps the settings record from `0x40024000` and two sequence words at
-`0x40024FE8`, below these):
+`0x40024FE8`, below these; the fault record, 25 words, is at `0x40024F80`):
 
 | Address | Use |
 |---|---|

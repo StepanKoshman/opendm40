@@ -120,13 +120,14 @@ opendm40:
    as after a restart.
 
 The full file is the update file plus the **overlay**: the rarely used
-parts of opendm40 (from 0.4.30 the gallery and the version list). The
+parts of opendm40 (the gallery, the version list, OCOMP, the temperature
+correction page, the inrush page, the protocol decoder's Log). The
 meter cuts it in two: the update file for the update loader and
 `_DM40OVL.BIN`, which opendm40 writes into a free area of the internal
 flash (sector 11) at the first start after the install (one or two seconds
 longer). The update loader never takes a file with this name. Without the
 overlay (after an install of `dm40_opendm40_v<version>.bin` alone, from the
-stock firmware or the update loader) opendm40 works, but the gallery says
+stock firmware or the update loader) opendm40 works, but these parts say
 **Needs the full update file** and the Device page shows why. Then copy the
 full file of the same version; it is installed once more and the overlay
 written. Firmware 0.4.29 and older does not accept the full file: from them,
@@ -1886,7 +1887,8 @@ decoded capture.
   a frame: its waveform with its bytes (tap again: the list). The list
   fills the scope's record memory, the oldest frames go first: about 270
   Modbus frames with their waveforms. **SCOPE** goes back: the list is
-  gone, the scope starts a new capture.
+  gone, the scope starts a new capture. Log needs the [overlay](#update)
+  (the full update file).
 
   | ![The frame log: Modbus RTU](img/scope-decode-log.png) | ![A frame's waveform](img/scope-decode-log-wave.png) |
   |---|---|
@@ -2369,6 +2371,7 @@ Captures the current of a load that is switched on: motors, lamps,
 capacitive power supplies.
 
 To open: long press the **A** button, or **A** function, **MF**, **Inrush**.
+Needs the [overlay](#update) (the full update file).
 
 | ![Armed](img/inrush-armed.png) | ![A captured inrush: 7.9 A RMS, 11.8 A peak](img/inrush.png) |
 |---|---|
@@ -2777,7 +2780,7 @@ goes back to the main menu.
 
 | Line | Content |
 |---|---|
-| Vendor | Alientek |
+| Vendor | Alientek. After a [firmware fault](#the-device-page): **Last fault** and two addresses |
 | Model | DM40A, DM40B or DM40C (from the meter's calibration data) |
 | SN | The factory serial number, as on the stock Device page |
 | Bootloader | The version of the Alientek bootloader |
@@ -2788,6 +2791,15 @@ goes back to the main menu.
 
 Tap the Versions line for the list, anywhere else to go back to Settings;
 **MENU** goes to the main menu.
+
+If the firmware runs into a fault of its own, the meter restarts at once,
+goes on in the same function and shows **Restarted: fault, see Device
+info**. The first line of the Device page is then **Last fault**, with the
+place in the firmware (`0805A930 < 08052C14`), until another version is
+installed: put a photo of the page into a bug report, with what you did
+just before. **Restarted: the firmware hung** has no address: the watchdog
+restarted the meter after about 20 seconds. The third fault in a row also
+waits these 20 seconds, and the multimeter starts with its defaults.
 
 ### Firmware versions
 

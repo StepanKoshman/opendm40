@@ -332,11 +332,8 @@ impl App {
     /// main.rs: the stream died behind the page's back (a host CONF, the
     /// bus guard, a host data logger) or could not start.
     #[inline(never)]
-    pub fn inrush_lost(&mut self, clk: &mut Clock, why: &'static str) {
+    pub(super) fn inrush_gone(&mut self, clk: &mut Clock, why: &'static str) {
         let s = inr::ses();
-        if !s.on && !s.closing {
-            return;
-        }
         let was = s.streaming || matches!(s.cap.phase, Phase::Arming | Phase::Armed | Phase::Post);
         s.streaming = false;
         s.req = None;

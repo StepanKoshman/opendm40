@@ -622,7 +622,7 @@ and the stamps are as regular as the two crystals plus the entry latency.
 
 - **One interrupt.** NVIC: every line ICER'd and its pending bit cleared at
   each start, only IRQ 55 enabled; SysTick (SYST_CSR = 0) and PendSV can not
-  fire; faults go to `default_handler` (`b .`) as before: the FWDGT resets.
+  fire; faults go to `default_handler` (src/fault.rs: recorded, reset).
   The ISR never kicks the watchdog: a main loop that stops kicking still
   resets.
 - **What masks the ISR.** Only the ~20 instructions of `stream::stop`.

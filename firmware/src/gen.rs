@@ -191,7 +191,7 @@ fn stop_outputs() {
         modify32(TIM12, 1, 0);
         w32(DAC_CR, r32(DAC_CR) & !0xFFFF);
         w32(S5, 0);
-        while r32(S5) & 1 != 0 {}
+        crate::mmio::wait_eq(S5, 1, 0);
         w32(DAC_SR, 1 << 13);
         // PA4 output low, PB14 / PB12 inputs.
         w32(GPIOA + 0x18, 1 << (4 + 16));

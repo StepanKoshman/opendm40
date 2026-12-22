@@ -476,8 +476,11 @@ impl App {
             Some("Decode log: no DALI")
         } else if crate::hy3131::streaming() {
             // An AD2 stream (LOG:STAT ON, a fast-log session): the view's
-            // page / touch code is in region C (link-native.x).
+            // page / touch code is in slow flash (link-native.x).
             Some("Decode log: DMM stream on")
+        } else if !crate::ovl::ok() {
+            // ... in the overlay (region D, ovl.rs).
+            Some(crate::cold_str!("Needs the full update file"))
         } else {
             None
         };

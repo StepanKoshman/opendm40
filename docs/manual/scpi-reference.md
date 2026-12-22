@@ -888,6 +888,8 @@ unless shown otherwise.
 | `DIAG:PWM?` | | `<PWM edges per s>,PB12=0\|1` | USB |
 | `DBG:PING?` | `[<ms>]` | `<uptime ms>,<flags>,<keepalive left ms>`; `4294967295` = no limit (the default after boot) | USB |
 | `DBG:BOOT?` | | `NONE`, or `B2,<57 words>,<renamed>`: boot and reset information ([below](#dbgboot)) | USB |
+| `DBG:FAULT?` | | `NONE`, or `F1,<23 words>`: the last firmware fault ([below](#dbgfault)) | USB |
+| `DBG:FAULT` | `TEST` | Makes a fault on purpose, to check the record: the meter restarts at once and counts a crash. | USB |
 | `DBG:IDLE` | `<ms>` (`0` = the **Shutdown** setting) | Sets the automatic power-off time until the next restart, for tests. | USB |
 | `DBG:IDLE?` | | `<ms since the last touch or key>,<ms since the last touch, key or host activity>,<power-off ms, 0 = never>` | USB |
 | `DBG:VIEW?` | | `<page>,<Settings tab 1..6>,<wave view 1/0>,<trend chart ms/div>` | USB |
@@ -998,14 +1000,14 @@ name fatren gave the installed `dm40*.bin` (11 characters, blanks if none).
 | # | Field |
 |---|---|
 | 0 | mode: always 0 (1 was the removed recovery mode) |
-| 1 | reset reason: 0 none, 1 watchdog after a loader (PA2) entry, 2 watchdog (stale), 3 watchdog (retry), 4 key hold aborted, 6 clock failed (5 unused) |
+| 1 | reset reason: 0 none, 1 watchdog after a loader (PA2) entry, 2 watchdog (stale), 3 watchdog (retry), 4 key hold aborted, 6 clock failed, 7 firmware fault ([DBG:FAULT?](#dbgfault)); 5 unused |
 | 2 | clock: 0 HXTAL, 1 IRC16M, 2 failed |
 | 3, 4 | reset flags (RCU_RSTSCK) at reset / after the shim |
 | 5 | the previous boot's last word |
 | 6 | the last loader entry (`54520012`: PA2 entry, `54520013`: PA2 entry, lock not read back) |
 | 7..9 | loader marker words |
 | 10 | marker valid: 1 / 0 |
-| 11 | crash word (`435200nn`: nn watchdog resets in a row) |
+| 11 | crash word (`435200nn`: nn watchdog resets and faults in a row) |
 | 12 | healthy (60 s of uptime): 1 / 0 |
 | 13 | last flash status of the marker zeroing (0 = clean) |
 | 14..17 | FSMC BCR1, BTR1, BWTR1 and the panel ID as found at boot |
@@ -1025,3 +1027,23 @@ name fatren gave the installed `dm40*.bin` (11 characters, blanks if none).
 | 44, 45 | saves this boot, the newest slot's sequence number |
 | 46..53 | boot phases, ms: board + splash, fatren, safety copy, folders, settings, mirror, USB disk, refresh |
 | 54..56 | main's clock at App::new's end, the first frame, the touch reset, ms |
+
+### DBG:FAULT?
+
+The record of the last firmware fault (a panic, a bad memory access, a
+hardware wait that never ended). It stays until the next fault or until the
+backup supply is lost; field 10 tells which image made it. `F1`, then 23
+words in hex (no `0x`, no leading zeros).
+[`firmware/tools/fault.py`](../../firmware/tools/fault.py) names the
+functions with the symbols of the same build.
+
+| # | Field |
+|---|---|
+| 1 | bit 0: not reported yet; bits 8..15: the page (`ui.rs` `View`); bit 31: the stack pointer was outside the stack, 2..4 and 11..15 are 0 |
+| 2, 3, 4 | the address of the fault (PC), LR, xPSR |
+| 5, 6, 7 | CFSR, HFSR, BFAR (Cortex-M4 fault status) |
+| 8 | the stack pointer |
+| 9 | uptime, ms |
+| 10 | word 0 of the loader marker: the image (`DBG:BOOT?` field 7) |
+| 11..15 | r0, r1, r2, r3, r12 |
+| 16..23 | return addresses found on the stack, nearest first (0: none) |

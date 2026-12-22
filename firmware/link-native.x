@@ -54,7 +54,8 @@
  *                               .sram_bss
  *   BKPSRAM 0x40024000          backup SRAM after the settings record
  *                               (.bkp_record, persist.rs) up to its
- *                               sequence words at 0x40024FE8: .bkp_bss
+ *                               fault record at 0x40024F80 (fault.rs; the
+ *                               sequence words from 0x40024FE8): .bkp_bss
  *   USBHSRAM 0x40060000  4 KiB  the unused USBHS core's FIFO RAM: .usbhs_bss
  *   Both: CPU only (no DMA), ~5 cycles a load, never touched by the AD2
  *   stream ISR, zeroed at reset by native.rs extra_ram_init (docs/
@@ -71,8 +72,9 @@ MEMORY
     FLASH_D (rx) : ORIGIN = 0x080E0000, LENGTH = 0x080FF000 - 0x080E0000
     TCM (rw)     : ORIGIN = 0x10000000, LENGTH = 64K
     SRAM (rw)    : ORIGIN = 0x20000000, LENGTH = 192K
-    /* Ends at persist.rs BKP_SEQ (the sequence + boot words above). */
-    BKPSRAM (rw) : ORIGIN = 0x40024000, LENGTH = 0x40024FE8 - 0x40024000
+    /* Ends at fault.rs REC: the fault record, then persist.rs BKP_SEQ (the
+     * sequence + boot words) above. */
+    BKPSRAM (rw) : ORIGIN = 0x40024000, LENGTH = 0x40024F80 - 0x40024000
     USBHSRAM (rw) : ORIGIN = 0x40060000, LENGTH = 4K
 }
 
@@ -182,12 +184,11 @@ SECTIONS
          * runs, LOG:STAT ON is refused while the log is open (main.rs
          * log_on_check), and every other stream start (Wave view, inrush,
          * the fast logger's page) leaves View::Decode first. */
-        *(.text.log_cold*);
+        /* (`.text.log_cold` and ui_log.rs's panel buttons: region D since
+         * 2026-12-22, `.ovl` below; `log_open` refuses without it.) */
         /* The DMM temperature correction's SCPI parser (scpi.rs
          * tcor_cmd; its handler and the Dmm side stay in B). */
         *(.text.tcor_cold*);
-        *(.text.*8opendm408scope_ui3log12panel_button*);
-        *(.text.*8opendm408scope_ui3log9panel_hit*);
         /* The keypad's digit font: read only by ui::keypad_key (above, in
          * C: the Keypad page / popup, no stream). */
         *(.rodata.fonts.K_FONT_E);
@@ -202,20 +203,15 @@ SECTIONS
         *(.text.*8opendm403app9app_press*);
         /* The press feedback's scan-line sync and DBG:SCANLINE? (src/scanline.rs). */
         *(.text.*8opendm408scanline*);
-        /* Inrush current: open / arm / close / results / save glue and the
-         * full page (src/app_inrush.rs; app_inrush_live.rs and the page's
-         * live parts stay in region B: they run while the AD2 stream does). */
-        *(.text.*8opendm403app10app_inrush*);
+        /* Inrush current (src/app_inrush.rs, the page, the results): region D
+         * since 2026-12-22 (`.ovl` below); here only INR:DATA?, which a host
+         * may send without the overlay. app_inrush_live.rs and the page's
+         * live parts stay in region B: they run while the AD2 stream does. */
+        *(.text.*8opendm403app10app_inrush*11inrush_data*);
         /* The Record page's SCPI settings (LOG:CSV:INTerval / DURation /
          * CHANge): parse and set / query, rarely sent. */
         *(.text.*8opendm404scpi7csv_arg*);
         *(.text.*8opendm408rec_scpi*);
-        *(.text.*8opendm402ui3inr4page*);
-        *(.text.*8opendm402ui3inr5trace*);
-        *(.text.*8opendm406inrush*3Cap7results*);
-        *(.text.*8opendm406inrush*3Cap9linearize*);
-        *(.text.*8opendm406inrush*3Cap7records*);
-        *(.text.*8opendm406inrush*3Cap3arm*);
         /* dlog's per-reading row coder is `.text.dlog_row` (src/dlog.rs),
          * not matched here: region B. So is `.text.vdisk_rd`: the USB
          * volume's per-sector read path (VDisk::read_block, the FAT / data
@@ -551,7 +547,6 @@ SECTIONS
         *(.text.*8opendm402ui2pw4jack*);
         *(.text.*8opendm402ui2pw7outline*);
         *(.text.*8opendm402ui2pw9ps_button*);
-        *(.text.*8opendm402ui3inr3thr*);
         *(.text.*8opendm4013fast_probe_if*);
         *(.text.*8opendm407fastenc*7FastEnc6finish*);
         *(.text.*8opendm406hwtrig*6HwTrig5sweep*);
@@ -588,6 +583,22 @@ SECTIONS
         *(.rodata.*8opendm408tcorpage*);
         *(.text.*3dmm5ocomp*);
         *(.rodata.*3dmm5ocomp*);
+        /* The inrush page: opened, and its SCPI taken, only with ovl::ok()
+         * (app.rs inrush_go, app_inrush_live.rs); every other call into it
+         * needs the page open (inrush.rs `ses().on` / `closing`). */
+        *(.text.*8opendm403app10app_inrush*);
+        *(.text.*8opendm402ui3inr4page*);
+        *(.text.*8opendm402ui3inr5trace*);
+        *(.text.*8opendm402ui3inr3thr*);
+        *(.text.*8opendm406inrush*3Cap7results*);
+        *(.text.*8opendm406inrush*3Cap9linearize*);
+        *(.text.*8opendm406inrush*3Cap7records*);
+        *(.text.*8opendm406inrush*3Cap3arm*);
+        /* The decoder's frame log page (View::Decode): opened only by
+         * App::log_open, which needs ovl::ok(). */
+        *(.text.log_cold*);
+        *(.text.*8opendm408scope_ui3log12panel_button*);
+        *(.text.*8opendm408scope_ui3log9panel_hit*);
         *(.text.ovl .text.ovl.*);
         *(.rodata.ovl .rodata.ovl.*);
         . = ALIGN(4);
@@ -727,7 +738,7 @@ ASSERT(0x080A0000 - __image_end >= 2560, "less than 2.5 KiB of region C (.cold) 
 ASSERT(__bkp_record_start == 0x40024000, "persist.rs RECORD_SPACE is not at the start of the backup SRAM");
 ASSERT(__bkp_record_end > __bkp_record_start, "persist.rs RECORD_SPACE missing: .bkp_bss would overlay the settings record");
 ASSERT(__bkp_bss_start >= __bkp_record_end, ".bkp_bss starts inside the settings record");
-ASSERT(__bkp_bss_end <= 0x40024FE8, ".bkp_bss reaches the settings sequence words at 0x40024FE8: move a buffer out");
+ASSERT(__bkp_bss_end <= 0x40024F80, ".bkp_bss reaches the fault record at 0x40024F80 (fault.rs): move a buffer out");
 ASSERT(__usbhs_bss_start >= 0x40060000 && __usbhs_bss_end <= 0x40061000, ".usbhs_bss outside the 4 KiB USBHS FIFO RAM");
 ASSERT(_stack_top - __bss_end >= 42K, "TCM stack below 42 KiB (worst path ~21.5 KiB + 20 KiB headroom): move CPU-only statics to .sram_bss");
 ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 8K, "less than 8 KiB of SRAM free: overlay or shrink a buffer (docs/native-boot.md memory map)");

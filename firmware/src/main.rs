@@ -382,6 +382,7 @@ fn run(mut clk: Clock, app: &'static mut app::App) -> ! {
         // Profiler (DBG:PROF?, src/prof.rs): loop period + the `lap` chain.
         prof::pass(now);
         boot::mark_healthy(now);
+        fault::pass(now);
         let t = unsafe { mmio::r32(0xE000_1004) };
         loop_max = loop_max.max(t.wrapping_sub(loop_t0) / 200);
         loop_t0 = t;
@@ -2554,7 +2555,7 @@ fn wait_for_watchdog() -> ! {
 }
 
 // Unused in the build.sh image (-Cpanic=immediate-abort: a panic is a HardFault,
-// the shim's default_handler loop); a plain `cargo build` still calls it.
+// src/fault.rs); a plain `cargo build` still calls it.
 #[panic_handler]
 fn panic(_info: &PanicInfo) -> ! {
     // Mark the panic on screen; do not feed the watchdog: the FWDGT resets and
@@ -2593,6 +2594,7 @@ fn install_now(usb_yes: bool) -> bool {
 
 mod board;
 mod boot;
+mod fault;
 mod fatren;
 mod calbackup;
 mod diskbuf;

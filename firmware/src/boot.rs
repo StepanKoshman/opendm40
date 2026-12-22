@@ -126,6 +126,8 @@ pub enum Reason {
     WdtRetry = 3,
     KeyHoldAborted = 4,
     ClockFail = 6,
+    /// A fault record of the run before (fault.rs).
+    Fault = 7,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -293,6 +295,19 @@ const CTL_PSZ_32: u32 = 0x200;
 const CTL_LK: u32 = 1 << 31;
 
 /// The three marker words.
+/// Word 0 of the marker: its CRC-16 stands for the installed image
+/// (fault.rs).
+#[inline(always)]
+pub fn marker_word0() -> u32 {
+    unsafe { r32(MARKER) }
+}
+
+/// Crashes in a row (BKP_CRASH; the backup SRAM is on).
+pub fn crashes() -> u32 {
+    let c = unsafe { r32(BKP_CRASH) };
+    if c & 0xFFFF_0000 == CRASH_TAG { c & 0xFF } else { 0 }
+}
+
 pub fn marker() -> [u32; 3] {
     unsafe { [r32(MARKER), r32(MARKER + 4), r32(MARKER + 8)] }
 }
@@ -621,9 +636,10 @@ pub fn shim() -> BootInfo {
     // native normal boot. Stale stock flags or an install never count.
     let genuine = wdt && rstsck & (SWRSTF | PORRSTF) == 0 && last == LAST_NORMAL;
     let failed = clock == ClockState::Failed;
+    let fault = crate::fault::take();
     let reason = if hold_ms >= HOLD_MS {
         Reason::KeyHoldAborted
-    } else if failed || genuine {
+    } else if failed || genuine || fault {
         // Counted for DBG:BOOT? only: a hang reboots opendm40, every time.
         let n = (crash + 1).min(0xFF);
         unsafe { w32(BKP_CRASH, CRASH_TAG | n) };
@@ -633,7 +649,13 @@ pub fn shim() -> BootInfo {
             unsafe { w32(BKP_LAST, LAST_NORMAL) };
             sysreset()
         }
-        if failed { Reason::ClockFail } else { Reason::WdtRetry }
+        if failed {
+            Reason::ClockFail
+        } else if fault {
+            Reason::Fault
+        } else {
+            Reason::WdtRetry
+        }
     } else if wdt && last == LAST_LOADER {
         Reason::WdtAfterLoader
     } else if wdt {

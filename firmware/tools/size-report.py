@@ -10,8 +10,11 @@ core / alloc / compiler-builtins), then the largest symbols of B and of C.
 Code (t) and read-only data (r: fonts, tables) both count. A guide for
 "what to cut or move" (owner 2026-11-13), not a budget check: build.sh
 does those.
+
+At the end the functions' addresses for tools/fault.py (a fault record of
+exactly this build): `symbols-b64 <gzip, base64>`, one line.
 """
-import collections, os, re, subprocess, sys
+import base64, collections, gzip, os, re, subprocess, sys
 
 elf = sys.argv[1]
 nm = sys.argv[2] if len(sys.argv) > 2 else os.environ.get('DM40_LLVMBIN', '') + '/llvm-nm'
@@ -69,3 +72,9 @@ for r in ('B', 'C'):
     print('Largest symbols in region %s:' % r)
     for sz, kind, name in sorted(syms[r], reverse=True)[:50]:
         print('  %6d %s %s' % (sz, kind, name[:150]))
+
+names = sorted({(int(p[0], 16) & ~1, p[2]) for p in (l.split(None, 2) for l in subprocess.run(
+    [nm, '-C', elf], capture_output=True, text=True, check=True).stdout.splitlines())
+    if len(p) == 3 and p[1] in 'tT' and 0x08000000 <= int(p[0], 16) < 0x08100000})
+txt = '\n'.join('%x %s' % n for n in names).encode()
+print('symbols-b64 ' + base64.b64encode(gzip.compress(txt, 9, mtime=0)).decode())

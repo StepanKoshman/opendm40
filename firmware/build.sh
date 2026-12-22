@@ -133,8 +133,8 @@ print("  SRAM free        = %d bytes (above .sram_bss; >= 8 KiB)" % (0x20030000 
 # The extra RAM areas (link-native.x: CPU-only buffers; the link fails when
 # one overflows): backup SRAM after the settings record up to its sequence
 # words, the USBHS FIFO RAM.
-print("  backup SRAM free = %d bytes (.bkp_bss 0x%08x..0x%08x; record ends 0x%08x, limit 0x40024fe8)"
-      % (0x40024FE8 - syms['__bkp_bss_end'], syms['__bkp_bss_start'], syms['__bkp_bss_end'], syms['__bkp_record_end']))
+print("  backup SRAM free = %d bytes (.bkp_bss 0x%08x..0x%08x; record ends 0x%08x, limit 0x40024f80)"
+      % (0x40024F80 - syms['__bkp_bss_end'], syms['__bkp_bss_start'], syms['__bkp_bss_end'], syms['__bkp_record_end']))
 print("  USBHS RAM free   = %d bytes (.usbhs_bss 0x%08x..0x%08x, limit 0x40061000)"
       % (0x40061000 - syms['__usbhs_bss_end'], syms['__usbhs_bss_start'], syms['__usbhs_bss_end']))
 # The USBHS FIFO RAM writes a byte or halfword store into the whole word
@@ -212,7 +212,7 @@ if 'ad2_stream_irq' in syms:
             if g is not None and g not in seen:
                 up.setdefault(g, f)
                 todo.append(g)
-    xr = [(syms['__bkp_bss_start'], 0x40024FE8), (0x40060000, 0x40061000)]
+    xr = [(syms['__bkp_bss_start'], 0x40024F80), (0x40060000, 0x40061000)]
     def chain(f):  # f <- its caller <- ... <- ad2_stream_irq (one call path)
         p = [f]
         while p[-1] in up and len(p) < 40:

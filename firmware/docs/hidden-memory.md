@@ -97,6 +97,8 @@ Nothing was erased or programmed.
 
 - `0x40024000..0x40024123`: the settings record v11 (magic, version, 70
   words, CRC; [persist.rs](../src/persist.rs));
+- `0x40024F80..0x40024FE3`: the fault record (since 2026-12-22;
+  [fault.rs](../src/fault.rs));
 - `0x40024FE8..0x40024FEF`: the settings-file sequence words;
 - `0x40024FF0..0x40024FFF`: the boot shim's words ([boot.rs](../src/boot.rs)).
 

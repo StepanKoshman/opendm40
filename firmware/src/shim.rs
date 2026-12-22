@@ -11,8 +11,9 @@
 //!   cpsid i; CONTROL = 0; TCM clock on; FPU on (CPACR CP10/CP11); MSP = TCM top;
 //!   VTOR = 0x08004000; then the Rust shim (src/boot.rs `shim`), which uses
 //!   stack only, then native::start (.data/.bss init, main).
-//! Exceptions all go to `default_handler` (`b .`): a fault hangs, the FWDGT
-//! (started by the shim) resets, and the shim boots opendm40 again. The table runs
+//! Exceptions all go to `default_handler`: src/fault.rs writes the fault
+//! record to the backup SRAM and resets, and the shim boots opendm40 again
+//! (the FWDGT, started by the shim, still covers a hang). The table runs
 //! to IRQ 55 (TIMER6 = STM32 TIM7), the AD2 stream ISR of the `ad2-isr`
 //! feature (../docs/history/decisions-2026-10-22.md #3); PRIMASK stays set (`cpsid i`)
 //! except while that stream runs (hy3131.rs `stream`).
@@ -119,7 +120,18 @@ reset:
     .thumb_func
     .global default_handler
 default_handler:
-    b     .
+    /* A fault (or an exception nobody enables): src/fault.rs records it
+       and resets. r0 = the exception frame, r1 = EXC_RETURN. A stack
+       pointer outside the TCM's upper 60 KiB (an overflow) starts over at
+       the top: the handler needs a stack. */
+    mrs   r0, msp
+    mov   r1, lr
+    ldr   r2, =_stack_top
+    subs  r3, r2, r0
+    cmp   r3, #0xF000
+    it    hi
+    msrhi msp, r2
+    b.w   fault_entry
 "#
 ));
 

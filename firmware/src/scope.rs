@@ -1570,7 +1570,8 @@ impl Scope {
             modify32(TIM8, 1, 0);
             w32(S4, 0);
             w32(S3, 0);
-            while r32(S4) & 1 != 0 || r32(S3) & 1 != 0 {}
+            crate::mmio::wait_eq(S4, 1, 0);
+            crate::mmio::wait_eq(S3, 1, 0);
         }
         if live {
             rg().wrap = tc || self.raw_wr() < wr0;

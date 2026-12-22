@@ -91,6 +91,7 @@ python3 tools/dm40dbg.py drag X0 Y0 X1 Y1 [--ms N] [--hold MS]
 python3 tools/dm40dbg.py key 0..3 [--hold MS]  # side key: 0 MENU, 1 RUN, 2 AUTO, 3 MF
 python3 tools/dm40dbg.py diag                # DBG:DIAG? block (hex)
 python3 tools/dm40dbg.py boot                # DBG:BOOT? decoded: reset cause, marker, crash counter...
+python3 tools/fault.py CILOG 'F1,...'         # the answer of DBG:FAULT? with the functions' names
 python3 tools/dm40dbg.py scpi 'DBG:FLASH?'   # any SCPI; this one: SPI flash JEDEC id, blocks, write error
 python3 tools/dm40dbg.py upload FILE         # update file -> DM40FW.BIN in the SPI root (DBG:UPLOAD)
 python3 tools/dm40dbg.py update [--wait S] [--expect FILE]   # DBG:UPDATE: the loader installs it
@@ -102,10 +103,11 @@ python3 tools/dm40dbg.py recover             # DESTRUCTIVE: into the vendor upda
 
 `python3 tools/dm40dbg.py -h` lists the rest (`hold`, `lcdread`).
 
-**Watchdog.** The main loop feeds it while it runs. A hang, a panic (magenta
-bar at the bottom) or `DBG:RELEASE` resets the meter after ~20 s and opendm40
-reboots, every time (no automatic entry into the loader; the crash count is in
-`DBG:BOOT?`). `dm40dbg.py loader` (`DBG:LOADER`) opens the vendor loader with
+**Watchdog.** The main loop feeds it while it runs. A hang or `DBG:RELEASE`
+resets the meter after ~20 s and opendm40 reboots, every time (no automatic
+entry into the loader; the crash count is in `DBG:BOOT?`). A panic or a bad
+access is recorded and resets at once ([`src/fault.rs`](src/fault.rs),
+`DBG:FAULT?`). `dm40dbg.py loader` (`DBG:LOADER`) opens the vendor loader with
 the marker kept: a power cycle boots opendm40 again. Details: [native-boot.md, Normal native mode](docs/native-boot.md#normal-native-mode).
 
 **Bring-up failures** show as red squares at the top left (`fail` in

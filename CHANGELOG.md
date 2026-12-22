@@ -9,6 +9,14 @@ section named after the tag as the release notes; how to cut a release:
 
 ### Added
 
+- **Fault record and an immediate restart** (owner: more stability). A fault
+  of the firmware froze the meter for 16..20 s and left no trace. Now the
+  place, the registers and the callers go to the backup SRAM and the meter
+  restarts at once, in the same function: "Restarted: fault, see Device
+  info", the Device page's first line "Last fault" with two addresses,
+  `DBG:FAULT?` with everything; `tools/fault.py` names the functions. The
+  third fault in a row waits for the watchdog as before and the multimeter
+  starts with its defaults. A hang says "Restarted: the firmware hung".
 - **OCOMP: offset-compensated ohms** (owner, after the Keithley 2001):
   Resistor Settings > OCOMP (SCPI `RES:OCOM ON|OFF`). On 60 Ω … 60 kΩ each
   reading is taken at two test currents (the selected one and a small part of it),
@@ -57,6 +65,9 @@ section named after the tag as the release notes; how to cut a release:
 
 ### Changed
 
+- **The inrush page and the decoder's Log need the full update file** (the
+  overlay): moved there with other rarely used code, 5 KB of the fast flash
+  and 7 KB of the slow one freed for the next changes.
 - **Scope: Persist DPO / HOT with finer cells and smooth shades** (owner).
   Cells of 1 column x 2 rows instead of x 8, each a 4-bit logarithmic
   counter (random rounding: unbiased); the hits from the 10-bit samples'
@@ -70,10 +81,15 @@ section named after the tag as the release notes; how to cut a release:
 прошивку) в список версий, чтобы установить его потом прямо с прибора.
 DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифмические счётчики,
 субпиксельные попадания из 10-битных отсчётов, 60 оттенков вместо 15.
+Сбой прошивки: место записывается, прибор перезапускается сразу (было 20 с
+зависания). Inrush и Log декодера теперь требуют полный файл обновления.
 
 
 ### Fixed
 
+- **Six endless waits for the hardware end** (SPI flash, the scope's and the
+  generator's DMA stop): after ~5 ms they are a recorded fault with a
+  restart, not a frozen meter.
 - **Scope statistics with CH1 + CH2, and on several measurements** (owner
   2026-12-19): with CH2 on the box stayed empty (the statistics paused
   during the CH2 stream); now they run. Each measurement cell has its own

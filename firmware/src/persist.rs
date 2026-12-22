@@ -116,8 +116,9 @@ const BKP_SEQ: u32 = 0x4002_4FE8;
 /// BKP_CRASH..BKP_LAST).
 const _: () = assert!(BKP + 4 * (WORDS as u32 + 3) <= BKP_SEQ, "persist record overlaps the sequence words");
 const _: () = assert!(BKP_SEQ + 8 <= 0x4002_4FF0, "persist sequence words overlap the boot words");
-/// link-native.x ends the backup SRAM region (`BKPSRAM`) at the sequence words.
-const _: () = assert!(BKP_SEQ == 0x4002_4FE8, "link-native.x BKPSRAM ends at BKP_SEQ: change both");
+/// The fault record (fault.rs REC, asserted there against BKP_SEQ) is between
+/// link-native.x `BKPSRAM` and the sequence words.
+const _: () = assert!(BKP_SEQ == 0x4002_4FE8, "fault.rs REC ends at BKP_SEQ: change both");
 /// The record's place at the start of the backup SRAM, for the linker only:
 /// link-native.x puts this first in `BKPSRAM` (section `.bkp_record`,
 /// asserted at 0x40024000), so the CPU-only buffers in `.bkp_bss` start

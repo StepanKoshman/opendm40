@@ -21,6 +21,11 @@ mod hy3131_tables;
 #[path = "../../src/dbgsrc.rs"]
 mod dbgsrc;
 
+// The fault record (backup SRAM): not in the host build.
+mod fault {
+    pub fn test() {}
+    pub fn put(_s: &mut crate::scpi::Scpi) {}
+}
 mod boot {
     pub fn put_info(_s: &mut crate::scpi::Scpi) {}
     pub fn enter_loader_update() -> bool {
