@@ -844,6 +844,7 @@ impl App {
         // After a crash: say so (shown with the first page, `toast_later`).
         let t = match crate::boot::info().map(|i| i.reason) {
             Some(crate::boot::Reason::Fault) => crate::cold_str!("Restarted: fault, see Device info"),
+            Some(crate::boot::Reason::Hang) => crate::cold_str!("Restarted: hung, see Device info"),
             Some(crate::boot::Reason::WdtRetry) => crate::cold_str!("Restarted: the firmware hung"),
             _ => "",
         };

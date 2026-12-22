@@ -46,6 +46,11 @@ and take screenshots. Nothing here talks to a real meter.
 | SPI flash dump, 16 MiB | `stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin` | Required unless `--disk`. Copied once to `emu/out/disk.bin`, the working copy |
 | Stock application | `dm40_v_2_6.dec.bin` (repo root) | Only for `stock` and `chain` without `--app`: `python3 stock/dm40fw.py decode stock/vendor/dm40_v_2_6.bin dm40_v_2_6.dec.bin` ([stock/README.md](../stock/README.md)) |
 
+Without the dumps `run.py` makes a blank internal flash (default calibration)
+and a freshly formatted disk in `emu/out/` (`mkfs.fat` needed): enough for
+`fwrs`, so for most tests; `stock`, `chain` and
+[`recoverytest.py`](recoverytest.py) need them.
+
 The dumps and the UID file come from your own meter and are not in the
 repository. The dumps live in the private clone in `stock/re/` ([firmware/README.md](../firmware/README.md#stock-firmware-analysis-private)).
 The emulator only reads them: images are composed in `emu/out/` (git-ignored).
@@ -301,6 +306,7 @@ recorded.
 | [`chartunittest.py`](chartunittest.py) | DMM trend chart after a range change to another unit that reads OL (#93) | | free |
 | [`chartreltest.py`](chartreltest.py) | DMM trend chart keeps its points on REL on / off, as the stock (#98) | | free |
 | [`faulttest.py`](faulttest.py) | the built image's fault handler in Unicorn (no Renode, no dumps): the record, the return addresses, the reset or the wait | ~10 s | - |
+| [`faultlivetest.py`](faultlivetest.py) | faults on purpose (DBG:FAULT TEST, HANG, NULL, STACK): the restart, the reason, the record's function | ~2 min | free |
 | [`xramtest.py`](xramtest.py) | the extra RAM areas (backup SRAM after the settings record, USBHS FIFO RAM) start zeroed over stale bytes; the settings record survives DBG:RESET while their buffers are in use | ~4 min | 64600-64699 |
 | [`smoothtest.py`](smoothtest.py) | page, popup and DMM function changes: no refresh shows a large part of the screen neither old nor new (a cleared background, a popup closed and reopened); prints each redraw's time | ~2 min | - |
 | [`tempinfotest.py`](tempinfotest.py) | the temperature page's cold junction line follows an offset step (#142) | | free |

@@ -25,8 +25,9 @@ pub const REC: u32 = 0x4002_4F80;
 const _: () = assert!(REC + 4 * WORDS <= 0x4002_4FE8, "the fault record overlaps the settings' sequence words");
 const TAG: u32 = 0x3154_4C46; // "FLT1"
 /// The words: 0 TAG, 1 bit 0 not reported yet, bits 8..15 the view (ui::View
-/// order), bit 31 the frame was not readable; 2 PC, 3 LR, 4 xPSR, 5 CFSR,
-/// 6 HFSR, 7 BFAR, 8 SP at the fault, 9 uptime ms, 10 the image (loader
+/// order), 16..24 the exception number (3
+/// a fault, guard::EXC the hang timer), bit 31 the frame was not readable; 2 PC, 3 LR, 4 xPSR, 5 CFSR,
+/// 6 HFSR, 7 BFAR (MMFAR when CFSR says so), 8 SP at the fault, 9 uptime ms, 10 the image (loader
 /// marker word 0), 11..15 r0 r1 r2 r3 r12, 16..23 return addresses on the
 /// stack (nearest first), 24 the sum of 2..23.
 const WORDS: u32 = 25;
@@ -99,13 +100,16 @@ pub unsafe extern "C" fn fault_entry(frame: u32, exc: u32) -> ! {
     wr(0, 0);
     let ok = frame & 3 == 0 && frame >= TCM && frame <= TOP - 32;
     let f = |i: u32| if ok { r32(frame + 4 * i) } else { 0 };
-    wr(1, 1 | (VIEW.load(Ordering::Relaxed) as u32) << 8 | (!ok as u32) << 31);
+    let ipsr: u32;
+    core::arch::asm!("mrs {}, ipsr", out(reg) ipsr, options(nomem, nostack, preserves_flags));
+    wr(1, 1 | (VIEW.load(Ordering::Relaxed) as u32) << 8 | (ipsr & 0x1FF) << 16 | (!ok as u32) << 31);
     wr(2, f(6));
     wr(3, f(5));
     wr(4, f(7));
-    wr(5, r32(0xE000_ED28)); // CFSR
+    let cfsr = r32(0xE000_ED28);
+    wr(5, cfsr);
     wr(6, r32(0xE000_ED2C)); // HFSR
-    wr(7, r32(0xE000_ED38)); // BFAR
+    wr(7, r32(if cfsr & 1 << 7 != 0 { 0xE000_ED34 } else { 0xE000_ED38 }));
     wr(8, frame);
     wr(9, UP.load(Ordering::Relaxed));
     wr(10, crate::boot::marker_word0());
@@ -133,20 +137,26 @@ pub unsafe extern "C" fn fault_entry(frame: u32, exc: u32) -> ! {
     }
     wr(SUM, sum());
     wr(0, TAG);
-    if crate::boot::crashes() + 1 >= SLOW_FROM {
+    if crate::boot::crashes() + 1 >= SLOW_FROM && ipsr != crate::guard::EXC {
         loop {} // the FWDGT resets (16..20 s)
     }
     crate::boot::sysreset()
 }
 
-/// The shim, once per boot: a record this boot has not reported yet.
+/// The shim, once per boot: a record this boot has not reported yet, as its
+/// reset reason (else None).
 #[link_section = ".text.tcor_cold"]
-pub fn take() -> bool {
-    let new = valid() && rd(1) & 1 != 0;
-    if new {
-        wr(1, rd(1) & !1);
+pub fn take() -> crate::boot::Reason {
+    let w = rd(1);
+    if !valid() || w & 1 == 0 {
+        return crate::boot::Reason::None;
     }
-    new
+    wr(1, w & !1);
+    if w >> 16 & 0x1FF == crate::guard::EXC {
+        crate::boot::Reason::Hang
+    } else {
+        crate::boot::Reason::Fault
+    }
 }
 
 /// (PC, the nearest caller) of a record made by the running image.
@@ -155,11 +165,26 @@ pub fn last() -> Option<(u32, u32)> {
     (valid() && rd(10) == crate::boot::marker_word0()).then(|| (rd(2), rd(TRACE)))
 }
 
-/// DBG:FAULT TEST.
+/// DBG:FAULT TEST | HANG | NULL | STACK: one on purpose, for a check of the
+/// guards (guard.rs) on the unit. False: no such name.
 #[inline(never)]
 #[link_section = ".text.tcor_cold"]
-pub fn test() {
-    panic!()
+pub fn test(a: &[u8]) -> bool {
+    #[inline(never)]
+    #[link_section = ".text.tcor_cold"]
+    fn deep(n: u32) -> u32 {
+        let b = core::hint::black_box([n; 64]);
+        deep(n + 1) + b[n as usize & 63]
+    }
+    match a.first().map(|c| c.to_ascii_uppercase()) {
+        Some(b'T') => panic!(),
+        Some(b'H') => loop {
+            core::hint::spin_loop();
+        },
+        Some(b'N') => unsafe { r32(core::hint::black_box(8)) != 0 },
+        Some(b'S') => deep(1) != 0,
+        _ => false,
+    }
 }
 
 /// DBG:FAULT?: NONE, or `F1,` and words 1..23 in hex.

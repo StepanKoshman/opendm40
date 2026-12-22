@@ -23,7 +23,9 @@ mod dbgsrc;
 
 // The fault record (backup SRAM): not in the host build.
 mod fault {
-    pub fn test() {}
+    pub fn test(_: &[u8]) -> bool {
+        false
+    }
     pub fn put(_s: &mut crate::scpi::Scpi) {}
 }
 mod boot {

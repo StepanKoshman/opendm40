@@ -1,7 +1,7 @@
 //! Data-logger fast-stream mode (FR-38).
 //!
 //! A main-loop-polled, conversion-paced sampler for the HY3131 AD1 (DC) channel.
-//! opendm40 runs with interrupts masked (`cpsid i`): this is a cooperative sampler
+//! opendm40 enables no interrupt for this (guard.rs, hy3131.rs `stream`): this is a cooperative sampler
 //! driven from the main loop, timestamped and paced by the DWT cycle counter
 //! (clock.rs enables CYCCNT; HCLK = 200 MHz). The exceptions, with the
 //! `ad2-isr` feature (module `isr` below, decisions-2026-10-22 #3): the AD2

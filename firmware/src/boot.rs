@@ -128,6 +128,8 @@ pub enum Reason {
     ClockFail = 6,
     /// A fault record of the run before (fault.rs).
     Fault = 7,
+    /// As Fault, of the hang timer (guard.rs).
+    Hang = 8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -639,7 +641,7 @@ pub fn shim() -> BootInfo {
     let fault = crate::fault::take();
     let reason = if hold_ms >= HOLD_MS {
         Reason::KeyHoldAborted
-    } else if failed || genuine || fault {
+    } else if failed || genuine || fault != Reason::None {
         // Counted for DBG:BOOT? only: a hang reboots opendm40, every time.
         let n = (crash + 1).min(0xFF);
         unsafe { w32(BKP_CRASH, CRASH_TAG | n) };
@@ -651,8 +653,8 @@ pub fn shim() -> BootInfo {
         }
         if failed {
             Reason::ClockFail
-        } else if fault {
-            Reason::Fault
+        } else if fault != Reason::None {
+            fault
         } else {
             Reason::WdtRetry
         }

@@ -13,6 +13,7 @@ mod dmm;
 mod fastvos;
 mod gen;
 mod gesture;
+mod guard;
 mod msc;
 mod spiflash;
 mod hy3131;
@@ -26,8 +27,8 @@ mod ad2exp;
 mod ad2pll;
 
 /// The critical-section implementation: compiler fences only, no PRIMASK.
-/// opendm40 runs with interrupts masked except while the AD2 stream ISR runs
-/// (decision #3), and that ISR touches nothing a `critical_section::with`
+/// The only interrupts are the hang timer (guard.rs: it never returns) and
+/// the AD2 stream ISR (decision #3), and that ISR touches nothing a `critical_section::with`
 /// protects (synopsys-usb-otg's endpoint buffers and register RMWs, the
 /// only users): masking it there only delayed it (device b48048e: max_lat
 /// 4.7 us, every worst case inside Endpoint<Out>::read). Main-loop code

@@ -16,7 +16,10 @@ section named after the tag as the release notes; how to cut a release:
   info", the Device page's first line "Last fault" with two addresses,
   `DBG:FAULT?` with everything; `tools/fault.py` names the functions. The
   third fault in a row waits for the watchdog as before and the multimeter
-  starts with its defaults. A hang says "Restarted: the firmware hung".
+  starts with its defaults. **A hang** (10 s without a pass of the main loop)
+  is recorded the same way by a timer (`src/guard.rs`); the watchdog stays
+  behind it. The MPU makes a null pointer and a stack that grew into the
+  variables a fault instead of silent damage.
 - **OCOMP: offset-compensated ohms** (owner, after the Keithley 2001):
   Resistor Settings > OCOMP (SCPI `RES:OCOM ON|OFF`). On 60 Ω … 60 kΩ each
   reading is taken at two test currents (the selected one and a small part of it),

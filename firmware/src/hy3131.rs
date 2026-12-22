@@ -436,10 +436,9 @@ pub mod stream {
     /// comes `first` counts (20 ns) from now, every later interval is set by
     /// the ISR itself (`set_interval`, logger.rs `isr`). The caller has made
     /// its last bus access (the chip set-up and the edge search) and set up
-    /// the ISR's state. The only place PRIMASK is cleared: before that, every
-    /// interrupt line and SysTick / PendSV is disabled and its pending bit
-    /// cleared (the FS-loader may have left some on), and TIM7 is the only
-    /// line enabled, at priority 0: exactly one interrupt in the NVIC.
+    /// the ISR's state. PRIMASK is clear (guard.rs): the NVIC has the hang
+    /// timer's line (priority 0, never taken in a running firmware) and, from
+    /// here to `stop`, TIM7's at priority 1.
     /// `psc`: the timer prescaler (3 = 20 ns counts, the AD2 stream; the
     /// AD1 stream counts slower so that a period fits the 16-bit ARR).
     pub fn start(first: u32, psc: u32) {
@@ -459,17 +458,13 @@ pub mod stream {
             w32(DIER, 1); // UIE
             w32(SYST_CSR, 0);
             w32(SCB_ICSR, ICSR_PENDSTCLR | ICSR_PENDSVCLR);
-            for k in 0..8 {
-                w32(NVIC_ICER + 4 * k, !0);
-                w32(NVIC_ICPR + 4 * k, !0);
-            }
-            core::ptr::write_volatile((NVIC_IPR + IRQN) as *mut u8, 0);
+            w32(NVIC_ICPR + IRQ_REG, IRQ_BIT);
+            core::ptr::write_volatile((NVIC_IPR + IRQN) as *mut u8, 1 << 4);
             HANDED.store(true, Relaxed);
             barrier();
             w32(NVIC_ISER + IRQ_REG, IRQ_BIT);
             barrier();
-            #[cfg(target_os = "none")]
-            core::arch::asm!("cpsie i", options(nomem, nostack, preserves_flags));
+            crate::guard::unmask();
             w32(CR1, CR1_URS | CR1_CEN);
         }
     }
@@ -490,8 +485,8 @@ pub mod stream {
     /// Stop ticking and take the bus back (main loop only). No ISR can be
     /// half-way through a frame here: on one core the main loop runs only
     /// when the ISR has returned, and the ISR always finishes its frame (CS
-    /// high, SPI2 idle). After the NVIC line is off and PRIMASK set again,
-    /// no further entry is possible; then the bus is the main loop's.
+    /// high, SPI2 idle). After the NVIC line is off (and the barrier) no
+    /// further entry is possible; then the bus is the main loop's.
     pub fn stop() {
         if !HANDED.load(Relaxed) {
             return;
@@ -501,8 +496,6 @@ pub mod stream {
             w32(DIER, 0);
             w32(NVIC_ICER + IRQ_REG, IRQ_BIT);
             barrier();
-            #[cfg(target_os = "none")]
-            core::arch::asm!("cpsid i", options(nomem, nostack, preserves_flags));
             w32(SR, 0);
             w32(NVIC_ICPR + IRQ_REG, IRQ_BIT);
             barrier();

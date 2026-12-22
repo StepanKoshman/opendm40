@@ -15,8 +15,8 @@
 //! record to the backup SRAM and resets, and the shim boots opendm40 again
 //! (the FWDGT, started by the shim, still covers a hang). The table runs
 //! to IRQ 55 (TIMER6 = STM32 TIM7), the AD2 stream ISR of the `ad2-isr`
-//! feature (../docs/history/decisions-2026-10-22.md #3); PRIMASK stays set (`cpsid i`)
-//! except while that stream runs (hy3131.rs `stream`).
+//! feature (../docs/history/decisions-2026-10-22.md #3); IRQ 30 is the hang
+//! timer (src/guard.rs, which clears PRIMASK).
 
 use core::arch::global_asm;
 
@@ -77,7 +77,7 @@ __VECTORS:
     .word default_handler
     .endr
     /* IRQ 55, TIMER6 (STM32 TIM7): the AD2 stream ISR (logger.rs `isr`,
-       feature ad2-isr, the only interrupt opendm40 enables); without the
+       feature ad2-isr, the only interrupt opendm40 takes); without the
        feature default_handler, never enabled either. */
     .word "#,
     irq55!(),

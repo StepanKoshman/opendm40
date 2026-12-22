@@ -331,7 +331,7 @@ BOOT_FIELDS = ['mode', 'reason', 'clock', 'rstsck', 'rstsck_after', 'last', 'las
 # Enum fields: the firmware's declaration order (as u32).
 BOOT_ENUMS = {
     'mode': ['NORMAL'],  # 1 was the removed recovery mode
-    'reason': ['NONE', 'WDT_AFTER_LOADER', 'WDT_STALE', 'WDT_RETRY', 'KEY_HOLD_ABORTED', '-', 'CLOCK_FAIL', 'FAULT'],
+    'reason': ['NONE', 'WDT_AFTER_LOADER', 'WDT_STALE', 'WDT_RETRY', 'KEY_HOLD_ABORTED', '-', 'CLOCK_FAIL', 'FAULT', 'HANG'],
     'clock': ['HXTAL', 'IRC16M', 'FAILED'],
     'fatren': ['NOTRUN', 'NOMEDIUM', 'BADBPB', 'CLEAN', 'DRYRUN', 'RENAMED', 'ERROR'],
     'calbk': ['NOTRUN', 'NOMEDIUM', 'BADBPB', 'SAFECOPY_PRESENT', 'SAFECOPY_WRITTEN', 'NOSPACE', 'ERROR'],

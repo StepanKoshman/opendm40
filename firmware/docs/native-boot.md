@@ -1680,6 +1680,17 @@ The letter-number tags (B2, H2, ...) are items of the safety review
   read with `DBG:FAULT?` and decoded by [`tools/fault.py`](../tools/fault.py)
   (the symbols: `symbols-b64` in the CI log, from tools/size-report.py). Test
   of the built image's handler: [`emu/faulttest.py`](../../emu/faulttest.py).
+- **A hang** (2026-12-22, [`src/guard.rs`](../src/guard.rs)): TIM4 counts
+  from the last `wdt::kick`; after 10 s its interrupt (IRQ 30, never taken
+  otherwise) records the place through the same handler and resets
+  (`HANG`). PRIMASK is clear from `guard::init` on, the NVIC has this line
+  at priority 0 and, while it runs, the AD2 stream's at 1. `WDT_RETRY` is
+  left for a hang before `init` or with a stuck clock.
+- **MPU** (guard.rs): no access to 0x00000000..0x07FFFFFF (null pointers),
+  the KiB above .bss read only (stack overflow). A stack overflow may lock
+  the CPU up on the frame it cannot push (Renode's does): the FWDGT resets.
+  All of it on purpose: `DBG:FAULT TEST|HANG|NULL|STACK`,
+  [`emu/faultlivetest.py`](../../emu/faultlivetest.py).
 - **Hardware waits** that had no end are `mmio::wait_eq`: ~5 ms, then a
   panic, so a recorded fault. A flash erase / program keeps its own time-out
   (spiflash.rs `wait_ready`).

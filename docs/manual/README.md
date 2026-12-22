@@ -2797,9 +2797,10 @@ goes on in the same function and shows **Restarted: fault, see Device
 info**. The first line of the Device page is then **Last fault**, with the
 place in the firmware (`0805A930 < 08052C14`), until another version is
 installed: put a photo of the page into a bug report, with what you did
-just before. **Restarted: the firmware hung** has no address: the watchdog
-restarted the meter after about 20 seconds. The third fault in a row also
-waits these 20 seconds, and the multimeter starts with its defaults.
+just before. A hang restarts the meter after 10 seconds (**Restarted: hung,
+see Device info**), with the address too; **Restarted: the firmware hung**,
+after about 20 seconds, has none. The third fault in a row also waits these
+20 seconds, and the multimeter starts with its defaults.
 
 ### Firmware versions
 

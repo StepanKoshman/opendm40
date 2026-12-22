@@ -739,7 +739,7 @@ impl Bus {
 }
 
 /// EXTI line 5 <- PE5, falling edge, pending bit latched (INTEN set so PD
-/// latches; the NVIC line stays disabled and PRIMASK is set anyway).
+/// latches; the NVIC line stays disabled).
 fn exti_init() {
     unsafe {
         w32(NVIC_ICER0, 1 << IRQ_EXTI5_9);

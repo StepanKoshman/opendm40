@@ -57,6 +57,9 @@ def main():
         sys.exit('%d words, not 23' % (len(w) - 1))
     v = views()
     n = w[1] >> 8 & 0xFF
+    exc = w[1] >> 16 & 0x1FF
+    print('kind      %s' % {3: 'fault', 46: 'hang (guard.rs: 10 s without a pass of the main loop)'}.get(
+        exc, 'exception %d' % exc))
     print('page      %s, uptime %.1f s' % (v[n] if n < len(v) else n, w[9] / 1000))
     print('image     marker word 0 = %08X' % w[10])
     if w[1] >> 31:
@@ -65,7 +68,7 @@ def main():
     print('LR        ' + at(w[3] & ~1))
     print('cause     CFSR %08X %s; HFSR %08X; BFAR %08X%s' % (
         w[5], ', '.join(t for b, t in CFSR if w[5] >> b & 1) or '-', w[6], w[7],
-        '' if w[5] >> 15 & 1 else ' (not valid)'))
+        '' if w[5] >> 15 & 1 else ' (MMFAR)' if w[5] >> 7 & 1 else ' (not valid)'))
     print('registers r0..r3 %08X %08X %08X %08X  r12 %08X  xPSR %08X  SP %08X' % (*w[11:16], w[4], w[8]))
     print('return addresses on the stack, nearest first (old ones are possible):')
     for a in w[16:24]:

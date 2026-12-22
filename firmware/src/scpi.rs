@@ -758,7 +758,7 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///                           installed; a power cycle boots opendm40 again
 ///   DBG:BOOT?               boot info (src/boot.rs put_info)
 ///   DBG:FAULT?              the last fault (src/fault.rs): NONE or F1,<hex words>
-///   DBG:FAULT TEST          a fault on purpose: recorded, the meter restarts
+///   DBG:FAULT TEST|HANG|NULL|STACK   one on purpose: recorded, the meter restarts
 #[derive(Clone, Copy)]
 pub enum Dbg {
     Ping(u32),
@@ -2854,11 +2854,8 @@ impl Scpi {
                             crate::fault::put(self);
                             continue;
                         }
-                        // DBG:FAULT TEST = a fault on purpose.
-                        b"FAULT" if a.eq_ignore_ascii_case(b"TEST") => {
-                            crate::fault::test();
-                            continue;
-                        }
+                        // DBG:FAULT TEST|HANG|NULL|STACK = one on purpose.
+                        b"FAULT" if crate::fault::test(a) => continue,
                         // The generated USB volume: EJECT n ("no medium" for n
                         // commands, then UNIT ATTENTION) | EJECT? -> <LUN 0 ejected by
                         // the host>,<START STOP UNITs since boot>,<CB[4] of the last,

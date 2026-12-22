@@ -299,6 +299,7 @@ pub fn before_usb() {
 pub unsafe fn start(info: BootInfo) -> ! {
     init_ram();
     extra_ram_init();
+    crate::guard::init();
     // The serial number (USB iSerial, SCSI VPD 0x80, *IDN?).
     crate::uid::init();
     boot::set_info(info);

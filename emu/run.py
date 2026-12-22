@@ -29,6 +29,7 @@ import struct
 import subprocess
 import time
 import sys
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -42,6 +43,32 @@ UID = os.path.join(ROOT, 'private/memrw-kit-test/full/uid_1FFF7A10.bin')
 STOCK_DEC = os.path.join(ROOT, 'dm40_v_2_6.dec.bin')
 DISK_SRC = os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin')
 RENODE = os.path.join(HERE, '.renode/current/renode')
+
+
+def blank_images():
+    """Without the private dumps: a blank internal flash (0xFF: the
+    calibration's CRC fails, opendm40 takes its defaults, DM40A) and a freshly
+    formatted SPI disk in the DM40 geometry (needs mkfs.fat). Enough for
+    `fwrs`; `stock` and `chain` need the dumps."""
+    global DUMP, DISK_SRC
+    os.makedirs(OUT, exist_ok=True)
+    if not os.path.exists(DUMP):
+        DUMP = os.path.join(OUT, 'blank-flash.bin')
+        if not os.path.exists(DUMP):
+            with open(DUMP, 'wb') as f:
+                f.write(b'\xff' * 0x100000)
+    if not os.path.exists(DISK_SRC):
+        DISK_SRC = os.path.join(OUT, 'blank-disk.bin')
+        if not os.path.exists(DISK_SRC):
+            tmp = '%s.%d.tmp' % (DISK_SRC, os.getpid())
+            with open(tmp, 'wb') as f:
+                f.write(b'\xff' * (16 << 20))
+            subprocess.check_call(['mkfs.fat', '-F', '16', '-S', '4096', '-s', '1', '-f', '2', '-r', '512',
+                                   '-R', '1', '-n', 'ATK-DM40', tmp], stdout=subprocess.DEVNULL)
+            os.replace(tmp, DISK_SRC)
+
+
+blank_images()
 
 APP_BASE = 0x08004000
 LOADER_BASE = 0x080A0000
@@ -157,6 +184,19 @@ def elf_symbol(path, prefix):
     return None
 
 
+OVERLAY = {}  # the body of an ELF -> its `.ovl` section (region D)
+
+
+def overlay_image(body, ln, w2):
+    """Sector 11 as opendm40 programs it (firmware/build.sh, src/ovl.rs), or
+    None: the app has no overlay or is no ELF."""
+    ovl = OVERLAY.get(bytes(body))
+    if not ovl or len(ovl) <= 32:
+        return None
+    pay = ovl[32:] + b'\xff' * (-len(ovl) % 4)
+    return struct.pack('<5I', 0x314C564F, len(pay), zlib.crc32(pay), ln, w2) + b'emu'.ljust(12, b'\0') + pay
+
+
 def elf_body(path):
     objcopy = shutil.which('arm-none-eabi-objcopy') or shutil.which('llvm-objcopy')
     if not objcopy:
@@ -167,8 +207,12 @@ def elf_body(path):
     # app-from-elf.body.bin, and a run could read another's half-written body.
     tmp = os.path.join(OUT, 'app-from-elf.%d.body.bin' % os.getpid())
     try:
-        subprocess.check_call([objcopy, '-O', 'binary', '--gap-fill=0xff', path, tmp])
-        return read(tmp)
+        # Region D (the overlay, sector 11) is not in the update body.
+        subprocess.check_call([objcopy, '-O', 'binary', '--gap-fill=0xff', '-R', '.ovl', path, tmp])
+        body = read(tmp)
+        subprocess.check_call([objcopy, '-O', 'binary', '-j', '.ovl', path, tmp])
+        OVERLAY[body] = read(tmp)
+        return body
     finally:
         try:
             os.remove(tmp)
@@ -215,6 +259,9 @@ def compose_flash(mode, app, out_path, base=DUMP, zero_marker=False, model=None)
         # The 12-byte marker the ROM/loader manage = the update header (type 1,
         # length, body CRC); the ROM launches the app only if it matches.
         flash[MARKER - 0x08000000:MARKER - 0x08000000 + 12] = struct.pack('<3I', w0, ln, w2)
+        ovl = overlay_image(body, ln, w2)
+        if ovl:
+            flash[0xE0000:0xFF000] = ovl.ljust(0x1F000, b'\xff')
     if zero_marker:
         flash[MARKER - 0x08000000:MARKER - 0x08000000 + 12] = b'\0' * 12
     with open(out_path, 'wb') as f:

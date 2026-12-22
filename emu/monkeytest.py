@@ -223,6 +223,18 @@ def boot_setup():
     L.q('DBG:HWTRIG:ENABLE 0')
 
 
+def fault_text():
+    """The firmware's fault record (DBG:FAULT?), decoded with the ELF."""
+    try:
+        r = L.q('DBG:FAULT?')
+        if not r.startswith('F1,'):
+            return '  DBG:FAULT? ' + r
+        return subprocess.run([sys.executable, os.path.join(ROOT, 'firmware/tools/fault.py'), A.app, r],
+                              capture_output=True, text=True).stdout
+    except Exception as e:
+        return '  DBG:FAULT? failed (%s)' % type(e).__name__
+
+
 def recover(why):
     """No reply: wait for a watchdog restart, reconnect, report."""
     L.close()
@@ -231,7 +243,7 @@ def recover(why):
         finish(1)
     up = int(L.q('DBG:PING?').split(',')[0])
     boot = L.q('DBG:BOOT?')
-    fail('%s; back after a restart, uptime %d ms, boot %s' % (why, up, ','.join(boot.split(',')[:6])))
+    fail('%s; back after a restart, uptime %d ms, boot %s\n%s' % (why, up, ','.join(boot.split(',')[:6]), fault_text()))
     boot_setup()
     return up
 
@@ -329,7 +341,7 @@ def main():
             except Exception as e:
                 up = recover('no reply to DBG:PING? (%s)' % type(e).__name__)
             if up < last_up:
-                fail('uptime went back %d -> %d ms: the firmware restarted' % (last_up, up))
+                fail('uptime went back %d -> %d ms: the firmware restarted\n%s' % (last_up, up, fault_text()))
                 boot_setup()
             last_up = up
             n = fwdgt_count()
