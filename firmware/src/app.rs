@@ -1848,8 +1848,13 @@ impl App {
         // the HY3131 sensor (grey when this function does not read it or 5
         // min without a new value).
         let tc = self.dmm.tc_temp(now);
-        let grey = self.dmm.ntc(now).is_none() && (!self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000));
-        ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), grey, !self.dmm.bar_t);
+        // The tap that turns it off (`bar_t`, kept over a restart) is for
+        // the chip's sensor, whose reads pause the readings: the NTC's
+        // temperature shows always (owner 2026-12-12; 2026-12-22: gone
+        // from the bar while TCOR:NTC? and the Temp correction page had it).
+        let chip = self.dmm.ntc(now).is_none();
+        let grey = chip && (!self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000));
+        ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), grey, chip && !self.dmm.bar_t);
         ui::set_sensor_i(self.dmm.t_excitation().map_or(f32::NAN, |e| e.2));
         self.persist(now);
         self.update_rails(clk);

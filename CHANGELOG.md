@@ -79,6 +79,9 @@ DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифми�
   during the CH2 stream); now they run. Each measurement cell has its own
   box: a tap on another cell no longer hides the first. The scope record
   is 41 K samples (was 42 K) to pay for the windows.
+- **The external NTC's temperature always shows in the status bar** (owner
+  2026-12-22): a tap on it (kept over a restart) hid it like the chip
+  sensor's. The tap now turns off only the chip sensor's.
 - **Empty battery: the meter no longer restarts in a loop** (owner
   2026-12-19, a video: splash, main menu, black, again until the charger
   went in). On battery power it now switches off below 3.30 V (two reads, 4

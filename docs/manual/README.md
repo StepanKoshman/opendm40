@@ -1046,7 +1046,8 @@ can be at the voltage you measure.
 The meter detects the sensor by itself, every 2 s. While it is
 connected, the correction uses only its temperature, the chip's sensor
 is not read (no pauses in the readings) and the status bar shows the
-NTC's temperature in every function. Without it (or with an open or
+NTC's temperature in every function (always: a tap turns off only the
+chip sensor's). Without it (or with an open or
 shorted NTC) everything works as above. Coefficients and T0 measured
 against the chip's sensor should be measured again with the NTC.
 `TCOR:TEMP?` gives the temperature the correction uses.
