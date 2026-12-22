@@ -478,9 +478,12 @@ def home_check():
                 print('  no screenshot (%s)' % type(e).__name__)
             fail('MENU x4 does not reach the main menu: DBG:VIEW? %s' % v)
             return
-        L.q('DBG:TAP 140,105')
-        vwait(1500)
-        v = L.q('DBG:VIEW?')
+        for _ in range(3):  # (taps are ignored while a screenshot is taken)
+            L.q('DBG:TAP 140,105')
+            vwait(1500)
+            v = L.q('DBG:VIEW?')
+            if v.startswith('Multimeter'):
+                break
         if not v.startswith('Multimeter'):
             fail('the Multimeter tile opens %s' % v)
         stack_sample()
