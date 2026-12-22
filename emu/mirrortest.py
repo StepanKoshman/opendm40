@@ -146,7 +146,7 @@ def verify(n, what, mir, dd, win, want_status):
 
 
 src = os.path.join(OUT, 'disk.bin')
-fresh = src if os.path.exists(src) else os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin')
+fresh = src if os.path.exists(src) else run.DISK_SRC
 check(mirror_file(open(fresh, 'rb').read()) is None, 'the starting SPI disk has no mirror')
 try:
     if not A.fallback_only:

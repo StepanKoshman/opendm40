@@ -17,7 +17,8 @@ a capture, the save glue; region C),
 [`src/app_inrush_live.rs`](../src/app_inrush_live.rs) (the ring drain, the
 live state line, the state queries; region B),
 [`src/ui_inrush.rs`](../src/ui_inrush.rs) (the page),
-[`src/main.rs`](../src/main.rs) (the stream start / stop, the save session),
+[`src/streams.rs`](../src/streams.rs) (the stream start / stop),
+[`src/main.rs`](../src/main.rs) (the save session),
 [`emu/hy3131/inrushtest.py`](../../emu/hy3131/inrushtest.py) (the emulator
 scenario).
 

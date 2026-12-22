@@ -50,6 +50,7 @@ ap.add_argument('--keep', action='store_true', help='leave the emulator running 
 A = ap.parse_args()
 os.environ['USBIP_PORT'] = str(A.port)
 sys.path.insert(0, HERE)
+import run  # noqa: E402
 import usbip_client as uc  # noqa: E402
 
 OUT = os.path.join(HERE, 'out')
@@ -272,7 +273,7 @@ def run_emu():
     disk = os.path.join(OUT, TAG + '-disk.bin')
     src = os.path.join(OUT, 'disk.bin')
     if not os.path.exists(src):
-        shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+        shutil.copy(run.DISK_SRC, disk)
     else:
         shutil.copy(src, disk)
     script = os.path.join(OUT, TAG + '.script')

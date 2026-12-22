@@ -63,6 +63,7 @@ ap.add_argument('--no-prep-wait', action='store_true', help='do not wait for the
 A = ap.parse_args()
 os.environ['USBIP_PORT'] = str(A.port)
 sys.path.insert(0, HERE)
+import run  # noqa: E402
 import usbip_client as uc  # noqa: E402
 
 FAIL = []
@@ -78,7 +79,7 @@ OUT = os.path.join(HERE, 'out')
 os.makedirs(OUT, exist_ok=True)
 tag = 'shot-%d-%d' % (A.port, os.getpid())
 disk = os.path.join(OUT, '%s.disk.bin' % tag)
-shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+shutil.copy(run.DISK_SRC, disk)
 log = os.path.join(OUT, '%s.log' % tag)
 script = os.path.join(OUT, '%s.script' % tag)
 with open(script, 'w') as f:

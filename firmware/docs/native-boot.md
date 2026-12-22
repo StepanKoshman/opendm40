@@ -246,6 +246,9 @@ is exposed.
 | [`src/clock.rs`](../src/clock.rs) | `init_core(Src)`: measured stock values, bounded waits, IRC16M fallback, no FLASH_ACR write |
 | [`src/wdt.rs`](../src/wdt.rs) | `start::fwdgt()` (shim); `powered_off()` (end of the app's power-off) |
 | [`src/scpi.rs`](../src/scpi.rs) | `DBG:BOOT?`; `DBG:UPDATE`: zero the marker + reset; `DBG:LOADER` = `DBG:RECOVER`: PA2 entry |
+| [`src/fault.rs`](../src/fault.rs), [`src/guard.rs`](../src/guard.rs) | the fault record and the restart after it; the hang timer, the MPU regions |
+| [`src/host.rs`](../src/host.rs), [`src/streams.rs`](../src/streams.rs) | parts of the main loop: the host's DBG: / LOG: / MMEM: commands and READ? time-outs; the pages' AD2 streams (CH2, Wave, inrush) |
+| [`src/arm.rs`](../src/arm.rs) | assembler kernels: memcpy / memset, packed-code scan / pack / unpack, word compare |
 | [`tools/fatren-test/run.sh`](../tools/fatren-test/run.sh) | host tests of fatren, calbackup, fatdir, upload, vdisk and vwrite on mkfs.fat images (fsck.fat + mtools) |
 
 Cargo features ([`Cargo.toml`](../Cargo.toml); the stock fonts are always

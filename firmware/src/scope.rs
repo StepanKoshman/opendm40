@@ -164,7 +164,8 @@ const _: () = assert!(PCAP * 10 / 8 <= RB && CAP % 4 == 0);
 /// The part of BUF lent to the inrush capture (its ring length, as before
 /// the record grew).
 pub const INRUSH_LEN: usize = 26 * 1024;
-const _: () = assert!(INRUSH_LEN <= CAP);
+// (`lin_len` clamps to capn(), shorter while the phosphor has its tail.)
+const _: () = assert!(INRUSH_LEN <= CAP - DPO_K);
 /// Linear record length at sample rate `fs`: the whole CAP, but no longer
 /// in time than max(26 K samples, 0.1 s), so a slow timebase's pulse / runt
 /// frame (one complete linear record each) does not wait longer than

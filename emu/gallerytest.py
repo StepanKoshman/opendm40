@@ -41,6 +41,7 @@ ap.add_argument('--mips', default='200')
 A = ap.parse_args()
 os.environ['USBIP_PORT'] = str(A.port)
 sys.path.insert(0, HERE)
+import run  # noqa: E402
 import usbip_client as uc  # noqa: E402
 
 if uc.port_busy(A.port):
@@ -59,7 +60,7 @@ OUT = os.path.join(HERE, 'out')
 os.makedirs(OUT, exist_ok=True)
 tag = 'gallery-%d-%d' % (A.port, os.getpid())
 disk = os.path.join(OUT, '%s.disk.bin' % tag)
-shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+shutil.copy(run.DISK_SRC, disk)
 tmp = tempfile.mkdtemp(prefix=tag)
 env = dict(os.environ, MTOOLS_SKIP_CHECK='1')
 BMPS = {}

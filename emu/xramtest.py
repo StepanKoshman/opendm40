@@ -220,7 +220,7 @@ def main():
         for a in list(range(bss[0], bss[1], 4)) + list(range(0x40060000, 0x40061000, 4)):
             f.write('0 monitor sysbus WriteDoubleWord 0x%08X 0xA5A5A5A5\n' % a)
     disk = os.path.join(OUT, TAG + '-disk.bin')
-    shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+    shutil.copy(run.DISK_SRC, disk)
     log = open(os.path.join(OUT, TAG + '.out'), 'w')
     emu = subprocess.Popen([sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--app', A.app, '--usbip', '0.01',
                             '--usbip-port', str(A.port), '--uid', SERIAL, '--name', TAG, '--disk', disk,
