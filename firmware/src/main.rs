@@ -15,6 +15,7 @@ mod gen;
 mod gesture;
 mod guard;
 mod msc;
+mod muxprobe;
 mod spiflash;
 mod hy3131;
 mod hy3131_tables;

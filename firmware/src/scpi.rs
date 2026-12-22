@@ -757,6 +757,7 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///                           loader_pa2): marker untouched; a staged dm40*.bin is
 ///                           installed; a power cycle boots opendm40 again
 ///   DBG:BOOT?               boot info (src/boot.rs put_info)
+///   DBG:MUX <0..7>|OFF, DBG:MUX?   the scope's gain multiplexer (src/muxprobe.rs)
 ///   DBG:FAULT?              the last fault (src/fault.rs): NONE or F1,<hex words>
 ///   DBG:FAULT TEST|HANG|NULL|STACK   one on purpose: recorded, the meter restarts
 #[derive(Clone, Copy)]
@@ -2852,6 +2853,15 @@ impl Scpi {
                         // DBG:FAULT? = the last fault record (fault.rs).
                         b"FAULT" if query => {
                             crate::fault::put(self);
+                            continue;
+                        }
+                        // DBG:MUX = the scope's gain multiplexer (muxprobe.rs).
+                        b"MUX" if crate::ovl::ok() => {
+                            if query {
+                                crate::muxprobe::probe(self);
+                            } else {
+                                crate::muxprobe::set(a);
+                            }
                             continue;
                         }
                         // DBG:FAULT TEST|HANG|NULL|STACK = one on purpose.

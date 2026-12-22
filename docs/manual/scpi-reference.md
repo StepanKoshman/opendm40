@@ -888,6 +888,8 @@ unless shown otherwise.
 | `DIAG:PWM?` | | `<PWM edges per s>,PB12=0\|1` | USB |
 | `DBG:PING?` | `[<ms>]` | `<uptime ms>,<flags>,<keepalive left ms>`; `4294967295` = no limit (the default after boot) | USB |
 | `DBG:BOOT?` | | `NONE`, or `B2,<57 words>,<renamed>`: boot and reset information ([below](#dbgboot)) | USB |
+| `DBG:MUX` | `0` .. `7` or `OFF` | Holds the scope's gain multiplexer (4051) at a position on every V/div step (the stock uses 1, 2, 3, 5, 6, 7; 6 is x20). `OFF`: the normal one again from the next V/div step. Needs the overlay. | USB |
+| `DBG:MUX?` | | The unused positions 4 and 0 against 6: `<position now>` then 15 times `;<position>,<offset PWM>,<1 %>,<50 %>,<99 %>` in ADC codes over 10 ms, 5 offsets each. The scope page must run. `OFF`: it does not. Blocks ~0.8 s. | USB |
 | `DBG:FAULT?` | | `NONE`, or `F1,<23 words>`: the last firmware fault ([below](#dbgfault)) | USB |
 | `DBG:FAULT` | `TEST`, `HANG`, `NULL` or `STACK` | Makes a fault on purpose, to check the record: a panic, an endless loop (the restart comes after ~10 s), a null pointer, endless recursion. The meter restarts and counts a crash. | USB |
 | `DBG:IDLE` | `<ms>` (`0` = the **Shutdown** setting) | Sets the automatic power-off time until the next restart, for tests. | USB |

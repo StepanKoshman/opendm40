@@ -89,6 +89,12 @@ mod meter;
 mod scope_ch2;
 #[path = "../../src/scope.rs"]
 mod scope;
+// DBG:MUX (scope.rs apply): none here.
+mod muxprobe {
+    pub fn row(g: [u8; 4]) -> [u8; 4] {
+        g
+    }
+}
 #[path = "../../src/scope_meas.rs"]
 mod scope_meas;
 #[path = "../../src/trigsoft.rs"]

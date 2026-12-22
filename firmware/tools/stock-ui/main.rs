@@ -16,6 +16,12 @@ pub use host::mmio;
 mod check;
 mod gfx;
 mod scope;
+// DBG:MUX (scope.rs apply): none here.
+mod muxprobe {
+    pub fn row(g: [u8; 4]) -> [u8; 4] {
+        g
+    }
+}
 
 use host::{H, W};
 

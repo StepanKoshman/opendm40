@@ -21,7 +21,16 @@ mod hy3131_tables;
 #[path = "../../src/dbgsrc.rs"]
 mod dbgsrc;
 
-// The fault record (backup SRAM): not in the host build.
+// DBG:MUX, the overlay and the fault record: not in the host build.
+mod muxprobe {
+    pub fn probe(_s: &mut crate::scpi::Scpi) {}
+    pub fn set(_: &[u8]) {}
+}
+mod ovl {
+    pub fn ok() -> bool {
+        true
+    }
+}
 mod fault {
     pub fn test(_: &[u8]) -> bool {
         false

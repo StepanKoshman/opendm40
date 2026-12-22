@@ -9,6 +9,8 @@ section named after the tag as the release notes; how to cut a release:
 
 ### Added
 
+- **`DBG:MUX`** (owner): the scope's gain multiplexer at the two positions
+  the stock never uses; `DBG:MUX?` measures them against x20.
 - **Fault record and an immediate restart** (owner: more stability). A fault
   of the firmware froze the meter for 16..20 s and left no trace. Now the
   place, the registers and the callers go to the backup SRAM and the meter

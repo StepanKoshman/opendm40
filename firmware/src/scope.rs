@@ -1479,7 +1479,7 @@ impl Scope {
             return;
         }
         self.s = s;
-        let g = GPIO_ROW[s.range];
+        let g = crate::muxprobe::row(GPIO_ROW[s.range]);
         if g[0] != self.last_pc13 {
             self.last_pc13 = g[0];
             self.relay_until = now + 200;
