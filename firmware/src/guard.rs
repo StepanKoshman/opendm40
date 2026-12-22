@@ -14,8 +14,10 @@
 //! **MPU.** 0x00000000..0x07FFFFFF (the boot alias: nothing of ours is
 //! linked there) has no access: a null pointer faults instead of reading the
 //! bootloader's bytes. The first whole KiB above .bss is read-only: a stack
-//! that grew into the variables faults at the first push. The rest keeps the
-//! default map; the fault handler runs without the MPU (HFNMIENA = 0).
+//! that grew into the variables faults at the first push. The backup SRAM
+//! (`.bkp_bss` buffers) is Normal memory instead of Device: an unaligned load
+//! or store there, which the compiler is free to use, would fault. The rest
+//! keeps the default map; the fault handler runs without the MPU (HFNMIENA = 0).
 
 use crate::mmio::{modify32, r32, w32};
 
@@ -101,6 +103,9 @@ pub fn init() {
         let g = (core::ptr::addr_of!(__bss_end) as u32).next_multiple_of(1024);
         w32(RBAR, g | 1 << 4 | 1);
         w32(RASR, XN | 5 << 24 | C | 9 << 1 | 1);
+        // 2^12 bytes of backup SRAM: read / write, Normal, not cacheable.
+        w32(RBAR, 0x4002_4000 | 1 << 4 | 2);
+        w32(RASR, XN | 3 << 24 | 1 << 19 | 11 << 1 | 1);
         w32(0xE000_ED94, 1 << 2 | 1); // PRIVDEFENA, ENABLE
         core::arch::asm!("dsb", "isb", options(nostack, preserves_flags));
     }

@@ -2006,21 +2006,8 @@ pub const EMPTY: (i16, i16) = (i16::MAX, i16::MIN);
 /// call on the device).
 #[inline(never)]
 fn same(a: &[(i16, i16); NCOL], b: &[(i16, i16); NCOL]) -> bool {
-    let (mut p, mut q) = (a.as_ptr() as *const u32, b.as_ptr() as *const u32);
-    for _ in 0..NCOL {
-        // SAFETY: (i16, i16) is 4 bytes, 2-aligned, no padding; NCOL of
-        // them in each array (unaligned reads: the arrays are i16-aligned).
-        let (x, y) = unsafe { (p.read_unaligned(), q.read_unaligned()) };
-        if x != y {
-            return false;
-        }
-        // SAFETY: still inside the arrays (at most one past the end).
-        unsafe {
-            p = p.add(1);
-            q = q.add(1);
-        }
-    }
-    true
+    // SAFETY: (i16, i16) is 4 bytes, no padding; NCOL of them in each array.
+    unsafe { crate::pack10::arm::words_eq(a.as_ptr().cast(), b.as_ptr().cast(), NCOL) }
 }
 
 /// The graph: what each column shows and what is on the panel.

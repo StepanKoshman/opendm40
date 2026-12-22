@@ -286,6 +286,19 @@ RAM: TCM  0x10000000 .data/.bss, then the stack down from 0x10010000;
           buffer arena, the logger ring, ...), then .sram_bss (CPU-only, zeroed)
 ```
 
+### Speed: assembler kernels (2026-12-22)
+
+The image is built for size (opt-level "z"), which costs most in short
+loops: one word per turn, two branches. [`src/arm.rs`](../src/arm.rs) has the
+loops that PC samples ([`emu/pcprof.py`](../../emu/pcprof.py)) showed at the
+top of the scope page: memcpy / memset / memclr (they replace
+compiler_builtins' weak symbols, so all copies use them), the column compare,
+min / max / sum, unpacking and packing of 10-bit codes. Tests: the host
+suites run the plain versions, [`emu/kernelstest.py`](../../emu/kernelstest.py)
+the asm of the built image. Not USUB16 + SEL for min / max: Renode's GE flags
+are wrong; UQSUB16 needs none. Doubles take 0.2 % of the time: not worth
+touching.
+
 ### Memory budget (2026-10-22 rework)
 
 Numbers from `build.sh` (stackdepth.py and the link map) on the ad2-isr

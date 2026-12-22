@@ -70,6 +70,12 @@ section named after the tag as the release notes; how to cut a release:
 
 ### Changed
 
+- **Faster on the Cortex-M4** (owner): the few loops that took half of the
+  time on the scope page (unpacking, min / max and packing of the 10-bit
+  samples, the trigger search, the screen compare, every memory copy and
+  clear) are assembler with load / store multiple and the DSP instructions
+  (`src/arm.rs`). In the emulator at 200 us/div: 99 frames per second
+  instead of 73, the main loop twice as often.
 - **The inrush page and the decoder's Log need the full update file** (the
   overlay): moved there with other rarely used code, 5 KB of the fast flash
   and 7 KB of the slow one freed for the next changes.

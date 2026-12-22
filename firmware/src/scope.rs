@@ -3015,23 +3015,7 @@ impl Scope {
     /// Stock software trigger: beyond the hysteresis band (code -+ 2) on the
     /// far side, then the first sample across the level.
     fn find_trigger(&self, d: Codes) -> Option<usize> {
-        let l = self.trig_code();
-        let mut armed = false;
-        for i in 0..d.len() {
-            let v = d.at(i) as i32;
-            if self.s.rising {
-                if v < l - 2 {
-                    armed = true;
-                } else if armed && v > l {
-                    return Some(i);
-                }
-            } else if v > l + 2 {
-                armed = true;
-            } else if armed && v < l {
-                return Some(i);
-            }
-        }
-        None
+        d.edge(self.trig_code(), self.s.rising)
     }
 }
 

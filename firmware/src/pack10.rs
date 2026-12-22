@@ -9,6 +9,9 @@
 //! A load reads up to 3 bytes past the last sample's byte: the buffer
 //! holds those (scope.rs).
 
+#[path = "arm.rs"]
+pub mod arm;
+
 /// Read access to a run of 10-bit codes.
 pub trait Src {
     fn len(&self) -> usize;
@@ -100,8 +103,8 @@ pub fn get(base: *const u8, i: usize) -> u16 {
 }
 
 /// Packed codes j .. j + out.len() at `base` (no wrap) into `out`
-/// (pointer writes: the indexed ones kept a bounds check each at
-/// opt-level "z"). One copy (region B: inlined twice it cost the room).
+/// (whole groups in arm.rs). One copy (region B: inlined twice it cost the
+/// room).
 #[inline(never)]
 fn read_run(base: *const u8, mut j: usize, out: &mut [u16]) {
     let end = j + out.len();
@@ -114,18 +117,10 @@ fn read_run(base: *const u8, mut j: usize, out: &mut [u16]) {
             o = o.add(1);
             j += 1;
         }
-        let mut p = base.add(j / 4 * 5);
-        while j + 4 <= end {
-            let w = core::ptr::read_unaligned(p as *const u32);
-            let h = *p.add(4) as u32;
-            o.write((w & 0x3FF) as u16);
-            o.add(1).write((w >> 10 & 0x3FF) as u16);
-            o.add(2).write((w >> 20 & 0x3FF) as u16);
-            o.add(3).write((w >> 30 | h << 2) as u16);
-            o = o.add(4);
-            p = p.add(5);
-            j += 4;
-        }
+        let g = (end - j) / 4;
+        arm::unpack10(base.add(j / 4 * 5), g, o);
+        o = o.add(4 * g);
+        j += 4 * g;
         while j < end {
             o.write(get(base, j));
             o = o.add(1);
@@ -162,19 +157,9 @@ pub fn set_at(base: *mut u8, byte: usize, sh: u32, v: u16) {
 /// of 4 (a tail is left as it is).
 #[inline(never)]
 pub fn pack_in_place(p: *mut u8, n: usize) {
-    for g in 0..n / 4 {
-        // SAFETY: the caller owns p[..2 n]; reads before the writes.
-        unsafe {
-            let r = p.add(8 * g) as *const u32;
-            let a = core::ptr::read_volatile(r);
-            let b = core::ptr::read_volatile(r.add(1));
-            let lo = (a & 0x3FF) | ((a >> 16) & 0x3FF) << 10 | (b & 0x3FF) << 20 | (b >> 16) << 30;
-            let hi = ((b >> 18) & 0xFF) as u8;
-            let w = p.add(5 * g);
-            core::ptr::write_unaligned(w as *mut u32, lo);
-            w.add(4).write(hi);
-        }
-    }
+    // SAFETY: the caller owns p[..2 n]; each group is read before it is
+    // written.
+    unsafe { arm::pack10(p, n / 4) }
 }
 
 /// `Codes::cap` of a view over the DMM CH2 store (scope_ch2.rs `meas_src`):
@@ -324,29 +309,72 @@ impl Codes {
         self.cap != 0 && self.cap != CH2_VIEW
     }
 
-    /// Min, max and sum of codes a .. b (b <= len) of a packed view, read
-    /// in chunks a group of 4 codes at a time (`read`; owner 2026-11-21,
-    /// scope drawing speed: the per-code `at` took 5 ms for the 25 000
-    /// codes of a 200 us/div screen).
+    /// Min, max and sum of codes a .. b (b <= len) of a packed view, a
+    /// group of 4 codes at a time (arm.rs; owner 2026-11-21, scope drawing
+    /// speed: the per-code `at` took 5 ms for the 25 000 codes of a
+    /// 200 us/div screen).
     #[inline(never)]
     fn scan(&self, a: usize, b: usize) -> (u16, u16, u32) {
-        let (mut lo, mut hi, mut s) = (u16::MAX, 0u16, 0u32);
-        let mut buf = [0u16; CHUNK];
-        let mut i = a;
-        while i < b {
-            let m = self.read(i, &mut buf[..(b - i).min(CHUNK)]);
-            for &v in &buf[..m] {
-                if v < lo {
-                    lo = v;
-                }
-                if v > hi {
-                    hi = v;
-                }
-                s += v as u32;
-            }
-            i += m.max(1);
+        let mut m = [u16::MAX as u32, 0, 0];
+        if a >= b {
+            return (u16::MAX, 0, 0);
         }
-        (lo, hi, s)
+        let mut j = self.off + a;
+        if j >= self.cap {
+            j -= self.cap;
+        }
+        let n = b - a;
+        let first = (self.cap - j).min(n);
+        for (j, n) in [(j, first), (0, n - first)] {
+            let end = j + n;
+            let mut one = |j: usize| {
+                let v = get(self.base, j) as u32;
+                m = [m[0].min(v), m[1].max(v), m[2] + v];
+            };
+            let mut j = j;
+            while j < end && j & 3 != 0 {
+                one(j);
+                j += 1;
+            }
+            let g = (end - j) / 4;
+            for k in j + 4 * g..end {
+                one(k);
+            }
+            // SAFETY: the groups are inside the ring (+ 3 bytes of slack).
+            unsafe { arm::scan10(self.base.add(j / 4 * 5), g, &mut m) };
+        }
+        (m[0] as u16, m[1] as u16, m[2])
+    }
+
+    /// The first code across level `l` after one beyond the hysteresis band
+    /// (`l` -+ 2) on the far side. A chunk that neither arms nor crosses is
+    /// skipped by its range.
+    #[inline(never)]
+    pub fn edge(&self, l: i32, rising: bool) -> Option<usize> {
+        let mut armed = false;
+        let mut buf = [0u16; CHUNK];
+        let mut i = 0;
+        while i < self.len {
+            let n = (self.len - i).min(CHUNK);
+            let (lo, hi) = self.min_max(i, i + n);
+            let (lo, hi) = (lo as i32, hi as i32);
+            let (arms, crosses) = if rising { (lo < l - 2, hi > l) } else { (hi > l + 2, lo < l) };
+            if crosses && (armed || arms) {
+                self.read(i, &mut buf[..n]);
+                for (k, &v) in buf[..n].iter().enumerate() {
+                    let v = v as i32;
+                    if if rising { v < l - 2 } else { v > l + 2 } {
+                        armed = true;
+                    } else if armed && if rising { v > l } else { v < l } {
+                        return Some(i + k);
+                    }
+                }
+            } else {
+                armed |= arms;
+            }
+            i += n;
+        }
+        None
     }
 
     /// Smallest and largest code of a .. b ((u16::MAX, 0) when empty).
@@ -412,6 +440,47 @@ mod tests {
         assert_eq!(c.at(3), get(p, 63));
         assert_eq!(c.at(4), get(p, 0));
         assert_eq!(c.sub(2, 6).at(2), get(p, 0));
+    }
+
+    #[test]
+    fn edge_matches_per_code() {
+        let cap = 1003;
+        let mut seed = 1u32;
+        let mut rnd = move || {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            seed >> 16
+        };
+        let (mut some, mut none) = (0, 0);
+        for round in 0..4000 {
+            // Slow waves, steps and noise around the level.
+            let (amp, per, noise) = (rnd() % 300, 8 + rnd() % 900, 1 + rnd() % 9);
+            let mut buf = std::vec![0u16; cap + 4];
+            let p = buf.as_mut_ptr() as *mut u8;
+            for i in 0..cap {
+                let ph = i as u32 % per;
+                let v = 512 - amp / 2 + if round % 2 == 0 { (ph * 2 / per) * amp } else { ph * amp / per } + rnd() % noise;
+                set(p, i, v.min(1023) as u16);
+            }
+            let (off, len) = (rnd() as usize % cap, rnd() as usize % (cap + 1));
+            let c = Codes::new(p, off, len, cap);
+            let l = 512 + (rnd() % 160) as i32 - 80;
+            for rising in [true, false] {
+                let mut armed = false;
+                let mut want = None;
+                for i in 0..len {
+                    let v = c.at(i) as i32;
+                    if if rising { v < l - 2 } else { v > l + 2 } {
+                        armed = true;
+                    } else if armed && if rising { v > l } else { v < l } {
+                        want = Some(i);
+                        break;
+                    }
+                }
+                assert_eq!(c.edge(l, rising), want, "round {round} l {l} rising {rising}");
+                if want.is_some() { some += 1 } else { none += 1 }
+            }
+        }
+        assert!(some > 500 && none > 500, "{some} / {none}");
     }
 
     #[test]

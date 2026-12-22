@@ -1935,8 +1935,8 @@ fn fast(a: &[String], img: &mut Img) {
                 if i >= n {
                     break;
                 }
-                let t = (i as f64 + 1.0) * p + ((i * 7919) % 5) as f64 - 2.0;
-                let raw = (90_000.0 * (i as f64 * 0.013).sin()) as i32 + ((i * 2654435761u32) >> 28) as i32;
+                let t = (i as f64 + 1.0) * p + ((i % 5 * 4) % 5) as f64 - 2.0;
+                let raw = (90_000.0 * (i as f64 * 0.013).sin()) as i32 + (i.wrapping_mul(2654435761) >> 28) as i32;
                 if ring.len() < 2048 {
                     ring.push_back((t as u64 as u32, raw));
                 } else {
