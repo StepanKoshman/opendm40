@@ -31,6 +31,8 @@ pub mod log;
 #[path = "ui_stat.rs"]
 mod stat;
 pub use stat::stat_rect;
+#[cfg(test)]
+pub use stat::STAT_TXT_MAX;
 
 
 // ---- colours (RGB565, spec sec. 0) ----

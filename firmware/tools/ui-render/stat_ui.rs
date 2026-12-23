@@ -1,7 +1,8 @@
 //! The statistics boxes on the graph (src/ui_stat.rs): random steps of
 //! traces, phosphor, cursors, tabs and values with every box shown; after
 //! each step the screen updated from the last one equals a fresh draw
-//! (only what changed under a box is painted, not the box).
+//! (only what changed under a box is painted, not the box). The widest
+//! texts of every item fit a box.
 use super::*;
 use scope_ui::NCOL;
 
@@ -38,7 +39,35 @@ fn trace(r: &mut Rng, h: i16) -> [(i16, i16); NCOL] {
     out
 }
 
+/// Every item's texts over its range fit a box (`TXT_MAX`).
+fn widths(ck: &mut Checker) {
+    let mut max = (0, String::new());
+    for id in 0..crate::scope_meas::N as u8 {
+        for e in -7..7 {
+            for k in 1..200 {
+                let v = (if k & 1 == 0 { 1.0f32 } else { -1.0 }) * k as f32 * 0.0505 * 10f32.powi(e);
+                let mut b = [0u8; 24];
+                let t = crate::scope_meas::format_unit(&mut b, id, v, k & 2 == 0);
+                let lim = [("%", 100.0), ("deg", 180.0), ("dB", 180.0), ("s", 1e3), ("V", 9.9e5), ("A", 9.9e5)];
+                if lim.iter().any(|&(u, m)| t.ends_with(u) && v.abs() > m) {
+                    continue;
+                }
+                let t = format!("Max {}", t.split(':').nth(1).unwrap_or(""));
+                let w = stockfont::text_width(stockfont::SC_F12, &t, 0);
+                if w > max.0 {
+                    max = (w, t);
+                }
+            }
+        }
+    }
+    println!("stat: widest text {} px ({:?})", max.0, max.1);
+    if max.0 > scope_ui::STAT_TXT_MAX {
+        ck.fail("stat/widths", format!("{:?} is {} px wide, a box holds {}", max.1, max.0, scope_ui::STAT_TXT_MAX));
+    }
+}
+
 pub fn run(ck: &mut Checker, out: &str) {
+    widths(ck);
     let base = &stock::scenes()[0];
     for v in 0..8u32 {
         let (wide, combined, dpo) = (v & 1 != 0, v & 2 != 0, (v >> 2) as u8);

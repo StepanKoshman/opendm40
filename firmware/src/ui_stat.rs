@@ -17,6 +17,9 @@ const Y: i16 = 300 - 62;
 const H: i16 = 60;
 /// Rows of a text line.
 const LH: i16 = 15;
+/// The widest text a box holds (the narrowest box: 94 px).
+#[cfg(test)]
+pub const STAT_TXT_MAX: i16 = 94 - 4;
 /// The graph's opacity under a box (of 255).
 const DIM: u8 = 110;
 /// Whole text lines painted in one call at most (~0.5 ms each); the rest
@@ -190,7 +193,8 @@ pub(super) fn paint_all(g: &Graph) {
 #[inline(never)]
 fn line(look: &Look, r: Rect, j: i16, txt: &str, whole: bool, u: &[u8; NCOL]) {
     let y0 = r.y + LH * j;
-    let ink = Ink::new(sf::SC_F12, rect(r.x + 4, y0 + 2, r.w - 8, 13), txt, 1, 0);
+    // 2 px in: the widest texts ("Max -0.01deg", 90 px) clear the ring.
+    let ink = Ink::new(sf::SC_F12, rect(r.x + 2, y0 + 2, r.w - 4, 13), txt, 1, 0);
     // The pixel of a column: the text, the ring in the bar's frame colour,
     // the graph dimmed to ~40 %; outside the round corners as it is.
     let px = |c: &Option<Col>, edge: bool, x: i16, y: i16| -> (Color, u16) {

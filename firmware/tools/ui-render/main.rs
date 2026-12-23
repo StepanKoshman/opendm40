@@ -1246,6 +1246,7 @@ fn main() {
     if std::env::args().nth(2).as_deref() == Some("--stat") {
         let mut ck = Checker { cases: 0, violations: 0, seen: Default::default() };
         stat_ui::run(&mut ck, &out);
+        ck.clips("stat");
         for (msg, (n, scene)) in &ck.seen {
             println!("{n:6} x  {msg}   [first: {scene}]");
         }
