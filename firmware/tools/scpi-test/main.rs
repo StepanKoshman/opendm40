@@ -24,6 +24,16 @@ mod hy3131_tables;
 mod dbgsrc;
 
 // DBG:MUX, the overlay and the fault record: not in the host build.
+mod idle {
+    pub struct Idle {
+        pub on: bool,
+    }
+    static mut S: Idle = Idle { on: true };
+    pub fn st() -> &'static mut Idle {
+        unsafe { &mut *core::ptr::addr_of_mut!(S) }
+    }
+    pub fn put(_: &mut crate::scpi::Scpi) {}
+}
 mod muxprobe {
     pub fn probe(_s: &mut crate::scpi::Scpi) {}
     pub fn set(_: &[u8]) {}
