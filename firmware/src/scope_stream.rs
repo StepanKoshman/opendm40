@@ -95,7 +95,7 @@ impl Scope {
     /// busy-wait), false = not this pass. Auto past its timeout, no
     /// generator, a level outside its swing: start at once (untriggered).
     pub(super) fn gen_ready(&mut self, now: u64) -> bool {
-        let fs = TB[self.s.tb].0;
+        let fs = tbr(self.s.tb).0;
         if !self.gen_src() || fs <= STREAM_FS || self.roll_ok() {
             return true;
         }

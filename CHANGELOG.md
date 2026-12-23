@@ -72,6 +72,12 @@ section named after the tag as the release notes; how to cut a release:
   use only the NTC (in every function, no pauses for the chip's sensor);
   without it nothing changes. `DBG:NTC?` shows the raw values.
 
+- **Scope: 66.7 MS/s up to 20 µs/div, to try** (owner): `DBG:ADC:RATE 66`,
+  off after a restart. The converter is rated 50 MS/s; the processor keeps
+  its 200 MHz. `DBG:ADC:SCAN? 66` with the generator's 50 kHz sine at the
+  input counts the wrong samples of every clock timing and puts the best
+  one in force.
+
 ### Changed
 
 - **Faster on the Cortex-M4** (owner): the few loops that took half of the

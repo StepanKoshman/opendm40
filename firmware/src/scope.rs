@@ -25,6 +25,8 @@ mod scope_level;
 mod scope_hw;
 #[path = "scope_fast.rs"]
 pub mod scope_fast;
+#[path = "adcscan.rs"]
+pub mod adcscan;
 #[path = "scope_stream.rs"]
 mod scope_stream;
 #[path = "scope_wave.rs"]
@@ -196,7 +198,7 @@ fn lin_len(fs: u32) -> usize {
 /// instead (recmem::PRE); the stream path (fs <= STREAM_FS: sample 0 read
 /// 400 ns or more after the start) showed none.
 const HEAD_HW: usize = 2;
-const _: () = assert!(crate::dlog::scope_stale_head(50_000_000) <= PRE);
+const _: () = assert!(crate::dlog::scope_stale_head(66_666_667) <= PRE);
 
 #[inline(always)]
 fn base() -> *mut u8 {
@@ -248,7 +250,9 @@ fn ring_at(i: usize, n: u64) -> u16 {
 static mut LATCH: [u32; 2] = [0; 2];
 
 /// Hardware timer setups (flash 0x08049a54): fs, tim1 psc, tim1 arr, ccr4.
-const HW: [(u32, u32, u32, u32); 31] = [
+/// (Above 50 MS/s the last one is adcscan.rs's.)
+const HW: [(u32, u32, u32, u32); 32] = [
+    (66_666_667, 0, 2, 0),
     (50_000_000, 0, 3, 2),
     (25_000_000, 0, 7, 4),
     (12_500_000, 0, 15, 8),
@@ -323,6 +327,27 @@ const TB: [(u32, u32, u32, u32); 30] = [
     (125, 125, 2, 1),
     (50, 125, 2, 1),
 ];
+/// TB_MIN .. at 66.7 MS/s (adcscan.rs `on`), up to 20 us/div: at 50 us/div
+/// a screen and its trigger window would not fit the phosphor's record.
+const TB66: [(u32, u32, u32, u32); 8] = [
+    (66_666_667, 1, 1, 6),
+    (66_666_667, 1, 1, 3),
+    (66_666_667, 5, 3, 2),
+    (66_666_667, 5, 3, 1),
+    (66_666_667, 10, 3, 1),
+    (66_666_667, 25, 3, 1),
+    (66_666_667, 50, 3, 1),
+    (66_666_667, 100, 3, 1),
+];
+
+/// The entry of timebase `i` in force.
+fn tbr(i: usize) -> (u32, u32, u32, u32) {
+    match i.checked_sub(TB_MIN).and_then(|k| TB66.get(k)) {
+        Some(t) if adcscan::on() => *t,
+        _ => TB[i.min(TB.len() - 1)],
+    }
+}
+
 /// User timebase range. Stock `SCOPE_TB_USER_MIN`/`MAX` = 3..29 (100 ns/div ..
 /// 50 s/div, `scope_gen_ui_v2_6.h:522`/`523`; label list `scope_sdiv[30]`
 /// `:494`). opendm40 now matches the full range: 3..29. In YT (non-roll) mode the
@@ -343,7 +368,7 @@ pub const ZOOM_MIN: u32 = 16;
 /// One screen at timebase `tb` spans at least `n` samples of a record taken
 /// at `fs` (exact, in integers; `Scope::zoom_screen` is the rounded window).
 pub fn zoom_holds(tb: usize, fs: u32, n: u32) -> bool {
-    let (fs_tb, num, den, ppp) = TB[tb.min(TB.len() - 1)];
+    let (fs_tb, num, den, ppp) = tbr(tb);
     let screen = (num * COLS as u32 / den / ppp).max(2) as u64;
     screen * fs as u64 >= n as u64 * fs_tb.max(1) as u64
 }
@@ -774,7 +799,7 @@ pub const fn wave_fs_for(tb: usize) -> u32 {
 /// The sample rate (S/s) timebase `tb` gives: MCX, or the Wave view's
 /// stream (`wave`); `Scope::sample_rate` (ACQ:SRAT?) at that timebase.
 pub fn tb_rate(tb: usize, wave: bool) -> u32 {
-    if wave { wave_real_fs(wave_fs_for(tb)) } else { TB[tb].0 }
+    if wave { wave_real_fs(wave_fs_for(tb)) } else { tbr(tb).0 }
 }
 
 /// The sample rate a wave frame's measurements, FFT and CSV use for the
@@ -1274,7 +1299,7 @@ impl Scope {
         let ccr = 8800.0 + (code_t - o1) * (11636.0 - 8800.0) / (o0 - o1);
         let ccr = if ccr.is_finite() && ccr > 0.0 { (ccr + 0.5).fmin(20000.0) as u32 } else { 0 };
         unsafe { w32(TIM3 + 0x3C, ccr) };
-        let (_, num, den, ppp) = TB[s.tb];
+        let (_, num, den, ppp) = tbr(s.tb);
         self.screen = ((num * COLS as u32 / den / ppp) as usize).max(2);
         // Every linear record is the full CAP: the trigger is searched over all
         // positions that keep a full screen around it (finish), CAP - screen
@@ -1403,7 +1428,7 @@ impl Scope {
 
     #[inline(never)] // size
     pub fn sample_rate(&self) -> u32 {
-        if self.wave { wave_real_fs(wv().fs) } else { TB[self.s.tb].0 }
+        if self.wave { wave_real_fs(wv().fs) } else { tbr(self.s.tb).0 }
     }
 
     /// Zoom anchor of the stored record (sample index at the screen centre),
@@ -1885,7 +1910,7 @@ impl Scope {
     /// Saturates at u32::MAX samples (zooming a 50 MS/s record out to 50 s/div
     /// asks for ~2.5e10); zoom_frame works in u64 with any value.
     fn zoom_screen(&self, tb: usize) -> u64 {
-        let (fs_tb, num, den, ppp) = TB[tb];
+        let (fs_tb, num, den, ppp) = tbr(tb);
         let screen = (num * COLS as u32 / den / ppp).max(2) as u64;
         (screen * self.stored_fs as u64 / fs_tb.max(1) as u64).clamp(2, u32::MAX as u64)
     }

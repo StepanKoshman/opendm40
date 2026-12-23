@@ -17,9 +17,9 @@
 use core::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 
 /// Slots in front of the record for the samples a linear record discards
-/// (dlog::scope_stale_head, at most 21 at 50 MS/s): the DMA starts at
+/// (dlog::scope_stale_head, at most 28 at 66.7 MS/s): the DMA starts at
 /// pre[PRE - k], so the record's sample 0 lands at buf[0].
-pub const PRE: usize = 24;
+pub const PRE: usize = 28;
 /// The record's own part. Debug builds with RAM-hungry features (dbg-touch
 /// 1.9 KB, acdc-trace 1.8 KB, acdc-meth 0.5 KB) give up 1 K samples each.
 pub const CAP: usize = (47
@@ -44,7 +44,7 @@ pub const RING_AT: usize = STORE_AT + STORE_N;
 pub const ALL: usize = RING_AT + RING_B / 2;
 const _: () = assert!(CAP % 4 == 0 && XTRA % 4 == 0 && PRE % 2 == 0);
 
-/// `buf` is word-aligned (PRE * 2 = 48 bytes) for pack10 / cring word
+/// `buf` is word-aligned (PRE * 2 = 56 bytes) for pack10 / cring word
 /// access, and so is each part.
 #[repr(C, align(4))]
 pub struct Mem {

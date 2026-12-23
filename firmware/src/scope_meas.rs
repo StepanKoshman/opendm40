@@ -153,7 +153,7 @@ fn libm_round(x: f32) -> f32 {
     if x >= 0.0 { (x + 0.5) as i32 as f32 } else { -((-x + 0.5) as i32 as f32) }
 }
 
-fn sqrt(x: f32) -> f32 {
+pub fn sqrt(x: f32) -> f32 {
     if x <= 0.0 {
         return 0.0;
     }

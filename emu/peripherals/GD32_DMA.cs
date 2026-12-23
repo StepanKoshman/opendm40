@@ -242,7 +242,9 @@ namespace Antmicro.Renode.Peripherals.DMA
                 var psize = 1 << (int)((cr >> 11) & 3);
                 var msize = 1 << (int)((cr >> 13) & 3);
                 var minc = (cr & (1 << 10)) != 0;
-                if(psize != 2 || msize != 2 || !minc || Dir != 0)
+                // Words on the memory side: the FIFO joins two halfwords (its
+                // up to 8 samples still on their way are not modelled).
+                if(psize != 2 || (msize != 2 && msize != 4) || !minc || Dir != 0)
                 {
                     var k = 0;
                     for(; k < n && enabled; k++)

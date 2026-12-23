@@ -710,6 +710,11 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///                           laps,worst (scope_fast.rs: long records the DMA
 ///                           lapped, the packing's worst use of its time, %)
 ///   DBG:HWTRIG:STAT:RESET   clear the statistics
+///   DBG:ADC:RATE 50|66[,<duty>,<tick>,<fifo>]   the sample rate up to
+///                           20 us/div (adcscan.rs; not kept over a restart),
+///                           DBG:ADC:RATE? -> <MS/s>,<duty>,<tick>,<fifo>
+///   DBG:ADC:SCAN? 50|66|100   try every timing with a smooth signal at the
+///                           input: `Scope::adc_scan`
 ///   DBG:LCD? x,y,w,h,n      n raw GRAM words after RAMRD (#4 block)
 ///   DBG:TE?                 panel TE probe (lcd.rs te_probe, ~0.3 s)
 ///   DBG:NTC?                external NTC: detected, PA3 sum, VDD counts, C
@@ -1128,6 +1133,9 @@ pub enum Cmd {
     DbgSentPrec(Option<u16>),
     /// DBG:HWTRIG...: 0 query, 1 ENABLE (bool), 2 CAL?, 3 STAT?, 4 STAT:RESET.
     DbgHwTrig(u8, bool),
+    /// DBG:ADC...: 0 RATE?, 1 RATE (MS/s, duty << 8 | tick << 4 | fifo, 0:
+    /// the timing stays), 2 SCAN? (MS/s).
+    DbgAdc(u8, u32, u32),
     /// Power meter (dmm::pw): CONF:POW, FETC:POW:ALL?, [SENS:]POW:..., DBG:POW:...
     Pow(Pow),
     /// FETCh:BURDen?: burden voltage of the latest A-function reading (doc 3.15).
@@ -2613,6 +2621,30 @@ impl Scpi {
                     match c {
                         Some(c) => out = Out::Instr(c),
                         None => self.err_arg(no_arg, "Undefined header"),
+                    }
+                }
+                // The scope's converter above 50 MS/s (adcscan.rs).
+                _ if p0 == b"DBG" && parts.get(1) == Some(&&b"ADC"[..]) && parts.len() == 3 => {
+                    let mut it = trim(arg).split(|&b| b == b',').map(|a| parse_num(trim(a)));
+                    let r = it.next().flatten().unwrap_or(0.0) as u32;
+                    let mut t = [0u32; 3];
+                    let mut n = 0;
+                    for v in it {
+                        if n < 3 {
+                            t[n] = v.map_or(9, |x| x as u32);
+                        }
+                        n += 1;
+                    }
+                    let c = match (parts[2], query, r) {
+                        (b"RATE", true, _) => Some(Cmd::DbgAdc(0, 0, 0)),
+                        (b"RATE", false, 50 | 66) if n == 0 => Some(Cmd::DbgAdc(1, r, 0)),
+                        (b"RATE", false, 50 | 66) if n == 3 && matches!(t, [1..=2, 0..=2, 0..=1]) => Some(Cmd::DbgAdc(1, r, t[0] << 8 | t[1] << 4 | t[2])),
+                        (b"SCAN", true, 50 | 66 | 100) if n == 0 && crate::ovl::ok() => Some(Cmd::DbgAdc(2, r, 0)),
+                        _ => None,
+                    };
+                    match c {
+                        Some(c) => out = Out::Instr(c),
+                        None => self.err_arg(no_arg, "Illegal parameter value"),
                     }
                 }
                 // HY3131 bus self-test (src/hyspi.rs, main.rs).

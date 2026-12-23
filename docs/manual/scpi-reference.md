@@ -951,6 +951,9 @@ unless shown otherwise.
 | `DBG:HWTRIG:CAL?` | | Calibration result or the error name | USB |
 | `DBG:HWTRIG:STAT?` | | `<hits>,<misses>,<last>,<min>,<max>,<mean>,<laps>,<worst>`: the last two are the long record's packing: captures it was too late for, its worst use of the time it has (%) | USB |
 | `DBG:HWTRIG:STAT:RESET` | | Clears the statistics. | USB |
+| `DBG:ADC:RATE` | `50` or `66`, or `66,<duty>,<tick>,<fifo>` | The sample rate up to 20 µs/div: 50 MS/s, or 66.7 (above the converter's rating) with the clock 1 or 2 ticks high, the read in tick 0 .. 2, the DMA's FIFO 0 or 1. Not kept over a restart. | USB |
+| `DBG:ADC:RATE?` | | `<50 or 66>,<duty>,<tick>,<fifo>` | USB |
+| `DBG:ADC:SCAN?` | `50`, `66` or `100` | Tries every timing at that rate; needs a smooth signal at the scope input (the generator's 50 kHz sine). The first field is the best clean setting (`<duty><tick><fifo>`, at 66 put in force; `-`: none), then per setting `;<duty><tick><fifo>:<wrong>,<max>,<noise>/<the same with the memory busy>`: wrong samples of 512 000, the largest distance (codes) and the RMS (codes x 100) of a sample from the middle of its neighbours. Needs the overlay. Blocks up to 2 s. | USB |
 | `DBG:GENTRIG:LAG[?]` | ns the generator's output reaches CH1 later than its timers say (GEN trigger and trace; not kept) | `+1.850000E+02` (37 ticks of 5 ns) | USB |
 | `DBG:GENTRIG:STAT?` | | `<readings>,<failed>,<last window>,<failed window>`: the generator phase readings for the GEN trigger and trace (failed = no consistent reading; the windows in CPU cycles: the last reading's, the narrowest try of the last failure) | USB |
 | `DBG:CH2:LAG[?]` | us the DMM CH2's conversion is older than its stamp (CH2 against CH1; not kept) | `+0.000000E+00` | USB |

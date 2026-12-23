@@ -279,8 +279,8 @@ impl Scope {
 
     #[inline(never)] // size
     pub(super) fn start(&mut self) {
-        let fs = TB[self.s.tb].0;
-        let (_, psc, arr, ccr4) = *HW.iter().find(|h| h.0 == fs).unwrap_or(&HW[0]);
+        let fs = tbr(self.s.tb).0;
+        let (_, psc, arr, ccr4) = *HW.iter().find(|h| h.0 == fs).unwrap_or(&HW[1]);
         // Slow rates: the DMA fills the staging ring, the polls pack it.
         let pk = fs <= PK_FS;
         // The memory of this record (recmem.rs): a STOP's capture, Single
@@ -313,7 +313,9 @@ impl Scope {
             w32(TIM8 + 0x18, 6 << 4);
             w32(TIM8 + 0x20, 1);
             w32(TIM8 + 0x44, 1 << 15);
+            w32(TIM8 + 0x08, 0);
             w32(TIM1, 0);
+            w32(TIM1 + 0x04, 0);
             w32(TIM1 + 0x28, psc);
             w32(TIM1 + 0x2C, arr);
             w32(TIM1 + 0x40, ccr4);
@@ -321,6 +323,13 @@ impl Scope {
             w32(TIM1 + 0x20, 1 << 12);
             w32(TIM1 + 0x44, 1 << 15);
             w32(TIM1 + 0x0C, 1 << 12);
+            // Above 50 MS/s: the ADC's clock and its read as adcscan.rs found.
+            let over = fs > 50_000_000;
+            let fifo = over && adcscan::timing().fifo;
+            if over {
+                adcscan::clocks(arr + 1, adcscan::timing());
+            }
+            w32(S4 + 0x14, if fifo { adcscan::FCR_FIFO } else { adcscan::FCR_DIRECT });
             w32(TIM1 + 0x14, 1);
             let src = if fs >= 50_000_000 {
                 w32(TIM8 + 0x0C, 0);
@@ -390,7 +399,7 @@ impl Scope {
                 (buf, ringn() as u32, 1 << 8)
             } else {
                 // (The DMA counts to 65 535.)
-                self.rec = self.rec.min(65_532 - PRE);
+                self.rec = self.rec.min(65_532 - PRE) & !1;
                 (buf, (self.rec + self.lin_pre) as u32, 0)
             };
             w32(S4 + 0x0C, buf - 2 * self.lin_pre as u32);
@@ -402,14 +411,15 @@ impl Scope {
             self.st_armed = false;
             self.st_found = None;
             w32(S4 + 0x04, len);
-            w32(S4, (6 << 25) | (3 << 16) | (1 << 13) | (1 << 11) | (1 << 10) | circ | 1);
+            w32(S4, (if fifo { adcscan::CR_FIFO } else { adcscan::CR_DIRECT }) | circ | 1);
             if hw {
                 let code = self.trig_code() as f32;
                 self.hw.prepare(psc, arr, self.hw_post() as u32, code, self.s.rising);
             }
             self.hw_mode = hw;
             self.rec_base = 0;
-            w32(TIM8, 1);
+            // (Above 50 MS/s TIM1's enable starts it.)
+            w32(TIM8, !over as u32);
             // The generator's time at the TIM1 start: sample n is taken at
             // CC4 of TIM1 period n + lin_pre, (ccr4 + (n + lin_pre) (arr + 1))
             // (psc + 1) ticks later (both timers on the 200 MHz clock). An interrupt

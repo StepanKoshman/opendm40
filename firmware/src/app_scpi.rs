@@ -1010,7 +1010,7 @@ impl App {
                     | C::DiagDac
                     | C::DiagPwm
             );
-        if self.scope.wave_on() && matches!(cmd, C::ChScale(Some(_)) | C::ChCoup(Some(_)) | C::DbgHwTrig(..)) {
+        if self.scope.wave_on() && matches!(cmd, C::ChScale(Some(_)) | C::ChCoup(Some(_)) | C::DbgHwTrig(..) | C::DbgAdc(..)) {
             // MCX-only settings (front-end range, coupling, comparator):
             // leave the wave view. Timebase, trigger, RUN / STOP and the
             // queries (:MEAS?, :WAV:DATA?) act on the wave view.
@@ -1259,6 +1259,34 @@ impl App {
                 out.put_bytes(if pb12 { b",PB12=1" } else { b",PB12=0" });
                 Some(())
             }
+            // The converter above 50 MS/s (adcscan.rs); a scope command: its
+            // rail is on.
+            C::DbgAdc(op, r, t) => {
+                use crate::scope::adcscan as adc;
+                if op == 0 {
+                    let t = adc::timing();
+                    crate::put_u32(out, if adc::on() { 66 } else { 50 });
+                    for v in [t.duty, t.tick, t.fifo as u32] {
+                        out.put_bytes(b",");
+                        crate::put_u32(out, v);
+                    }
+                    Some(())
+                } else {
+                    if op == 1 {
+                        adc::set(r == 66, (t != 0).then_some(adc::Timing { duty: t >> 8, tick: t >> 4 & 15, fifo: t & 15 != 0 }));
+                    } else {
+                        self.scope.adc_scan(r, &mut |b, v| {
+                            out.put_bytes(b);
+                            if let Some(v) = v {
+                                crate::put_u32(out, v);
+                            }
+                        });
+                    }
+                    let s = self.scope.s;
+                    self.scope.apply(s, now);
+                    (op == 2).then_some(())
+                }
+            }
             // Comparator trigger (hwtrig.rs, ../docs/history/hwtrig-integration.md H8);
             // a scope command: the scope rail is on for it (calibration).
             C::DbgHwTrig(op, on) => {
@@ -1353,7 +1381,7 @@ impl App {
             // during a 38400 S/s disk session = late 25, max_lat 21.1 us at
             // lat_pc Gen::apply, 29 samples lost in 10 s.
             self.gen_set(g);
-        } else if !matches!(cmd, C::Meas(_) | C::WavData | C::WavPre | C::DbgHwTrig(..) | C::WavPoints(_) | C::WavFormat(_))
+        } else if !matches!(cmd, C::Meas(_) | C::WavData | C::WavPre | C::DbgHwTrig(..) | C::DbgAdc(..) | C::WavPoints(_) | C::WavFormat(_))
             && reply.is_none()
         {
             self.scope_set(sc, now);

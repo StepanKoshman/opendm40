@@ -96,7 +96,10 @@ impl Scope {
             w32(TIM8 + 0x18, 6 << 4);
             w32(TIM8 + 0x20, 1);
             w32(TIM8 + 0x44, 1 << 15);
+            w32(TIM8 + 0x08, 0);
             w32(TIM1, 0);
+            w32(TIM1 + 0x04, 0);
+            w32(S4 + 0x14, adcscan::FCR_DIRECT);
             w32(TIM1 + 0x28, psc);
             w32(TIM1 + 0x2C, arr);
             w32(TIM1 + 0x40, ccr4);
