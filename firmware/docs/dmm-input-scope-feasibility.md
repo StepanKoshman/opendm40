@@ -620,9 +620,10 @@ and the stamps are as regular as the two crystals plus the entry latency.
 
 ### 9.3 Preemption and shared state
 
-- **One interrupt.** NVIC: every line ICER'd and its pending bit cleared at
-  each start, only IRQ 55 enabled; SysTick (SYST_CSR = 0) and PendSV can not
-  fire; faults go to `default_handler` (`b .`) as before: the FWDGT resets.
+- **One interrupt** (and, since 2026-12-22, the hang timer's IRQ 30, never
+  taken in a running firmware: src/guard.rs). NVIC: every line ICER'd and its
+  pending bit cleared at the start-up, IRQ 55 enabled per stream; SysTick (SYST_CSR = 0) and PendSV can not
+  fire; faults go to `default_handler` (src/fault.rs: recorded, reset).
   The ISR never kicks the watchdog: a main loop that stops kicking still
   resets.
 - **What masks the ISR.** Only the ~20 instructions of `stream::stop`.

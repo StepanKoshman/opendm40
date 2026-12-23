@@ -11,8 +11,8 @@ by this repository's MIT license. Ask the author before any further use.
 - Published: 2025-04-25
 - Page: https://mysku.club/blog/aliexpress/103047.html
 - Retrieved: 2026-10-24. The files are the original JPEGs from the page,
-  renamed by content, except [debug-header-annotated.jpg](debug-header-annotated.jpg), a marked-up crop
-  made here (same copyright).
+  renamed by content, except [debug-header-annotated.jpg](debug-header-annotated.jpg) and
+  [ntc-wiring-annotated.jpg](ntc-wiring-annotated.jpg), marked-up crops made here (same copyright).
 
 | File | Original URL | What it shows |
 |---|---|---|
@@ -24,6 +24,7 @@ by this repository's MIT license. Ask the author before any further use.
 | [input-jacks-shunts-fuse-relay.jpg](input-jacks-shunts-fuse-relay.jpg) | https://art.mysku-st.net/uploads/arts/01/56/73/2025/04/24/6d0d95.jpg | DMM input area (under the shield plate): HFD4/3-LS relay, input resistors and varistors, 0.5 ohm "R500" shunt, wire shunt between the jacks, precision resistor, fuse in clips, COM and A/mA/uA jacks, HY3131 shield can |
 | [isolated-supply-vps8504b-lt61.jpg](isolated-supply-vps8504b-lt61.jpg) | https://art.mysku-st.net/uploads/arts/01/56/73/2025/04/24/0bdf36.jpg | Close-up: two VPS8504B transformer drivers under the LT61-1xx transformers, silkscreen TOUCH |
 | [debug-header-annotated.jpg](debug-header-annotated.jpg) | derived from 46e50d.jpg (crop, 1.5x, annotations added in this repo) | The debug header: TX = PA2, RX = PA3, GND, VCC ~3.1 V; SWD row V, D = PA13, C = PA14, G |
+| [ntc-wiring-annotated.jpg](ntc-wiring-annotated.jpg) | derived from 46e50d.jpg (crop, 2x, annotations added in this repo) | Wiring of the external NTC: resistor C (PA14) - RX (PA3), NTC RX - GND; TX (PA2) left free |
 | [relay-hfd4-and-varistor-closeup.jpg](relay-hfd4-and-varistor-closeup.jpg) | https://art.mysku-st.net/uploads/arts/01/56/73/2025/04/24/e5b7e4.jpg | Close-up: HFD4/3-LS relay and a 07D681K varistor (680 V) in the input network |
 
 ## Photos taken for this repository

@@ -13,11 +13,12 @@ section 9). Everything about them below is host-test and emulator evidence.
 Code: [`src/inrush.rs`](../src/inrush.rs) (the detector, the trace, the
 results, the saved records; pure, host-tested),
 [`src/app_inrush.rs`](../src/app_inrush.rs) (open / arm / close, the end of
-a capture, the save glue; region C),
+a capture, the save glue; region D, so the page needs the overlay),
 [`src/app_inrush_live.rs`](../src/app_inrush_live.rs) (the ring drain, the
 live state line, the state queries; region B),
 [`src/ui_inrush.rs`](../src/ui_inrush.rs) (the page),
-[`src/main.rs`](../src/main.rs) (the stream start / stop, the save session),
+[`src/streams.rs`](../src/streams.rs) (the stream start / stop),
+[`src/main.rs`](../src/main.rs) (the save session),
 [`emu/hy3131/inrushtest.py`](../../emu/hy3131/inrushtest.py) (the emulator
 scenario).
 

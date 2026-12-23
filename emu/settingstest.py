@@ -127,7 +127,7 @@ def case_remember(name):
     """Mode Remember ON / OFF across a power-off by the key."""
     print(name, flush=True)
     on = name == 'remember'
-    src = os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin')
+    src = run.DISK_SRC
     disk0 = os.path.join(OUT, '%s-%s-disk0.bin' % (TAG, name))
     disk1 = os.path.join(OUT, '%s-%s-disk1.bin' % (TAG, name))
     shutil.copy(src, disk0)
@@ -199,7 +199,7 @@ def case(name):
     if name in ('remember', 'default'):
         return case_remember(name)
     print(name, flush=True)
-    src = os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin')
+    src = run.DISK_SRC
     disk0 = os.path.join(OUT, '%s-%s-disk0.bin' % (TAG, name))
     disk1 = os.path.join(OUT, '%s-%s-disk1.bin' % (TAG, name))
     shutil.copy(src, disk0)

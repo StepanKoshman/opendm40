@@ -246,6 +246,11 @@ is exposed.
 | [`src/clock.rs`](../src/clock.rs) | `init_core(Src)`: measured stock values, bounded waits, IRC16M fallback, no FLASH_ACR write |
 | [`src/wdt.rs`](../src/wdt.rs) | `start::fwdgt()` (shim); `powered_off()` (end of the app's power-off) |
 | [`src/scpi.rs`](../src/scpi.rs) | `DBG:BOOT?`; `DBG:UPDATE`: zero the marker + reset; `DBG:LOADER` = `DBG:RECOVER`: PA2 entry |
+| [`src/fault.rs`](../src/fault.rs), [`src/guard.rs`](../src/guard.rs) | the fault record and the restart after it; the hang timer, the MPU regions |
+| [`src/host.rs`](../src/host.rs), [`src/streams.rs`](../src/streams.rs) | parts of the main loop: the host's DBG: / LOG: / MMEM: commands and READ? time-outs; the pages' AD2 streams (CH2, Wave, inrush) |
+| [`src/dmm.rs`](../src/dmm.rs) and `dmm_*.rs` | the multimeter: types, `new`, `poll` and what the parts share; settings (`set`), corrections and temperatures (`comp`), protections (`guard`), V / A (`va`), `ohm`, `freq`, `cap`, the tests |
+| [`src/app.rs`](../src/app.rs) and `app_*.rs` | the pages and the main tick; `pages` (whole-page drawing and taps), `input` (gestures, keys), `scpi`, `persist`, `rec` (limits, recording), `keypad`, `alert`; the scope page is scope_page.rs |
+| [`src/arm.rs`](../src/arm.rs) | assembler kernels: memcpy / memset, packed-code scan / pack / unpack, word compare |
 | [`tools/fatren-test/run.sh`](../tools/fatren-test/run.sh) | host tests of fatren, calbackup, fatdir, upload, vdisk and vwrite on mkfs.fat images (fsck.fat + mtools) |
 
 Cargo features ([`Cargo.toml`](../Cargo.toml); the stock fonts are always
@@ -285,6 +290,19 @@ RAM: TCM  0x10000000 .data/.bss, then the stack down from 0x10010000;
      SRAM 0x20000000 .dmabuf (DMA buffers, the scope record, the disk
           buffer arena, the logger ring, ...), then .sram_bss (CPU-only, zeroed)
 ```
+
+### Speed: assembler kernels (2026-12-22)
+
+The image is built for size (opt-level "z"), which costs most in short
+loops: one word per turn, two branches. [`src/arm.rs`](../src/arm.rs) has the
+loops that PC samples ([`emu/pcprof.py`](../../emu/pcprof.py)) showed at the
+top of the scope page: memcpy / memset / memclr (they replace
+compiler_builtins' weak symbols, so all copies use them), the column compare,
+min / max / sum, unpacking and packing of 10-bit codes. Tests: the host
+suites run the plain versions, [`emu/kernelstest.py`](../../emu/kernelstest.py)
+the asm of the built image. Not USUB16 + SEL for min / max: Renode's GE flags
+are wrong; UQSUB16 needs none. Doubles take 0.2 % of the time: not worth
+touching.
 
 ### Memory budget (2026-10-22 rework)
 
@@ -617,7 +635,10 @@ Candidates left (measured or estimated, not done):
 - region B (`.text`, hot) fits below `0x08080000` and leaves >= 8 KiB free
   (`build.sh` ends with a warning banner on stderr below 16 KiB);
 - TCM stack (64 KiB - .data/.bss) >= 42 KiB;
-- SRAM >= 8 KiB free above `.sram_bss`.
+- SRAM >= 512 bytes free above `.sram_bss`; the 8 KiB reserve for new
+  buffers is part of the scope record's memory since 2026-12-23
+  ([ram-budget.md](ram-budget.md#the-scope-record-raw-ring-and-coded-ring),
+  `recmem::XTRA`).
 
 `build.sh` also requires >= 20 KiB between the TCM stack and the static
 worst call path (`tools/stack-depth/stackdepth.py --check 20480`, incl. the
@@ -1362,11 +1383,17 @@ only through an address.
 
 ### Region B audit #11 (2026-11-03, dmm-trigger2)
 
+**Withdrawn the same day.** v0.4.12-sk1, which had this series in it, froze
+after being installed on a meter and then restarted; the 0.4.11-sk1 code
+(PR build 3866cd4, tested on the meter) ran. v0.4.15-S2084 is that code again,
+the series is out of the tree (it stays in git: commits 5d208c6 .. 995ead3),
+and its cause was not found. The text below describes what was tried.
+
 Room for the fork's DMM (CH2) trigger and what comes next, no change in
 function. [`rprof.py`](../tools/region-profile/rprof.py) on 0.4.11-sk1:
 region B 477 KB used (406 KB code, fonts 27 KB, texts 13 KB), region C
 7.2 KB free, so nothing more moves from B to C. New:
-[`inl.py`](../tools/region-profile/inl.py), the inlined copies per function
+`inl.py` (in commit 5448022), the inlined copies per function
 from the DWARF of the debug ELF (the `#[inline(never)]` candidates).
 Each row measured as its own commit's build:
 
@@ -1423,8 +1450,8 @@ named outside wordram.rs. The probe results:
   [persist.rs](../src/persist.rs) into the link. Asserted at 0x40024000 and
   non-empty.
 - `.bkp_bss` follows it; asserted to start at or after the record's end and
-  to end at or below `0x40024FE8` (`persist::BKP_SEQ`: the sequence words,
-  then the boot words; persist.rs asserts the same constant).
+  to end at or below `0x40024F80` (`fault::REC`: the fault record, then
+  `persist::BKP_SEQ`, the sequence words, then the boot words).
 - `.usbhs_bss`, asserted inside the 4 KiB; only `wordram::usbhs_static!`
   places anything there (build.sh).
 
@@ -1446,7 +1473,7 @@ stream ISR's paths:
 | `vdisk::STATE` | 372 | backup | SRAM `.dmabuf` | `init` (C); a few field loads per 512-byte sector in `read_block` / `read_busy` / `read_wait` |
 | `upload::UP` | 368 | backup | `.sram_bss` | per pass `active` flag; the upload is C (`begin`, `data_msg`, `flush`, `end`) |
 | `scope_csv::PLAN` | 264 | backup | SRAM `.dmabuf` | C only (`sp_save_csv`, `screenshot::step`) |
-| `app_touchtest::TT` | 168 | backup | `.sram_bss` | C only (the touch test page) |
+| ~~`app_touchtest::TT`~~ | 168 | backup | `.sram_bss` | removed in 0.4.26 with the touch test page |
 | `prof::P` (`dbg-prof` builds) | 984 | backup | `.sram_bss` | the profiler hooks (debug) |
 
 Proofs:
@@ -1499,8 +1526,7 @@ SRAM was already plain memory, kept over DBG:RESET, zero in a new run.
 the firmware starts, saves a setting, takes a screenshot, records a CSV
 long enough for several commits and a second 4 KiB block, reads its DLG
 and CSV with MMEM:DATA? and compares the CSV with
-[dlog.py](../tools/dlog.py) of the DLG byte for byte, opens the touch test
-page, then DBG:RESET: SETTINGS,BKP with the same record sequence number,
+[dlog.py](../tools/dlog.py) of the DLG byte for byte, then DBG:RESET: SETTINGS,BKP with the same record sequence number,
 the setting kept, and the same steps work again. The byte-written TAIL
 fails it.
 
@@ -1662,10 +1688,33 @@ The letter-number tags (B2, H2, ...) are items of the safety review
 
 8. **Hand over:** write NRML to `BKP_LAST`, then call `native::start`.
 
-**Crash counter** (M1, M4): a diagnostic only (`DBG:BOOT?` `crash_word`).
+**Crash counter** (M1, M4; `DBG:BOOT?` `crash_word`).
 - Every genuine watchdog reset adds 1 and reboots normally (`WDT_RETRY`);
-  no count leads to the loader (removed in 0.4.0, owner 2026-10-29). A
-  panic stops feeding, so it ends in the same watchdog reset.
+  no count leads to the loader (removed in 0.4.0, owner 2026-10-29).
+- **A fault** (2026-12-22, [`src/fault.rs`](../src/fault.rs)): every
+  exception but the stream ISR goes to `default_handler`; the release image
+  has no panic text (`-Cpanic=immediate-abort`), so a panic is a HardFault
+  too. The handler writes the fault record to the backup SRAM and resets
+  with SYSRESETREQ at once; the shim counts it (`FAULT`). From the third
+  crash in a row the handler waits for the watchdog instead (no fast reboot
+  loop) and App::new starts the measurement with its defaults. The record is
+  read with `DBG:FAULT?` and decoded by [`tools/fault.py`](../tools/fault.py)
+  (the symbols: `symbols-b64` in the CI log, from tools/size-report.py). Test
+  of the built image's handler: [`emu/faulttest.py`](../../emu/faulttest.py).
+- **A hang** (2026-12-22, [`src/guard.rs`](../src/guard.rs)): TIM4 counts
+  from the last `wdt::kick`; after 10 s its interrupt (IRQ 30, never taken
+  otherwise) records the place through the same handler and resets
+  (`HANG`). PRIMASK is clear from `guard::init` on, the NVIC has this line
+  at priority 0 and, while it runs, the AD2 stream's at 1. `WDT_RETRY` is
+  left for a hang before `init` or with a stuck clock.
+- **MPU** (guard.rs): no access to 0x00000000..0x07FFFFFF (null pointers),
+  the KiB above .bss read only (stack overflow). A stack overflow may lock
+  the CPU up on the frame it cannot push (Renode's does): the FWDGT resets.
+  All of it on purpose: `DBG:FAULT TEST|HANG|NULL|STACK`,
+  [`emu/faultlivetest.py`](../../emu/faultlivetest.py).
+- **Hardware waits** that had no end are `mmio::wait_eq`: ~5 ms, then a
+  panic, so a recorded fault. A flash erase / program keeps its own time-out
+  (spiflash.rs `wait_ready`).
 - `boot::mark_healthy(now_ms)` clears it once after 60 s of running main
   loop since the boot ([`src/main.rs`](../src/main.rs)), so it shows the
   hangs in a row. Emulator test: [`emu/recoverytest.py`](../../emu/recoverytest.py)
@@ -1676,7 +1725,7 @@ The letter-number tags (B2, H2, ...) are items of the safety review
 
 **Backup-SRAM words** (4 KiB at `0x40024000`; [`src/persist.rs`](../src/persist.rs)
 keeps the settings record from `0x40024000` and two sequence words at
-`0x40024FE8`, below these):
+`0x40024FE8`, below these; the fault record, 25 words, is at `0x40024F80`):
 
 | Address | Use |
 |---|---|
@@ -1916,6 +1965,19 @@ never two live entries with the same name or a live entry on freed clusters.
 
 `fatren-dry-run` only reports.
 
+**The FAT12 disk of the later units** ([`src/fat16conv.rs`](../src/fat16conv.rs),
+before fatren). Units with the BoyaMicro BY25Q128ES come with a
+Windows-made FAT12 volume on the same 16 MiB (2 sectors per cluster, 1-block
+FATs, 2044 clusters), which no opendm40 disk writer takes ("No disk"). On
+the first boot it is made the DM40 FAT16 volume in place: the data blocks
+stay where they are (old cluster c = new clusters 2c-4, 2c-3), only blocks
+0..8 (boot sector, FATs, root) are rewritten, "System Volume Information"
+is dropped, the files are kept. Anything else on it (a subdirectory, a
+broken chain): nothing is written. `DBG:FLASH?` last field: 0 not FAT12,
+1 refused, 2 converted, 3 failed. Host test:
+[`tools/fat16conv-test/run.sh`](../tools/fat16conv-test/run.sh) (optionally
+with a real `SPIFLASH.BIN`).
+
 **Host test:** [`tools/fatren-test/run.sh`](../tools/fatren-test/run.sh). It uses mkfs.fat images in
 the DM40 geometry: 4096 B sectors, 2 FATs, 512 root entries, 4087 clusters.
 - **Rename** (update files are real packed images, `dm40fw.py pack`; the
@@ -1998,7 +2060,8 @@ INQUIRY product `DM40 files`. **Read-only by default** ("Files live",
 [decisions-2026-10-22](../../docs/history/decisions-2026-10-22.md) #6): the WP bit set, every WRITE fails DATA PROTECT
 07/27/00, a change goes out as a UNIT ATTENTION at once. Settings > Other
 "USB disk" = "PC can edit" (or `DBG:VDISK:RO 0`) asks for the writable
-volume: volatile (read-only again at every boot) and in force from the next
+volume: kept over a restart in this fork (persist word 38 bit 29; upstream:
+volatile, read-only again at every boot) and in force from the next
 USB bus reset (a re-plug; a host reads the WP bit when it mounts, so the
 mode never changes under a host); then a WRITE is judged sector by sector
 (`src/vwrite.rs`, "Host writes" below), anything not accepted fails DATA

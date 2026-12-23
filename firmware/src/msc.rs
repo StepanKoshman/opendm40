@@ -318,6 +318,7 @@ type Res = Result<(), TransportError<BulkOnlyError>>;
 impl<'a, B: UsbBus> Msc<'a, B> {
     /// `luns`: 1 (SPI disk) or 2 (+ the information volume); GET MAX LUN
     /// answers `luns - 1`, `poll` takes that many devices.
+    #[inline(never)] // size
     pub fn new(alloc: &'a UsbBusAllocator<B>, io: &'static mut [u8], blk: &'static mut [u8; MAX_BLOCK], luns: u8) -> Self {
         let (p, n) = (io.as_mut_ptr(), io.len());
         let max_lun = luns.clamp(1, MAX_LUNS as u8) - 1;

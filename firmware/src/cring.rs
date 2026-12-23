@@ -181,6 +181,14 @@ pub fn init(base: *mut u8, rb: u32) {
     reset(false);
 }
 
+/// The ring's size from now on; a change empties it.
+pub fn fit(rb: u32) {
+    if r().rb != rb {
+        r().rb = rb;
+        reset(false);
+    }
+}
+
 /// Empty the ring; sample 0 is the next one pushed. `compress`: code the
 /// full blocks.
 pub fn reset(compress: bool) {
@@ -279,7 +287,7 @@ impl Ring {
     /// puts them) and whether the coded bytes stay behind the packed codes
     /// the in-place coder still has to read (`code_block`): bytes(bits up
     /// to j) <= the first byte of j + LA.
-    #[inline(always)]
+    #[inline(never)] // size
     fn plan(&mut self, x: i32) {
         let j = self.hj;
         // Residuals of orders 0..3 (s_pred): x - 512 and the 1st..3rd

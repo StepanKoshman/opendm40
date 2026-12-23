@@ -14,6 +14,7 @@
 //! frames than the lists hold: stopped, the screen's window is decoded
 //! again when a pan / zoom leaves the part kept.
 
+use crate::num::F32Ops;
 use super::*;
 use crate::decode as dc;
 use crate::scope_ui::dec as ud;
@@ -172,6 +173,7 @@ impl App {
         if self.sp.frozen_or_pinch() { 0 } else { ds().gen }
     }
 
+    #[inline(never)] // size
     fn dec_bump() {
         ds().gen = ds().gen.wrapping_add(1).max(1);
     }
@@ -185,7 +187,7 @@ impl App {
         let r0 = self.scope.row_of_code(0.0);
         let slope = (self.scope.row_of_code(1000.0) - r0) / 1000.0;
         let c = (self.scope.row_of_volts(v) - r0) / slope;
-        Some(if c.is_finite() { c.clamp(0.0, 1023.0) as u16 } else { 512 })
+        Some(if c.is_finite() { c.fclamp(0.0, 1023.0) as u16 } else { 512 })
     }
 
     /// The level in use, V (NaN: none).
@@ -245,12 +247,13 @@ impl App {
         if lo > hi || slope == 0.0 {
             return (u16::MAX, 0);
         }
-        let code = |r: i16| ((r as f32 - r0) / slope).clamp(0.0, 1023.0) as u16;
+        let code = |r: i16| ((r as f32 - r0) / slope).fclamp(0.0, 1023.0) as u16;
         let (a, b) = (code(lo), code(hi));
         (a.min(b), a.max(b))
     }
 
     /// The record's number for the cache (0: none).
+    #[inline(never)] // size
     fn dec_rec(&self) -> u32 {
         self.scope.rec_gen.wrapping_add(1).max(1)
     }
@@ -441,6 +444,7 @@ impl App {
     }
 
     /// Drop a decode in progress (the record goes away, settings change).
+    #[inline(never)] // size
     pub(super) fn dec_abort(&mut self) {
         if job().take().is_some() {
             self.scope.hold_restart = false;
@@ -640,7 +644,7 @@ impl App {
                 let v = if s.thr_v.is_finite() { s.thr_v } else { self.dec_manual_start() };
                 let q = v / THR_STEP;
                 let q = if q >= 0.0 { (q + 0.5) as i32 } else { (q - 0.5) as i32 };
-                s.thr_v = ((q + if up { 1 } else { -1 }) as f32 * THR_STEP).clamp(-100.0, 100.0);
+                s.thr_v = ((q + if up { 1 } else { -1 }) as f32 * THR_STEP).fclamp(-100.0, 100.0);
             }
             _ => return,
         }

@@ -132,6 +132,8 @@ mod spiflash {
     }
 }
 
+#[path = "../../src/num.rs"]
+mod num;
 #[path = "../../src/cold.rs"]
 mod cold;
 #[path = "../../src/pack10.rs"]
@@ -152,6 +154,9 @@ mod touch;
 mod gesture;
 #[path = "../../src/fatdir.rs"]
 mod fatdir;
+#[path = "../../src/ovl.rs"]
+#[allow(dead_code)]
+mod ovl;
 #[path = "../../src/upload.rs"]
 #[allow(dead_code)]
 mod upload;
@@ -163,6 +168,9 @@ mod calbackup;
 mod diskbuf;
 #[path = "../../src/screenshot.rs"]
 mod screenshot;
+#[path = "../../src/scope_ref.rs"]
+#[allow(dead_code)]
+mod scope_ref;
 #[path = "../../src/scope_csv.rs"]
 #[allow(dead_code)]
 mod scope_csv;
@@ -173,6 +181,9 @@ mod dlog;
 mod wordram;
 #[path = "../../src/csvlog.rs"]
 mod csvlog;
+#[path = "../../src/recmem.rs"]
+#[allow(dead_code)]
+mod recmem;
 #[path = "../../src/fastenc.rs"]
 #[allow(dead_code)]
 mod fastenc;
@@ -279,7 +290,7 @@ fn dir_order(img: &Img) -> Vec<String> {
     let rootv = entries(None);
     let sub = |n: &str| rootv.iter().find(|e| e[0] != 0xE5 && e[11] & 0x10 != 0 && name(e).0.trim_end_matches('.') == n).map(|e| le16_of(e, 26));
     let mut v = vec![];
-    for dir in [Some(None), sub("LOGS").map(Some), sub("SHOTS").map(Some)].into_iter().flatten() {
+    for dir in [Some(None), sub("LOGS").map(Some), sub("SHOTS").map(Some), sub("SCOPE").map(Some)].into_iter().flatten() {
         let es = match dir {
             None => rootv.clone(),
             Some(c) => entries(Some(c)),
@@ -289,7 +300,7 @@ fn dir_order(img: &Img) -> Vec<String> {
                 continue;
             }
             let (n, ext) = name(&e);
-            if (n.starts_with('S') && ext == "BMP") || (n.starts_with("LOG") && ext == "DLG") {
+            if (n.starts_with('S') && ext == "BMP") || ((n.starts_with("LOG") || n.starts_with("SCOP")) && ext == "DLG") {
                 v.push(n);
             }
         }
@@ -898,7 +909,7 @@ fn lock(imgp: &str, data: &str) -> bool {
 }
 
 fn recording(img: &mut Img, t: &mut dyn FnMut(&str, bool)) {
-    t("csvlog start", csvlog::start("DC V", "V", "AUTO", 1000));
+    t("csvlog start", csvlog::start("DC V", "V", "AUTO", 1000, recmem::Lent(())));
     let mut now = 1000;
     for _ in 0..50 {
         now += 200;

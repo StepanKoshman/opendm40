@@ -112,6 +112,7 @@ impl Rx {
 
     /// Process input from `src` (None = nothing more right now) until the
     /// next event. Bytes not consumed stay in `src`.
+    #[inline(never)] // size
     pub fn next(&mut self, now: u64, src: &mut dyn FnMut() -> Option<u8>) -> Option<Event<'_>> {
         loop {
             let b = if self.rp_i < self.rp_n {
@@ -162,6 +163,7 @@ impl Rx {
         self.fnb = 0;
     }
 
+    #[inline(never)] // size
     fn step(&mut self, b: u8) -> Step {
         match self.st {
             St::Idle => {

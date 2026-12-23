@@ -70,7 +70,7 @@ os.makedirs(OUT, exist_ok=True)
 tag = 'srate-%d-%d' % (A.port, os.getpid())
 log = os.path.join(OUT, '%s.log' % tag)
 disk = os.path.join(OUT, tag + '.disk.bin')
-shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+shutil.copy(run.DISK_SRC, disk)
 cmd = [sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--mips', A.mips, '--app', A.app,
        '--usbip', '0.01', '--usbip-port', str(A.port), '--run-for', '3000', '--name', tag, '--log', log,
        '--disk', disk, '--scope', 'sine,1000,3.0', '--dmm', 'vsrc:0,ac=1.0,f=50']

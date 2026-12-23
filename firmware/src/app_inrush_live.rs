@@ -127,6 +127,16 @@ impl App {
         }
     }
 
+    /// The stream died or could not start (main.rs, after every lost wave
+    /// session too): app_inrush.rs `inrush_gone` when the page has one.
+    #[inline(never)]
+    pub fn inrush_lost(&mut self, clk: &mut Clock, why: &'static str) {
+        let s = inr::ses();
+        if s.on || s.closing {
+            self.inrush_gone(clk, why);
+        }
+    }
+
     /// INR:STATe? / :CONDition? (what a host polls while a capture runs:
     /// region B); the rest in app_inrush.rs `inrush_scpi` (region C).
     /// True: a reply.
@@ -151,7 +161,12 @@ impl App {
                 });
                 true
             }
-            c => self.inrush_scpi(clk, c, out),
+            // (app_inrush.rs is in the overlay, ovl.rs.)
+            c if crate::ovl::ok() => self.inrush_scpi(clk, c, out),
+            _ => {
+                out.set_err("Settings conflict");
+                false
+            }
         }
     }
 }

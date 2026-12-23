@@ -5,6 +5,7 @@
 //! wave view's and the inrush page's requests: their streams take over);
 //! the DMM reading pauses while it runs, as in the wave view.
 
+use crate::num::F32Ops;
 use super::*;
 use crate::scope::WaveScale;
 use crate::scope_ch2;
@@ -31,6 +32,9 @@ pub struct Ch2 {
     /// Vertical position: the zero row - 140 (rows of the 280-row model,
     /// as CH1's `Settings::pos`; the '2' marker, scope_ui::CH2_LEVEL).
     pub pos: i16,
+    /// The next `ch2_lost` starts the stream again at once (a function
+    /// change from the Display tab's V / A), not after 2 s.
+    pub quick: bool,
 }
 
 /// CH2's highest stream rate (S/s): the 38 400 rung at 2 ms/div and
@@ -43,7 +47,7 @@ pub struct Ch2 {
 pub const CH2_MAX_FS: u32 = 38_400;
 
 impl Ch2 {
-    pub const NEW: Ch2 = Ch2 { on: false, live: false, fs: 0, vdiv: 0.0, retry_at: 0, frozen: false, pos: 0 };
+    pub const NEW: Ch2 = Ch2 { on: false, live: false, fs: 0, vdiv: 0.0, retry_at: 0, frozen: false, pos: 0, quick: false };
 }
 
 /// The CH2 V/div label ("1.5V", "200mA").
@@ -132,7 +136,8 @@ impl App {
     /// stopped it on a DMM change, the bus guard): again in 2 s.
     pub fn ch2_lost(&mut self, now: u64) {
         self.ch2.live = false;
-        self.ch2.retry_at = now + 2000;
+        self.ch2.retry_at = if self.ch2.quick { now } else { now + 2000 };
+        self.ch2.quick = false;
     }
 
     /// The stream into the CH2 store (every scope pass and between its
@@ -196,6 +201,53 @@ impl App {
         self.update_rails(clk);
     }
 
+    /// The multimeter's function as CH2's unit (MF > Display V / A): 0 V,
+    /// 1 A, 2 another function (neither shown selected).
+    pub(super) fn ch2_func_idx(&self) -> u8 {
+        match self.dmm.button() {
+            _ if self.dmm.pw.on => 2,
+            Button::Volt => 0,
+            Button::Amp => 1,
+            _ => 2,
+        }
+    }
+
+    /// MF > Display CH2 "V / A" (owner 2026-11-04): the multimeter into the
+    /// V or the A function, in a coupling CH2 can stream (V: DC / AC, not
+    /// AC+DC / AUTO; A: AC A, DC-coupled), so that CH2's unit and the
+    /// multimeter agree. The DMM write stops a running stream (hy3131
+    /// `guard`); it starts again at once on the new row (`ch2_lost`).
+    // Region B, not .cold: the tap comes while CH2's stream runs (the ISR).
+    #[inline(never)]
+    pub(super) fn ch2_func(&mut self, clk: &mut Clock, amps: bool) {
+        let now = clk.now_ms();
+        let why = if self.scope.wave_on() {
+            Some("CH2: not in the Wave view")
+        } else if crate::csvlog::active() {
+            Some("CH2: recording runs")
+        } else if crate::hy3131::streaming() && !self.ch2.live {
+            // The data logger or the inrush capture owns the DMM chip.
+            Some("CH2: data logger running")
+        } else {
+            None
+        };
+        if let Some(t) = why {
+            self.toast(now, t, false);
+            return;
+        }
+        let b = if amps { Button::Amp } else { Button::Volt };
+        if self.dmm.pw.on || self.dmm.button() != b {
+            self.dmm.press(clk, b);
+        }
+        let sub = self.dmm.sub();
+        if sub >= 2 || (amps && sub == 0) {
+            self.dmm.set_sub(clk, amps as u8);
+        }
+        self.ch2.quick = self.ch2.live;
+        self.func_changed();
+        self.last_raw = None;
+    }
+
     /// MF > Display CH2 V/div - / +: the next `scope::wave_steps` value
     /// (screen only: the DMM range stays).
     pub(super) fn ch2_step(&mut self, up: bool, now: u64) {
@@ -234,7 +286,7 @@ impl App {
     /// `run` (main.rs; tools/stack-depth headroom), where CH1's already is.
     #[inline(never)]
     pub(super) fn ch2_meas(&self, f: &scope::Frame) -> crate::scope_meas::Results {
-        let none = crate::scope_meas::Results { v: [f32::NAN; 20] };
+        let none = crate::scope_meas::Results::NONE;
         if !self.ch2.on || self.scope.wave_on() || f.cols.is_some() || f.data.len() < 2 {
             return none;
         }
@@ -245,7 +297,79 @@ impl App {
         let len = f.data.len() as f32 * step as f32;
         let Some((ia, ib)) = st.range_run(&mut st.run(), t0, len) else { return none };
         let (src, v_0, v_k) = st.meas_src(ia, ib);
-        crate::scope_meas::compute_codes(&src, st.fs(), v_0, v_k)
+        crate::scope_meas::compute_codes(&src, st.fs(), v_0, v_k, 1)
+    }
+
+    /// The inter-channel items (scope_meas INTER.., owner 2026-12-18): CH1
+    /// to CH2 into `meas_res.v[20..23]`, CH1 to REF into
+    /// `meas_res2.v[20..23]` (Phase, Delay, Ratio). Each trace's first
+    /// rising crossing of its middle (`scope_meas::edge`, at most ~4000
+    /// samples of a window: a decimated one), from the frame's start.
+    #[inline(never)]
+    pub(super) fn meas_inter(&mut self, f: &scope::Frame) {
+        let sel = &self.meas_sel[..self.meas_n];
+        let (want2, wantr) = (sel.iter().any(|&s| crate::scope_meas::is_inter(s) && !crate::scope_meas::is_ch2(s)), sel.iter().any(|&s| crate::scope_meas::is_inter(s) && crate::scope_meas::is_ch2(s)));
+        let n = f.data.len();
+        if !(want2 || wantr) || n < 8 || f.cols.is_some() || self.scope.wave_on() {
+            return;
+        }
+        let fs = f.fs as f32;
+        let step = (n / 4000).max(1);
+        let (ppa, ia) = crate::scope_meas::edge(n / step, &|i| f.data.at(i * step) as f32);
+        let v_k = (self.scope.volts(1.0) - self.scope.volts(0.0)).abs();
+        let ppa = ppa * v_k;
+        let ta = ia.map(|x| x * step as f32 / fs);
+        let fr = self.meas_res.v[0];
+        let per = if fr > 0.0 { 1.0 / fr } else { f32::NAN };
+        let db = |b: f32| if ppa > 0.0 && b > 0.0 { crate::fft::ln(b / ppa) * 8.685_89 } else { f32::NAN };
+        if want2 && self.ch2.on {
+            if let (Some((t0, tstep)), Some(off)) = (self.scope.rec_time(), self.scope.record().offset_of(&f.data)) {
+                let st = scope_ch2::store();
+                let t0 = t0.wrapping_add((off as f64 * tstep as f64) as u64 as u32);
+                if let Some((a, b)) = st.range_run(&mut st.run(), t0, n as f32 * tstep) {
+                    let (src, _, vk2) = st.meas_src(a, b);
+                    let m = src.len();
+                    let s2 = (m / 4000).max(1);
+                    let (pp, ib) = crate::scope_meas::edge(m / s2, &|i| src.at(i * s2) as f32);
+                    let o = &mut self.meas_res.v[20..23];
+                    crate::scope_meas::inter(ta, ib.map(|x| x * s2 as f32 / st.fs()), per, o);
+                    o[2] = db(pp * vk2.abs());
+                }
+            }
+        }
+        // CH1 to REF: region C, not under the AD2 stream (CH2 on: "--").
+        if wantr && crate::scope_ref::r().ok {
+            if crate::hy3131::streaming() {
+                self.meas_res2.v[20..23].fill(f32::NAN);
+            } else {
+                self.meas_inter_ref(f, ta, per, ppa);
+            }
+        }
+    }
+
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    fn meas_inter_ref(&mut self, f: &scope::Frame, ta: Option<f32>, per: f32, ppa: f32) {
+        let fs = f.fs as f32;
+        let n = f.data.len();
+        let db = |b: f32| if ppa > 0.0 && b > 0.0 { crate::fft::ln(b / ppa) * 8.685_89 } else { f32::NAN };
+        {
+            let r = crate::scope_ref::r();
+            let (_, t0i, _) = self.scope.record_info();
+            if let Some(off) = self.scope.record().offset_of(&f.data) {
+                // The window in REF's points.
+                let ts = (off as f32 - t0i as f32) / fs;
+                let pa = ((ts - r.t0) / r.dt).fmax(0.0) as usize;
+                let pb = (((ts + n as f32 / fs - r.t0) / r.dt).fmax(0.0) as usize).min(r.n as usize);
+                if pb > pa + 4 {
+                    let (pp, ib) = crate::scope_meas::edge(pb - pa, &|i| r.v[pa + i] as f32);
+                    let tb = ib.map(|x| (pa as f32 + x) * r.dt + r.t0 - ts);
+                    let o = &mut self.meas_res2.v[20..23];
+                    crate::scope_meas::inter(ta, tb, per, o);
+                    o[2] = db(pp * r.vk);
+                }
+            }
+        }
     }
 
     /// CH2 rows of a frame (model rows per engine column, 0 V on the
@@ -261,7 +385,7 @@ impl App {
         let st = scope_ch2::store();
         let k = 141.0 / (4.0 * self.ch2.vdiv);
         let z = 140.0 + self.ch2.pos as f32;
-        let row = |v: f32| (z - v * k).clamp(-30000.0, 30000.0) as i16;
+        let row = |v: f32| (z - v * k).fclamp(-30000.0, 30000.0) as i16;
         // Columns left to right (rising times): one anchor search per frame
         // and f32 maths per column (`Store::span_run`).
         let mut run = st.run();
@@ -300,7 +424,7 @@ impl App {
             } else {
                 (i as f32 * kn, (i as f32 + 1.0) * kn)
             };
-            put(i, t0.wrapping_add((a * step) as u32), ((b - a) * step).max(1.0));
+            put(i, t0.wrapping_add((a * step) as u32), ((b - a) * step).fmax(1.0));
         }
     }
 }

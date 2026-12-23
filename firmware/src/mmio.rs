@@ -23,6 +23,25 @@ pub unsafe fn modify32(addr: u32, clear: u32, set: u32) {
     write_volatile(addr as *mut u32, (v & !clear) | set);
 }
 
+/// Polls of `wait_eq` (each at least ~5 cycles: over 5 ms at 200 MHz; what
+/// it waits for takes nanoseconds to a few microseconds).
+const WAIT_POLLS: u32 = 200_000;
+
+/// Wait until `r32(addr) & mask == want`. Hardware that never gets there (a
+/// peripheral's clock or DMA in a state it cannot be in) froze the meter in
+/// an endless loop for the watchdog's 16..20 s; now it is a fault: recorded
+/// with its place (fault.rs) and restarted at once.
+#[inline(always)]
+pub unsafe fn wait_eq(addr: u32, mask: u32, want: u32) {
+    let mut n = WAIT_POLLS;
+    while r32(addr) & mask != want {
+        n -= 1;
+        if n == 0 {
+            panic!();
+        }
+    }
+}
+
 /// Crude busy-wait; not cycle-accurate, only for coarse delays at ~200 MHz.
 #[inline(never)]
 pub fn spin(iters: u32) {

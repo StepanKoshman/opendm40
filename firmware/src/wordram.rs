@@ -34,7 +34,7 @@ impl<const N: usize> WordRam<N> {
         unsafe { (self.0.get() as *const u32).add(i).read_volatile() }
     }
 
-    #[inline(always)]
+    #[inline(never)] // size
     pub fn write(&self, i: usize, v: u32) {
         assert!(i < N);
         unsafe { (self.0.get() as *mut u32).add(i).write_volatile(v) }

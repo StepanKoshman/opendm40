@@ -91,6 +91,7 @@ if A.case == 'fulla' and A.dmm == ap.get_default('dmm'):
     A.dmm = 'isrc:0,ac=0.041,f=50'
 os.environ['USBIP_PORT'] = str(A.port)
 sys.path.insert(0, EMU)
+import run  # noqa: E402
 import usbip_client as uc  # noqa: E402
 
 FAIL = []
@@ -119,7 +120,7 @@ HOOKS = RC and RC.script
 # record): parallel runs share nothing (port + pid in every name).
 DISK = os.path.join(OUT, TAG + '.disk.bin')
 import shutil  # noqa: E402
-shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), DISK)
+shutil.copy(run.DISK_SRC, DISK)
 cmd = [sys.executable, os.path.join(EMU, 'run.py'), 'fwrs', '--mips', A.mips, '--app', A.app,
        '--usbip', '0.01', '--usbip-port', str(A.port), '--run-for', '3000', '--name', TAG,
        '--log', os.path.join(OUT, TAG + '.log'), '--disk', DISK, '--dmm', A.dmm] + (['--script', HOOKS] if HOOKS else [])

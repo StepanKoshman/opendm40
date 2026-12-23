@@ -193,6 +193,7 @@ impl Fft {
     }
 
     /// Drop the job in flight and the result (no spectrum shown).
+    #[inline(never)] // size
     pub fn clear(&mut self) {
         self.phase = Phase::Idle;
         self.bins = 0;
@@ -235,6 +236,7 @@ impl Fft {
 
     /// One bounded slice of the job in flight. True when a new result is
     /// complete (in `db` / `bins` / `bin_hz`).
+    #[inline(never)] // size
     pub fn step(&mut self, w: &mut Work) -> bool {
         match self.phase {
             Phase::Idle => false,

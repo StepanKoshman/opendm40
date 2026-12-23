@@ -172,7 +172,7 @@ def healthy(l, boot, readme, what):
 
 disk = os.path.join(OUT, TAG + '-disk.bin')
 src = os.path.join(OUT, 'disk.bin')
-shutil.copy(src if os.path.exists(src) else os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+shutil.copy(src if os.path.exists(src) else run.DISK_SRC, disk)
 emu = subprocess.Popen([sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--app', A.app, '--usbip', '0.01',
                         '--usbip-port', str(A.port), '--uid', SERIAL, '--run-for', '3000', '--name', TAG, '--disk', disk],
                        cwd=ROOT, stdout=open(os.path.join(OUT, TAG + '.out'), 'w'), stderr=subprocess.STDOUT,

@@ -2,7 +2,7 @@
 // Minimal STM32F4/GD32F4 ADC: software-started single conversions of the
 // channel in SQR3[4:0]; EOC always set, DR = the configured raw value of that
 // channel. Default raw 2730 on every channel = 4.0 V battery via the DM40's
-// "raw * 3.0 / 4096 * 2". SetChannel(ch, raw) / SetVolts(ch, v) to change.
+// "raw * 3.0 / 4096 * 2" (channel 17, the internal reference: 1.20 V). SetChannel(ch, raw) / SetVolts(ch, v) to change.
 // Common registers (ADC_SYNCCTL at +0x304 on GD32) are plain storage.
 //
 using System;
@@ -76,7 +76,8 @@ namespace Antmicro.Renode.Peripherals.Analog
         private uint Raw(int ch)
         {
             uint v;
-            return values.TryGetValue(ch, out v) ? v : Default;
+            // Channel 17: the 1.20 V reference (firmware power.rs vbat_read).
+            return values.TryGetValue(ch, out v) ? v : ch == 17 ? 1638u : Default;
         }
 
         private readonly uint[] regs = new uint[0x100];

@@ -106,7 +106,7 @@ def save_ok(l):
 
 os.makedirs(OUT, exist_ok=True)
 t_auto = 0
-src = os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin')
+src = run.DISK_SRC
 disk0 = os.path.join(OUT, TAG + '-disk0.bin')
 disk1 = os.path.join(OUT, TAG + '-disk1.bin')
 log2 = os.path.join(OUT, TAG + '-2.renode.log')

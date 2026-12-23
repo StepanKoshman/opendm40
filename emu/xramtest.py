@@ -11,13 +11,12 @@ One run:
   1. Before the firmware starts (run.py --script at 0 s), .bkp_bss and the
      USBHS RAM are filled with 0xA5A5A5A5, as stale bytes of an earlier
      image (the backup SRAM keeps them over a reset and an update). The
-     record (0x40024000..), the sequence and boot words (0x40024FE8..) are
+     record (0x40024000..), the fault record, sequence and boot words (0x40024F80..) are
      left as they are.
   2. DBG:BOOT? SETTINGS,DEFAULTS; SYST:ALER:ALAR VOLUME; wait for SAVE,OK.
   3. The buffers in use: a screenshot (DBG:SWIPE D,3: screenshot::JOB), a
      CSV recording of --long seconds (csvlog::TAIL in the USBHS RAM: several
-     commits, more than one 4 KiB block), the touch test page opened and
-     closed (app_touchtest::TT), MMEM:CAT?. The recording's LOGnnn.DLG and
+     commits, more than one 4 KiB block), MMEM:CAT?. The recording's LOGnnn.DLG and
      LOGnnn.CSV are read with MMEM:DATA?: the CSV must equal
      firmware/tools/dlog.py of the DLG byte for byte. dm40.repl maps the
      USBHS RAM as peripherals/WordOnlyRam.cs (a byte store fills the whole
@@ -205,12 +204,6 @@ def use_buffers(l, pre, secs, min_dlg=0):
     n = check_log(l, pre, rows)
     if min_dlg:
         check((n or 0) > min_dlg, '%s: the DLG is %s bytes (> %d: more than one TAIL block)' % (pre, n, min_dlg))
-    l.w('DBG:TOUCH:TEST ON')
-    time.sleep(1)
-    check(l.q('DBG:TOUCH:TEST?') == '1', '%s: touch test page open' % pre)
-    l.w('DBG:TOUCH:TEST OFF')
-    time.sleep(1)
-    check(l.q('DBG:TOUCH:TEST?') == '0', '%s: touch test page closed' % pre)
     e = l.q('SYST:ERR?')
     check(e.startswith('0,'), '%s: SYST:ERR? %s' % (pre, e))
 
@@ -221,13 +214,13 @@ def main():
     rec_end = syms['__bkp_record_end']
     print('.bkp_bss 0x%08X..0x%08X (record ends 0x%08X); .usbhs_bss 0x%08X..0x%08X'
           % (bss[0], bss[1], rec_end, syms['__usbhs_bss_start'], syms['__usbhs_bss_end']), flush=True)
-    check(rec_end <= bss[0] and bss[1] <= 0x40024FE8, 'the linked .bkp_bss is between the record and the sequence words')
+    check(rec_end <= bss[0] and bss[1] <= 0x40024F80, 'the linked .bkp_bss is between the record and the fault record')
     script = os.path.join(OUT, TAG + '.script')
     with open(script, 'w') as f:
         for a in list(range(bss[0], bss[1], 4)) + list(range(0x40060000, 0x40061000, 4)):
             f.write('0 monitor sysbus WriteDoubleWord 0x%08X 0xA5A5A5A5\n' % a)
     disk = os.path.join(OUT, TAG + '-disk.bin')
-    shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+    shutil.copy(run.DISK_SRC, disk)
     log = open(os.path.join(OUT, TAG + '.out'), 'w')
     emu = subprocess.Popen([sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--app', A.app, '--usbip', '0.01',
                             '--usbip-port', str(A.port), '--uid', SERIAL, '--name', TAG, '--disk', disk,

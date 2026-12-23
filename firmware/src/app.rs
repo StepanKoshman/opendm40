@@ -13,6 +13,7 @@
 //! Power key PD6: double click = touch / key lock, click while locked = DMM
 //! sub-mode cycle, hold 1.5 s = power off (see tick()).
 
+use crate::num::F32Ops;
 use crate::clock::Clock;
 use crate::dmm::{self, Button, Dmm, Reading};
 use crate::gen::{self, Gen, Wave};
@@ -34,6 +35,20 @@ mod app_power;
 mod app_wave;
 #[path = "app_press.rs"]
 mod app_press;
+#[path = "app_pages.rs"]
+mod app_pages;
+#[path = "app_rec.rs"]
+mod app_rec;
+#[path = "app_keypad.rs"]
+mod app_keypad;
+#[path = "app_persist.rs"]
+mod app_persist;
+#[path = "app_input.rs"]
+mod app_input;
+#[path = "app_alert.rs"]
+mod app_alert;
+#[path = "app_scpi.rs"]
+mod app_scpi;
 /// The DMM as CH2 of the MCX scope page (the AD2 stream alongside).
 #[path = "app_ch2.rs"]
 mod app_ch2;
@@ -43,9 +58,6 @@ mod app_ch2;
 mod app_inrush;
 #[path = "app_inrush_live.rs"]
 mod app_inrush_live;
-/// The touch test page (region C).
-#[path = "app_touchtest.rs"]
-mod app_touchtest;
 /// The protocol decoder view (region B: it runs while the scope streams).
 #[path = "app_decode.rs"]
 mod app_decode;
@@ -146,6 +158,7 @@ fn usb_ro() -> (bool, bool) {
 /// -> FAST, from the stock's own behaviour (FAST: its 10/s moving reading,
 /// 60000 counts, no extra digit) to the most digits. The chip and Settings
 /// used to go FAST -> SLOW -> MED (the enum order; device check 540e056).
+#[inline(never)] // size
 fn next_rate(r: dmm::Rate) -> dmm::Rate {
     use dmm::Rate;
     match r {
@@ -166,11 +179,25 @@ fn is_page(v: View) -> bool {
             | View::Limits
             | View::Record
             | View::Gallery
-            | View::Help
+            | View::Firmware
+            | View::Tcor
             | View::Inrush
-            | View::TouchTest
             | View::Decode
+            | View::GenMod
     )
+}
+
+/// Settings > Device "Versions": the list (fwlist.rs) with a valid overlay,
+/// else the overlay's state (ovl.rs).
+fn ovl_text() -> &'static str {
+    match crate::ovl::state() {
+        1 => crate::cold_str!("List >"),
+        2 => crate::cold_str!("List > (overlay new)"),
+        3 => crate::cold_str!("missing: full file"),
+        4 => crate::cold_str!("other version"),
+        5 => crate::cold_str!("flash error"),
+        _ => crate::cold_str!("--"),
+    }
 }
 
 /// Keypad targets of the temperature page (after the generator 0..2 / 5
@@ -178,6 +205,14 @@ fn is_page(v: View) -> bool {
 const KP_T_OFFS: u8 = 6;
 const KP_NTC_R25: u8 = 7;
 const KP_NTC_BETA: u8 = 8;
+/// The generator's modulation page (View::GenMod): modulation frequency,
+/// AM depth, FM deviation.
+const KP_MOD_F: u8 = 9;
+const KP_AM_D: u8 = 10;
+const KP_FM_DEV: u8 = 11;
+/// The temperature correction page's keypad: slot KP_TCOR + i (dmm::TC_N:
+/// T0; tcorpage.rs).
+const KP_TCOR: u8 = 40;
 
 /// "10.000" -> "10", "4.700" -> "4.7" (keypad prefill).
 // The Record page's interval list: csvlog's indices, then "Fast".
@@ -242,8 +277,6 @@ pub struct App {
     /// A new NTC user R25 / Beta while that sensor is active: re-enter it
     /// (kp_apply has no clock).
     ntc_reenter: bool,
-    /// Help page shown (UF-29, ui::HELP index).
-    help_page: usize,
     /// Settings > Other "USB disk" as drawn (in force, asked for): a bus reset
     /// that applies the mode repaints the page.
     usb_ro_drawn: (bool, bool),
@@ -311,7 +344,7 @@ pub struct App {
     relay_next: u64,
     /// Scope measurement items: stock ids, `scope_meas::CH2` set for the
     /// DMM channel's.
-    meas_sel: [u8; 4],
+    meas_sel: [u8; crate::scope_meas::MAX_SEL],
     meas_n: usize,
     pub meas_res: crate::scope_meas::Results,
     /// The DMM channel's results (CH2), by stock id as `meas_res`.
@@ -352,6 +385,8 @@ pub struct App {
     hold_shown: u32,
     /// Time of the last tick (ms), for the reading path (AutoHold windows).
     now: u64,
+    /// The second the temperature correction page last showed.
+    status_sec_tcor: u64,
     /// RUN key went down at this time in a DMM view, or AUTO in a function
     /// with ranges (`run_key` 1 / 2), not released yet (long press = AutoHold
     /// toggle / default autorange, see RUN_LONG_MS).
@@ -549,13 +584,14 @@ fn buzzer_init() {
 
 /// Buzzer duty (fraction of the period) at `vol` 0..100 % (stock: duty =
 /// min(v/3, 0.99) * 0.5; 100 % = 0.495, the loudest the stock drives).
+#[inline(never)] // size
 fn buzz_k(vol: u8) -> f32 {
     // `mute` (test builds): every beep and alarm at duty 0.
     if cfg!(feature = "mute") {
         return 0.0;
     }
     let v = vol as f32 / 100.0;
-    (if v < 0.9 { v / 3.0 } else { v.min(0.99) }) * 0.5
+    (if v < 0.9 { v / 3.0 } else { v.fmin(0.99) }) * 0.5
 }
 
 /// Buzzer on/off at `vol` 0..100 %.
@@ -666,7 +702,7 @@ impl App {
         crate::ident::set_model(dmm.model(), Dmm::model_raw());
         dmm.select(clk, 1);
         buzzer_init();
-        let mut a = App {
+        App {
             dmm,
             meter: Meter::new(),
             scope: Scope::new(),
@@ -711,10 +747,10 @@ impl App {
             host_scope: false,
             anti_drop: true,
             relay_next: 0,
-            meas_sel: crate::scope_meas::DEFAULT_SEL,
+            meas_sel: [0, 10, 9, 11, 0],
             meas_n: 4,
-            meas_res: crate::scope_meas::Results { v: [f32::NAN; 20] },
-            meas_res2: crate::scope_meas::Results { v: [f32::NAN; 20] },
+            meas_res: crate::scope_meas::Results::NONE,
+            meas_res2: crate::scope_meas::Results::NONE,
             meas_src2: false,
             roll: true,
             sp: scope_page::Sp::new(),
@@ -731,6 +767,7 @@ impl App {
             beep_seen: 0,
             beep_drawn: 0,
             hold_shown: 0,
+            status_sec_tcor: 0,
             now: 0,
             run_down: None,
             run_key: 1,
@@ -752,7 +789,6 @@ impl App {
             pd6_raw: (false, 0, false),
             beep_until: 0,
             off_warned: 0,
-            help_page: 0,
             usb_ro_drawn: (true, true),
             tp_pressed: None,
             ntc_reenter: false,
@@ -798,7 +834,16 @@ impl App {
             rec_back: View::Limits,
             rec_fast: false,
             fast_req: None,
-        };
+        }
+    }
+
+    /// The start-up after `new`: the kept settings, the generator, the first
+    /// page. On its own: `new` builds the App straight into its static, and
+    /// its temporaries are off the stack here.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    pub fn boot(&mut self, clk: &mut Clock) {
+        let a = self;
         crate::persist::init();
         // The backup SRAM record, or the newer / only copy in the settings
         // file on the SPI disk (setfile.rs; after a power-off the backup
@@ -808,7 +853,9 @@ impl App {
         // (restore).
         if let Some(rec) = crate::setfile::pick(crate::persist::load()) {
             let from_bkp = crate::setfile::info().0 == crate::setfile::From::Bkp;
-            a.restore(&rec, from_bkp && crate::persist::same_session(), clk);
+            // (The third crash in a row: the measurement at its defaults, in
+            // case its settings are what crashes.)
+            a.restore(&rec, from_bkp && crate::persist::same_session() && crate::boot::crashes() < 3, clk);
         }
         backlight(a.backlight);
         let g = a.gen.s;
@@ -820,7 +867,15 @@ impl App {
         if a.sp_on() {
             a.sp_enter(clk.now_ms());
         }
-        a
+        // After a crash: say so (shown with the first page, `toast_later`).
+        let t = match crate::boot::info().map(|i| i.reason) {
+            Some(crate::boot::Reason::Fault) => crate::cold_str!("Restarted: fault, see Device info"),
+            Some(crate::boot::Reason::Hang) => crate::cold_str!("Restarted: hung, see Device info"),
+            Some(crate::boot::Reason::WdtRetry) => crate::cold_str!("Restarted: the firmware hung"),
+            _ => "",
+        };
+        a.toast_later[..t.len()].copy_from_slice(t.as_bytes());
+        a.toast_later_n = t.len() as u8;
     }
 
     fn beep(&mut self, now: u64, ms: u64) {
@@ -872,6 +927,7 @@ impl App {
             self.host_scope = false;
         }
         self.view = v;
+        crate::fault::view(v as u8);
         self.update_rails(clk);
         self.redraw = true;
     }
@@ -900,7 +956,7 @@ impl App {
             View::Inrush => (true, false),
             // The decoder's frame log: the scope input; the DMM as it was.
             View::Decode => (self.scope.dmm_rail(), true),
-            View::Scope | View::Gen | View::Keypad => (false, true),
+            View::Scope | View::Gen | View::GenMod | View::Keypad => (false, true),
             _ => (self.scope.dmm_rail(), self.scope.powered()),
         };
         // A CSV recording (csvlog.rs) keeps the DMM measuring in every view.
@@ -923,362 +979,11 @@ impl App {
         self.update_rails(clk);
     }
 
-    /// What a page draw takes from the app state, before drawing.
-    fn draw_state(&mut self) {
-        self.dmm_view.label = self.t_label();
-        self.dmm_view.ohm_null = self.dmm.ohm_null() > 0.0;
-        self.auto_drawn = if self.dmm.cpl_auto() { self.dmm.shown_mode() } else { 255 };
-        ui::set_cpl_auto(self.dmm.cpl_auto());
-        // The power meter's AC+DC parts layout (doc 3.17): this page only.
-        ui::set_pw_parts(self.view == View::Dmm && self.pw_parts_want());
-        // The range pages' Record button: red while recording.
-        ui::set_rec_on(crate::csvlog::active() || crate::fastlog::active());
-    }
-
-    fn draw_static(&mut self) {
-        self.draw_state();
-        match self.view {
-            View::Dmm => {
-                self.dmm_view.power = self.dmm.pw.on;
-                self.pw_btn_glyph();
-                self.dmm_view.draw_static(self.dmm.button(), self.dmm.shown_mode(), self.dmm.sub() == 2 || self.dmm.pw.on, self.dmm.ohm_var() == 1);
-                self.pw_rng_key = 0;
-                if self.dmm.pw.on {
-                    ui::pw::side_clear(&mut self.dmm_view.pwc);
-                    // A drawn pending page is gone: draw it again.
-                    if self.pw_pending == 2 {
-                        self.pw_pending = 1;
-                    }
-                } else if !self.dmm_view.bar_on {
-                    ui::history(&self.hist, self.hist_n, self.hist_new);
-                }
-                self.hv_shown = 0;
-            }
-            View::DmmScope => {
-                // The stock scope page with the meter strip (scope_page.rs).
-                self.dmm_view.invalidate();
-                self.sp_draw_static();
-                self.hv_shown = 0;
-            }
-            View::Scope => self.sp_draw_static(),
-            View::Gen => ui::gen_static(&self.gen),
-            View::Keypad => {
-                if matches!(self.kp_target, 3 | 4) {
-                    self.limits_page();
-                } else if self.kp_dmm() {
-                    self.with_temp_page(None);
-                } else {
-                    ui::gen_static(&self.gen);
-                }
-                let (title, unit) = self.kp_labels();
-                let n = self.kp_n;
-                let t = core::str::from_utf8(&self.kp_buf[..n]).unwrap_or("");
-                ui::keypad(self.kp_kind(), title, t, unit, self.kp_sel);
-            }
-            View::Limits => self.limits_page(),
-            View::Record => self.record_page(),
-            View::Inrush => self.inrush_page(),
-            View::Decode => self.log_page(),
-            View::Menu => ui::main_menu(ui::view_name(self.combo)),
-            View::Range if self.dmm.hy_mode() == 15 => {
-                self.with_temp_page(None);
-                self.temp_info_tick(true);
-            }
-            View::Range if self.dmm.pw.on => {
-                ui::pw::settings_page(&self.dmm.pw_state());
-                self.pw_status_key = ui::pw::settings_status(&self.dmm.pw, 0, self.pw_help);
-            }
-            View::Range => {
-                let b = self.dmm.button();
-                let sel = self.range_sel();
-                // UF-21: AUTO+ (never steps down to mV) is the recommended V
-                // autorange; warn while the mV-first AUTO is in use.
-                let note = (b == Button::Volt).then(|| {
-                    if self.dmm.mv_auto_warn() { (dmm::MV_AUTO_WARN, true) } else { ("AUTO+ recommended: never steps to mV", false) }
-                });
-                let sub = if b == Button::Ohm { self.dmm.ohm_var() } else { self.dmm.sub() };
-                ui::range_page(b, sel, sub, note);
-                if app_wave::WAVE_BUILD && matches!(b, Button::Volt | Button::Amp) {
-                    ui::wave_button();
-                }
-                if app_wave::WAVE_BUILD && b == Button::Amp {
-                    ui::inrush_button();
-                }
-                if b == Button::Ohm {
-                    ui::ohm_null_button(self.dmm.ohm_null());
-                }
-            }
-            View::Settings => {
-                // Every setting's value text, by id (ui::S_*); the shown
-                // section picks its rows.
-                // FR-05: rate setting and the measured readings/s.
-                let mut rb = [0u8; 16];
-                let rps = ui::rps_text(&mut rb, self.dmm.reading_period_ms());
-                let mut vb = [0u8; 32];
-                let mut n = 0;
-                let applies = self.dmm.rate_applies();
-                for part in [dmm::RATE_NAMES[self.dmm.rate() as usize], if applies { "  " } else { " (n/a here)" }, if applies { rps } else { "" }] {
-                    let k = part.len().min(32 - n);
-                    vb[n..n + k].copy_from_slice(&part.as_bytes()[..k]);
-                    n += k;
-                }
-                let mut ab = [0u8; 16];
-                self.usb_ro_drawn = usb_ro();
-                let mut b = [[0u8; 8]; 2];
-                let pct = |b: &mut [u8; 8], v: u8| -> usize {
-                    let mut t = [0u8; 16];
-                    let s = crate::dmm::format(&mut t, v as f32, 0);
-                    b[..s.len()].copy_from_slice(s.as_bytes());
-                    b[s.len()] = b'%';
-                    s.len() + 1
-                };
-                let [b0, b1] = &mut b;
-                let n0 = pct(b0, self.backlight);
-                let n1 = pct(b1, self.volume);
-                let mut vals = [""; ui::SET_N];
-                vals[ui::S_DIM as usize] = DIM_TXT[self.dim_idx];
-                vals[ui::S_SHUTDOWN as usize] = OFF_TXT[self.off_idx];
-                vals[ui::S_BACKLIGHT as usize] = core::str::from_utf8(&b0[..n0]).unwrap_or("");
-                vals[ui::S_VOLUME as usize] = core::str::from_utf8(&b1[..n1]).unwrap_or("");
-                vals[ui::S_BT as usize] = if self.bt_on { "ON" } else { "OFF" };
-                vals[ui::S_START as usize] = ui::view_name(START[self.start_page]);
-                vals[ui::S_RAILS as usize] = if self.rails_both { "Both always" } else { "Auto (per view)" };
-                vals[ui::S_RATE as usize] = core::str::from_utf8(&vb[..n]).unwrap_or("");
-                vals[ui::S_SMOOTH as usize] = crate::meter::SMOOTH_NAMES[self.meter.smoothing() as usize];
-                vals[ui::S_DMM_ROW as usize] = if self.dmm_view.bar_on { "Bargraph" } else { "History" };
-                vals[ui::S_TEMP_UNIT as usize] = if self.dmm.temp_f() { "\u{2109} (Fahrenheit)" } else { "\u{2103} (Celsius)" };
-                vals[ui::S_SWIPE as usize] = if self.sp.swipes { "Top bar" } else { "Off (stock)" };
-                vals[ui::S_PRESS as usize] = if self.sp.press_fx { "ON" } else { "OFF (stock)" };
-                vals[ui::S_TAP_STEP as usize] = crate::scope_ui::TAP_NAMES[self.sp.tap_mode.min(2) as usize];
-                vals[ui::S_JACK as usize] = alert_mask_name(&mut ab, self.dmm.alert_mask());
-                vals[ui::S_ALARM as usize] = crate::danger::NAMES[self.alarm_mode.min(2) as usize];
-                vals[ui::S_USB as usize] = ui::usb_disk_name(self.usb_ro_drawn.0, self.usb_ro_drawn.1);
-                vals[ui::S_BURDEN as usize] = if self.dmm.burden_show { "ON (A, mA, uA)" } else { "OFF (stock)" };
-                vals[ui::S_ACC as usize] = if self.dmm_view.acc_on { "ON" } else { "OFF" };
-                vals[ui::S_OHM_NEG as usize] = if self.dmm.ohm_neg { "ON" } else { "OFF (stock)" };
-                vals[ui::S_REMEMBER as usize] = if self.mode_remember { "ON" } else { "OFF" };
-                vals[ui::S_CONT as usize] = if self.cont_always { "Always" } else { "With volume" };
-                ui::settings(self.set_tab, &vals);
-            }
-            View::Gallery => crate::gallery::get().draw(),
-            View::Help => ui::help_page(self.help_page),
-            View::TouchTest => self.tt_draw(),
-            View::Device => {
-                // Stock Device/About page (gui_v2_6.h §6): Vendor / Web / Model
-                // / version lines. Only the fields opendm40 can actually source are
-                // shown; stock's "Bluetooth Name:%s" is omitted.
-                let model_name = match self.dmm.model() {
-                    0 => "DM40A",
-                    1 => "DM40B",
-                    2 => "DM40C",
-                    _ => "DM40?",
-                };
-                // Serial number and bootloader / hardware versions from the stock
-                // boot-data block in internal flash (the versions are the BT cmd-02
-                // reply's source, bt.rs): +0x0C serial number, +0x10 bootloader
-                // major (minor 0), +0x11/+0x12 hardware
-                // major/minor, as the stock Device page shows them. The copy made at
-                // start-up (bt::boot_ver): 0x080A4000 is in the slow flash
-                // bank, and a fast-log session may stream meanwhile.
-                let mut snb = [0u8; 8];
-                let sn = fmt_sn(&mut snb, crate::bt::boot_sn());
-                let bd = crate::bt::boot_ver();
-                let mut blb = [0u8; 16];
-                let bl = fmt_ver(&mut blb, bd[0], Some(0));
-                let mut hwb = [0u8; 16];
-                let hw = fmt_ver(&mut hwb, bd[1], Some(bd[2]));
-                // opendm40 firmware version (NOT the stock "Software V2.6").
-                let mut fwb = [0u8; 48];
-                let fw = ui::device_software(&mut fwb);
-                // Order and labels follow the stock §6 line order
-                // (gui_v2_6.h:99: SN / Bootloader / Software / Hardware); "Software"
-                // carries the opendm40 version instead of the stock "V2.6".
-                // MCU die temperature (power.rs, typical constants).
-                let mut tb = [0u8; 24];
-                let mut tn = 0;
-                if self.power.mcu_t.is_finite() {
-                    let mut t = [0u8; 16];
-                    let s = dmm::format(&mut t, self.power.mcu_t, 1);
-                    tb[..s.len()].copy_from_slice(s.as_bytes());
-                    tn = s.len();
-                    tb[tn..tn + 8].copy_from_slice(b" C (MCU)");
-                    tn += 8;
-                }
-                let mcu = if tn > 0 { core::str::from_utf8(&tb[..tn]).unwrap_or("--") } else { "--" };
-                let lines = [
-                    ("Vendor", "Alientek"),
-                    ("Model", model_name),
-                    ("SN", sn),
-                    ("Bootloader", bl),
-                    ("Software", fw),
-                    ("Hardware", hw),
-                    ("Board temp", mcu),
-                ];
-                ui::device_page(&lines);
-            }
-        }
-        self.draw_reading();
-    }
-
     /// The accuracy label's context (doc dmm-accuracy.md): None with
     /// Settings > Multimeter "Accuracy" OFF or REL in force (the manual specifies a
     /// reading, not a difference of two).
     pub(crate) fn acc_ctx(&self) -> Option<ui::Acc> {
         (self.dmm_view.acc_on && !self.meter.rel_active()).then(|| ui::Acc { model: self.dmm.model(), tc: self.dmm.t_sensor() == 0 })
-    }
-
-    /// Repaint the shown DMM reading in the DMM page / the combined view's
-    /// meter strip (only what changed is drawn).
-    fn draw_reading(&mut self) {
-        let Some(r) = self.shown_reading() else { return };
-        let (hold, lim) = (self.meter.hold_state(), self.meter.verdict());
-        match self.view {
-            View::Dmm => {
-                // DBG:PROF? "d.read" (digits + aux rows + labels).
-                crate::prof::enter(crate::prof::DREAD);
-                self.dmm_view.alt = self.strip_alt;
-                self.dmm_view.acc = self.acc_ctx();
-                self.dmm_view.ext_slot = self.dmm.ext_possible();
-                self.dmm_view.reading(&r, hold, lim);
-                crate::prof::exit(crate::prof::DREAD);
-            }
-            View::DmmScope => {
-                let _ = (hold, lim);
-                self.sp_strip();
-            }
-            _ => {}
-        }
-    }
-
-    /// Status block contents (all bars).
-    fn status(&self, now: u64) -> ui::Status {
-        ui::Status {
-            uptime_s: (now / 1000) as u32,
-            bt: self.bt_on && self.power.bt_connected(),
-            usb: self.usb_host,
-            bars: self.power.shown_bars(self.strip_alt),
-            charging: self.power.on_charger(),
-            locked: self.locked,
-            rec: self.meter.stats.rec,
-            csv: crate::csvlog::active(),
-            rec_dim: crate::scope_ui::rec_blink(now),
-            page: View::CYCLE.iter().position(|&v| v == self.view).map_or(255, |i| i as u8),
-        }
-    }
-
-    /// Combined view: open (or keep open) the DMM function band.
-    fn band_open(&mut self, now: u64) {
-        if self.band_until == 0 {
-            self.pw_btn_glyph();
-            ui::set_cpl_auto(self.dmm.cpl_auto());
-            ui::func_band(self.dmm.button(), self.dmm.shown_mode(), self.dmm.sub() == 2, self.dmm.ohm_var() == 1);
-        }
-        self.band_until = now + BAND_MS;
-    }
-
-    /// Close the function band: repaint the panel and the graph under it.
-    fn band_close(&mut self) {
-        if self.band_until == 0 {
-            return;
-        }
-        self.band_until = 0;
-        if self.view == View::DmmScope {
-            self.redraw = true;
-        }
-    }
-
-    /// REL on/off (DMM page REL box, combined-view badge column), with the
-    /// range hold while it is on.
-    fn rel_toggle(&mut self, now: u64) {
-        if self.meter.rel_active() {
-            self.meter.rel_off();
-            self.dmm.hold_range(false);
-            self.beep(now, 300);
-        } else if self.meter.rel_on(self.last_raw.as_ref()) {
-            self.dmm.hold_range(self.dmm.hy_mode() <= 10 || self.dmm.hy_mode() == 14);
-        }
-        self.dmm_view.invalidate();
-        self.chart_dirty = true;
-        self.draw_reading();
-    }
-
-    /// DMM page rate chip tap: the next FR-05 conversion rate, in the same
-    /// order as a tap on the value (`next_rate`: FAST -> MED -> SLOW ->
-    /// FAST). Where the rate changes nothing (AC, Hz, capacitance, ...) a
-    /// low beep and no change: the chip shows "n/a" there.
-    fn rate_cycle(&mut self, now: u64) {
-        if !self.dmm.rate_applies() {
-            self.beep(now, 300);
-            return;
-        }
-        self.dmm.set_rate(next_rate(self.dmm.rate()));
-        self.chart_dirty = true;
-    }
-
-    /// Owner: a tap on the main value switches the resolution, fewer digits
-    /// = faster. The steps are the FR-05 rates, in resolution order
-    /// FAST -> MED -> SLOW -> FAST, with what they really give here (dmm.rs
-    /// FR-05 tables, `rate_period` / `rate_window`): one reading per AD1
-    /// conversion; FAST 60000 counts (DC 10/s); MED / SLOW the steady
-    /// conversions averaged where the range has the +1 digit (600000
-    /// counts, the last digit small). A toast says which (1.5 s;
-    /// ui::rate_toast: the readings/s as the rate chip shows them and the
-    /// averaging window). No rate choice (AC, Hz, cap, temperature, AC+DC):
-    /// low beep + toast.
-    /// The page under a toast is not drawn until it goes (`tick`), so the
-    /// rate chip (the new name, "--/s" until readings at the new rate are
-    /// measured: Dmm::set_rate) and the readout without the old rate's
-    /// extra digit are drawn here, before the toast (device check of
-    /// 0.2.1: the chip said the old rate while the toast said the new one).
-    #[inline(never)] // .cold (link-native.x): a tap
-    fn resolution_cycle(&mut self, now: u64) {
-        if !self.dmm.rate_applies() {
-            self.beep(now, 300);
-            self.toast(now, "Fixed rate in this function", false);
-            return;
-        }
-        let r = next_rate(self.dmm.rate());
-        self.dmm.set_rate(r);
-        self.chart_dirty = true;
-        if self.view == View::Dmm {
-            // The averaging window restarts (no extra digit in FAST, nor
-            // before AVG_FULL conversions at MED / SLOW); a HOLD / AutoHold
-            // capture keeps its value as it is.
-            if let Some(mut rd) = self.shown_reading().filter(|_| matches!(self.meter.hold_state(), 0 | 2)) {
-                rd.main.ext = false;
-                self.dmm_view.ext_slot = self.dmm.ext_possible();
-                self.dmm_view.reading(&rd, self.meter.hold_state(), self.meter.verdict());
-            }
-            ui::rate_chip(&mut self.chart_cache, ui::RateChip { rate: r as u8, period_ms: 0, applies: true });
-        }
-        let (n, ext) = self.dmm.rate_info(r);
-        let mut b = [0u8; 40];
-        let s = ui::rate_toast(&mut b, r as u8, self.dmm.rate_period_ms(r), n, ext);
-        self.toast(now, s, true);
-    }
-
-    /// DMM function button `i` (DMM page row, combined-view band): as the
-    /// stock function bar, a second tap on the current button cycles its
-    /// sub-mode; then the common function-change path (`func_changed`, as
-    /// `select_func`).
-    fn press_func(&mut self, clk: &mut Clock, i: usize) {
-        if Button::ALL[i] == Button::Power {
-            // Active: Dmm::press cycles the coupling (as V / A their DC / AC /
-            // AC+DC). Else the wiring dialog until it was confirmed once (owner: no
-            // nagging; MF > Power Settings > Wiring shows it again).
-            if !self.dmm.pw.on && !self.dmm.pw.wired {
-                // From the combined view's band too: the dialog over the
-                // DMM page (Cancel leaves the DMM page shown).
-                if self.view != View::Dmm {
-                    self.show(View::Dmm, clk);
-                }
-                self.pw_open_entry(clk.now_ms());
-                return;
-            }
-        }
-        self.dmm.press(clk, Button::ALL[i]);
-        self.func_changed();
-        self.last_raw = None;
     }
 
     /// The display unit for limits of the current function: the live
@@ -1303,284 +1008,6 @@ impl App {
         }
     }
 
-    /// View::Limits: AutoHold and the limits of the current function.
-    fn limits_page(&self) {
-        let slot = crate::meter::lim_slot(self.dmm.func_shown());
-        let l = self.meter.lim[slot];
-        let unit = self.lim_unit();
-        let dec = match self.last_raw {
-            Some(r) if r.main.unit == unit => r.main.dec,
-            _ => 3,
-        };
-        let fmt = |b: &mut [u8; 32], v: Option<f32>| -> usize {
-            let Some(v) = v else {
-                b[..2].copy_from_slice(b"--");
-                return 2;
-            };
-            let mut t = [0u8; 16];
-            let s = dmm::format(&mut t, v / crate::meter::unit_scale(unit), dec);
-            let u = kp_unit_text(unit);
-            let mut n = 0;
-            for part in [s.as_bytes(), b" ", u.as_bytes()] {
-                let k = part.len().min(32 - n);
-                b[n..n + k].copy_from_slice(&part[..k]);
-                n += k;
-            }
-            n
-        };
-        let (mut hb, mut lb) = ([0u8; 32], [0u8; 32]);
-        let hn = fmt(&mut hb, l.hi);
-        let ln = fmt(&mut lb, l.lo);
-        let onoff = |b: bool| if b { "ON" } else { "OFF" };
-        let vals: [&str; 9] = [
-            onoff(self.meter.ahold),
-            onoff(l.on),
-            core::str::from_utf8(&hb[..hn]).unwrap_or(""),
-            core::str::from_utf8(&lb[..ln]).unwrap_or(""),
-            "",
-            "",
-            "",
-            onoff(self.meter.lim_beep),
-            ui::REC_INTERVALS[self.rec_ival()],
-        ];
-        let mut t = [0u8; 32];
-        let pre = b"Hold & Limits: ";
-        t[..pre.len()].copy_from_slice(pre);
-        let name = crate::meter::LIM_NAMES[slot].as_bytes();
-        t[pre.len()..pre.len() + name.len()].copy_from_slice(name);
-        let title = core::str::from_utf8(&t[..pre.len() + name.len()]).unwrap_or("");
-        ui::list_page(title, &ui::LIMIT_ROWS, &vals);
-    }
-
-    /// View::Record (decision 2026-10-22 #1): interval / duration of the
-    /// next recording, the free-time estimate from the scan on page entry
-    /// (free bytes x 2 B/row at the interval, or at the measured reading
-    /// period in every-reading mode), Start / Stop.
-    #[inline(never)] // .cold (link-native.x): a page draw
-    fn record_page(&self) {
-        let (ii, di) = crate::csvlog::next();
-        if self.rec_fast {
-            return self.record_page_fast(di);
-        }
-        // On change: at most a row per reading, as every reading.
-        let row_ms = match crate::csvlog::INTERVALS_S.get(ii as usize).copied().unwrap_or(0) {
-            0 => match self.dmm.reading_period_ms() {
-                0 => 100,
-                p => p,
-            },
-            s => s * 1000,
-        };
-        let mut b = [0u8; 32];
-        let free = match self.rec_free {
-            Ok(f) => {
-                let h = crate::csvlog::est_hours(f, row_ms);
-                let mut n = 0;
-                let mut put = |p: &[u8]| {
-                    let k = p.len().min(32 - n);
-                    b[n..n + k].copy_from_slice(&p[..k]);
-                    n += k;
-                };
-                if h == 0 {
-                    put(b"< 1 h");
-                } else {
-                    let mut d = [0u8; 10];
-                    let mut i = d.len();
-                    let mut v = h;
-                    loop {
-                        i -= 1;
-                        d[i] = b'0' + (v % 10) as u8;
-                        v /= 10;
-                        if v == 0 {
-                            break;
-                        }
-                    }
-                    put(b"about ");
-                    put(&d[i..]);
-                    put(b" h");
-                }
-                // The cap: one recording ends after 49.7 days (u32 ms).
-                put(if h >= crate::csvlog::EST_CAP_H { b" (limit)" } else { b" left" });
-                core::str::from_utf8(&b[..n]).unwrap_or("")
-            }
-            Err(crate::csvlog::GErr::Busy) => "-- (disk busy)",
-            Err(_) => "-- (no disk)",
-        };
-        let ci = crate::csvlog::change() as usize;
-        ui::record_page([ui::REC_INTERVALS[ii as usize], ui::REC_CHANGES[ci], ui::REC_DURATIONS[di as usize]], free, crate::csvlog::active());
-    }
-
-    /// The Record page's interval index (REC_FAST for the fast logger).
-    fn rec_ival(&self) -> usize {
-        if self.rec_fast { ui::REC_FAST } else { crate::csvlog::next().0 as usize }
-    }
-
-    /// The Record page with "Fast": the estimate at the fast logger's rate
-    /// for this function (fastlog::rate_for: AD1 in DC V / mV / A, AD2 in
-    /// the AC rows; none elsewhere) and its ~3 bytes per sample.
-    fn record_page_fast(&self, di: u8) {
-        let mut b = [0u8; 32];
-        let mut n = 0;
-        let mut put = |p: &[u8]| {
-            let k = p.len().min(32 - n);
-            b[n..n + k].copy_from_slice(&p[..k]);
-            n += k;
-        };
-        let num = |v: u32, put: &mut dyn FnMut(&[u8])| {
-            let mut d = [0u8; 10];
-            let mut i = d.len();
-            let mut x = v;
-            loop {
-                i -= 1;
-                d[i] = b'0' + (x % 10) as u8;
-                x /= 10;
-                if x == 0 {
-                    break;
-                }
-            }
-            put(&d[i..]);
-        };
-        let txt = match (self.fast_rate(), self.rec_free) {
-            (None, _) => "-- (DC/AC V or A only)",
-            (Some(_), Err(crate::csvlog::GErr::Busy)) => "-- (disk busy)",
-            (Some(_), Err(_)) => "-- (no disk)",
-            (Some((hz, ad2)), Ok(f)) => {
-                let s = f as u64 / (hz.max(1) as u64 * if ad2 { crate::fastlog::BPS_AD2 } else { crate::fastlog::BPS_AD1 } as u64);
-                num(hz, &mut put);
-                put(b"/s, ");
-                if s >= 7200 {
-                    num((s / 3600) as u32, &mut put);
-                    put(b" h left");
-                } else if s >= 120 {
-                    num((s / 60) as u32, &mut put);
-                    put(b" min left");
-                } else {
-                    // Under 2 min: seconds, not "0 min" / "1 min" (76800
-                    // S/s on a 5.9 MB disk: ~25 s at 3 B/sample).
-                    num(s as u32, &mut put);
-                    put(b" s left");
-                }
-                core::str::from_utf8(&b[..n]).unwrap_or("")
-            }
-        };
-        ui::record_page([ui::REC_INTERVALS[ui::REC_FAST], ui::REC_CHANGES[crate::csvlog::change() as usize], ui::REC_DURATIONS[di as usize]], txt, crate::fastlog::active());
-    }
-
-    /// The fast logger's (rate S/s, AD2) for the current function: AD2 in
-    /// the stock AC rows, AD1 in DC V / mV / A (logger.rs `mode_ok`), at
-    /// the logger's LOG:SRATe / LOG:OSR + CHOP rate (main.rs keeps
-    /// fastlog::rates current); None elsewhere.
-    pub fn fast_rate(&self) -> Option<(u32, bool)> {
-        let m = self.dmm.mode();
-        let (osr, chop, req) = crate::fastlog::cfg();
-        let ad1 = 1_000_000 / crate::hy3131::ad1_period_us(osr, chop).max(1);
-        let ad2 = crate::hy3131::ad2_rate_mhz(crate::hy3131::ad2_r26_for(req, chop)) / 1000;
-        if matches!(self.dmm.func(), 16 | 17 | dmm::FUNC_V_AUTO | dmm::FUNC_A_AUTO) || self.dmm.pw.on {
-            None
-        } else {
-            crate::logger::Logger::ad1_first(m).map(|a| if a { (ad2, true) } else { (ad1, false) })
-        }
-    }
-
-    /// Record page Start / Stop with "Fast" (main.rs runs the fast logger:
-    /// it owns the logger; its panel takes over the screen). True: the
-    /// page was left / nothing more to draw.
-    #[inline(never)]
-    fn record_fast_tap(&mut self, now: u64, clk: &mut Clock) -> bool {
-        if crate::fastlog::active() {
-            self.fast_req = Some(FastReq::Stop);
-            return false;
-        }
-        if self.fast_rate().is_none() {
-            self.beep(now, 300);
-            self.toast(now, "Fast: DC/AC V or A only", false);
-            return true;
-        }
-        let di = crate::csvlog::next().1 as usize;
-        self.fast_req = Some(FastReq::Start(crate::csvlog::DURATIONS_S[di]));
-        self.beep(now, 60);
-        let v = self.back_view;
-        self.show(v, clk);
-        true
-    }
-
-    /// main.rs: the Record page's fast-logger request, once.
-    pub fn take_fast_req(&mut self) -> Option<FastReq> {
-        self.fast_req.take()
-    }
-
-    /// A Record page request waits (`take_fast_req`).
-    #[inline(always)]
-    pub fn fast_req_pending(&self) -> bool {
-        self.fast_req.is_some()
-    }
-
-    /// main.rs: a fast-logger session ended (`fastlog::ended`).
-    pub fn fast_ended(&mut self, now: u64, st: crate::fastlog::State, file: Option<u16>) {
-        use crate::fastlog::State;
-        let mut t = *b"Saved FAST000.DLG";
-        let (txt, ok) = match (st, file) {
-            (State::Done | State::Full, Some(n)) => {
-                t[10] = b'0' + (n / 100 % 10) as u8;
-                t[11] = b'0' + (n / 10 % 10) as u8;
-                t[12] = b'0' + (n % 10) as u8;
-                (core::str::from_utf8(&t).unwrap_or("Saved"), true)
-            }
-            (State::Done, None) => ("Fast log cancelled", true),
-            (State::Full, None) => ("Disk full", false),
-            (State::NoDisk, _) => ("No disk", false),
-            _ => ("Fast log failed", false),
-        };
-        self.toast(now, txt, ok);
-        self.beep(now, if ok { 100 } else { 500 });
-        self.invalidate();
-    }
-
-    /// Keypad kind for the current target (ui::KP_*).
-    fn kp_kind(&self) -> u8 {
-        match self.kp_target {
-            0 => ui::KP_FREQ,
-            1 | 2 | 5 | KP_NTC_R25 | KP_NTC_BETA => ui::KP_NUM,
-            _ => ui::KP_SIGNED,
-        }
-    }
-
-    /// The keypad edits a DMM setting (limits, temperature page): DMM
-    /// rails, no generator status, back to that page.
-    fn kp_dmm(&self) -> bool {
-        matches!(self.kp_target, 3 | 4 | KP_T_OFFS | KP_NTC_R25 | KP_NTC_BETA)
-    }
-
-    /// The function has a range page (MF opens it; its Limits button
-    /// opens Hold & Limits). Without one MF opens Hold & Limits directly.
-    fn has_range_page(&self) -> bool {
-        matches!(self.dmm.button(), Button::Volt | Button::Amp | Button::Ohm | Button::Cap | Button::Power) || self.dmm.hy_mode() == 15
-    }
-
-    /// Where MENU / Back on Hold & Limits return to: one page up, the range
-    /// page it was opened from (#111), else the instrument.
-    fn limits_back(&self) -> View {
-        if self.has_range_page() { View::Range } else { self.back_view }
-    }
-
-    /// Open the Record page from the current page (range page, Power
-    /// Settings, temperature page, Hold & Limits), which MENU / Back on it
-    /// return to. The estimate's disk scan: on entry only, never while a
-    /// commit holds the disk (Busy then).
-    fn record_open(&mut self, clk: &mut Clock) {
-        self.rec_back = self.view;
-        self.rec_free = crate::csvlog::free_bytes();
-        self.show(View::Record, clk);
-    }
-
-    /// Where OK / cancel / MENU on the keypad return to.
-    fn kp_back(&self) -> View {
-        match self.kp_target {
-            3 | 4 => View::Limits,
-            KP_T_OFFS | KP_NTC_R25 | KP_NTC_BETA => View::Range,
-            _ => View::Gen,
-        }
-    }
-
     /// The host is talking to us (a USBTMC message, a Bluetooth SCPI line or
     /// phone-app frame, a USB disk READ / WRITE): counts as activity for the
     /// idle shutdown, so a host-driven session (SCPI polling, a firmware
@@ -1588,7 +1015,7 @@ impl App {
     /// the host. The idle dim still runs on touches and keys alone, and host
     /// activity does not undim: nobody is necessarily looking at the screen,
     /// and a dimmed backlight costs the session nothing.
-    #[inline(never)] // one copy, not one per caller (region B audit #11)
+    #[inline(never)] // size
     pub fn note_host_activity(&mut self, now: u64) {
         self.last_host = self.last_host.max(now);
     }
@@ -1624,6 +1051,7 @@ impl App {
 
     /// Repaint the whole view on the next drawing tick (main.rs: after the
     /// data-logger panel, dialog::log_panel).
+    #[inline(never)] // size
     pub fn invalidate(&mut self) {
         self.redraw = true;
     }
@@ -1663,7 +1091,7 @@ impl App {
     #[inline(never)]
     fn repaint_strips(&mut self) -> bool {
         let ok = match self.view {
-            View::Menu | View::Settings | View::Help | View::Gen | View::Scope => true,
+            View::Menu | View::Settings | View::Gen | View::Scope => true,
             View::Range => self.dmm.hy_mode() != 15 && !self.dmm.pw.on,
             _ => false,
         };
@@ -1732,6 +1160,27 @@ impl App {
             self.note_host_activity(now);
         }
         self.power.poll(now);
+        // Battery empty (power.rs BAT_CUT, two reads = 4 s): off before a
+        // brown-out (device 2026-12-19: one looped through resets).
+        if self.power.low_n >= 2 {
+            self.bat_off();
+        }
+        // The external NTC (power.rs, every 2 s; NaN without it).
+        self.dmm.set_ntc(self.power.ntc_t, now);
+        self.gen.watch();
+        // The DMM status bar's temperature (ui::bar_temp): the external NTC
+        // while connected (live in every function, owner 2026-12-12), else
+        // the HY3131 sensor (grey when this function does not read it or 5
+        // min without a new value).
+        let tc = self.dmm.tc_temp(now);
+        // The tap that turns it off (`bar_t`, kept over a restart) is for
+        // the chip's sensor, whose reads pause the readings: the NTC's
+        // temperature shows always (owner 2026-12-12; 2026-12-22: gone
+        // from the bar while TCOR:NTC? and the Temp correction page had it).
+        let chip = self.dmm.ntc(now).is_none();
+        let grey = chip && (!self.dmm.temp_live() || tc.is_some_and(|t| t.1 > 300_000));
+        ui::set_bar_temp(tc.map_or(f32::NAN, |t| t.0), self.dmm.temp_f(), grey, chip && !self.dmm.bar_t);
+        ui::set_sensor_i(self.dmm.t_excitation().map_or(f32::NAN, |e| e.2));
         self.persist(now);
         self.update_rails(clk);
         // Only with the DMM rail on (the relay is on the DMM side; a 10 ms
@@ -1828,12 +1277,7 @@ impl App {
                     self.persist_now();
                     power_off();
                 }
-                if self.view == View::TouchTest {
-                    // The touch test page's exit (its touches and touch
-                    // keys are shown, not used): no lock toggle.
-                    self.pd6_click = None;
-                    self.tt_close(clk);
-                } else if self.pd6_click.take().is_some() {
+                if self.pd6_click.take().is_some() {
                     self.locked = !self.locked;
                     self.status_next = 0;
                     self.beep(now, 150);
@@ -1865,7 +1309,7 @@ impl App {
                     self.sp_end_hold(now);
                     self.overlay = Some(crate::dialog::Overlay::FwInstall { until: now + crate::dialog::FW_MS });
                     self.redraw = true;
-                    crate::dialog::fw_install();
+                    crate::dialog::fw_install(crate::ovl::ok());
                     self.beep(now, 150);
                 }
                 Some(false) => self.toast(now, crate::dialog::FW_BAD, false),
@@ -1874,12 +1318,6 @@ impl App {
         }
         if self.view == View::Settings && self.set_tab == ui::TAB_OTHER && self.usb_ro_drawn != usb_ro() {
             self.redraw = true;
-        }
-        // A host started a logger session or the stream: the touch test
-        // page (region C) closes.
-        if self.view == View::TouchTest && self.tt_conflict().is_some() {
-            self.set_tab = ui::TAB_OTHER;
-            self.show(View::Settings, clk);
         }
         self.fuse_tick(clk, now);
         self.pw_entry_tick(now, can_draw);
@@ -1935,8 +1373,18 @@ impl App {
             self.status_next = 0;
         }
         // Gallery (FR-16): one bounded disk / drawing slice per pass.
+        // The temperature correction page: its temperature each second.
+        if self.view == View::Tcor && now / 1000 != self.status_sec_tcor {
+            self.status_sec_tcor = now / 1000;
+            crate::tcorpage::top(&self.dmm, now);
+        }
         if self.view == View::Gallery {
             crate::gallery::get().poll();
+            // A scope record loaded as REF (the viewer's REF): the scope
+            // with it (scope_ref.rs, in the GEN trace's place).
+            if let Some(n) = crate::gallery::take_ref() {
+                self.gallery_ref(n, clk);
+            }
             return;
         }
         // The inrush page: its state line / button (app_inrush_live.rs).
@@ -1972,7 +1420,7 @@ impl App {
                     }
                 }
                 View::Gen => ui::gen_status(&st),
-                View::Keypad if !self.kp_dmm() => ui::gen_status(&st),
+                View::Keypad if !self.kp_dmm() && self.kp_back() == View::Gen => ui::gen_status(&st),
                 View::DmmScope => self.draw_reading(),
                 View::Range if self.temp_page_on() => self.temp_info_tick(false),
                 _ => {}
@@ -1986,7 +1434,7 @@ impl App {
             match self.view {
                 View::Dmm => ui::status_rec_blink(&st, false),
                 View::Gen => ui::status_rec_blink(&st, true),
-                View::Keypad if !self.kp_dmm() => ui::status_rec_blink(&st, true),
+                View::Keypad if !self.kp_dmm() && self.kp_back() == View::Gen => ui::status_rec_blink(&st, true),
                 _ => {}
             }
         }
@@ -2120,26 +1568,51 @@ impl App {
         self.scope_invalidate();
     }
 
-    /// Resistor Settings "Null": on, the reading now (the shorted leads,
-    /// 0 .. dmm::OHM_NULL_MAX ohm, settled, without the null) becomes the
-    /// null; on again: off. Independent of REL; kept in the settings.
-    fn ohm_null_tap(&mut self, now: u64) {
-        if self.dmm.ohm_null() > 0.0 {
-            self.dmm.set_ohm_null(0.0);
-            self.toast(now, "Null off", true);
+    /// Resistor Settings "Null" (owner 2026-12-18: three cells for three
+    /// lead pairs). A tap: the next cell, 1 -> 2 -> 3 -> off -> 1. A long
+    /// press (`store`): the reading now (the shorted leads, 0 ..
+    /// dmm::OHM_NULL_MAX ohm, settled, without the null) into the active
+    /// cell (off: cell 1, made active). Independent of REL; kept in the
+    /// settings.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")] // region C: a tap on the Range page
+    fn ohm_null_tap(&mut self, now: u64, store: bool) {
+        let (cells, sel) = self.dmm.null_cells();
+        let mut t = crate::scope_ui::Txt::new(crate::cold_str!("Null "));
+        if !store {
+            let s = (sel + 1) % 4;
+            self.dmm.null_pick(s);
+            if s == 0 {
+                t.push(crate::cold_str!("off"));
+            } else {
+                t.push(["1", "2", "3"][s as usize - 1]);
+                if cells[s as usize - 1] > 0.0 {
+                    t.push(crate::cold_str!(": "));
+                    let mut b = [0u8; 16];
+                    t.push(crate::dmm::format(&mut b, cells[s as usize - 1], 3));
+                    t.push(crate::cold_str!(" ohm"));
+                } else {
+                    t.push(crate::cold_str!(": hold to set"));
+                }
+            }
+            self.toast(now, t.as_str(), true);
             return;
         }
-        let r = self.meter.live().copied();
-        match r {
-            Some(r) if r.mode == 10 && !r.main.ol && !r.prov && r.range < 7 && r.si > 0.0 && r.si <= crate::dmm::OHM_NULL_MAX => {
-                self.dmm.set_ohm_null(r.si);
-                let mut t = crate::scope_ui::Txt::new("Null ");
+        let raw = self.dmm.ohm_raw();
+        match self.meter.live().copied() {
+            Some(r) if r.mode == 10 && !r.main.ol && !r.prov && r.range < 7 && raw > 0.0 && raw <= crate::dmm::OHM_NULL_MAX => {
+                let s = sel.max(1);
+                self.dmm.set_null_cell(s as usize - 1, raw);
+                self.dmm.null_pick(s);
+                t.push(["1", "2", "3"][s as usize - 1]);
+                t.push(crate::cold_str!(" = "));
                 let mut b = [0u8; 16];
                 t.push(crate::dmm::format(&mut b, self.dmm.ohm_null(), 3));
-                t.push(" ohm");
+                t.push(crate::cold_str!(" ohm"));
+                self.beep(now, 100);
                 self.toast(now, t.as_str(), true);
             }
-            _ => self.toast(now, "Null: short the leads first", false),
+            _ => self.toast(now, crate::cold_str!("Null: short the leads first"), false),
         }
     }
 
@@ -2147,447 +1620,7 @@ impl App {
     /// readouts): CH2's measurements are computed.
     fn meas_ch2_wanted(&self) -> bool {
         use crate::scope_meas as sm;
-        self.meas_sel[..self.meas_n].iter().any(|&s| sm::is_ch2(s) && !matches!(sm::item(s), 7 | 8 | 17))
-    }
-
-    /// Open the keypad for `target`. The generator targets open with the
-    /// current value (and unit) prefilled and selected (ui-review #10); the
-    /// DMM limits (3 / 4) open empty.
-    fn kp_open(&mut self, target: u8, clk: &mut Clock) {
-        self.kp_target = target;
-        self.kp_mult = b'K';
-        let s = &self.gen.s;
-        let mut t = [0u8; 16];
-        let pre: &str = match target {
-            0 => {
-                // Integer in the largest unit that keeps it exact (the
-                // frequency pad has no '.').
-                let f = s.freq_hz;
-                let (m, d) = if f >= 1_000_000 && f % 1_000_000 == 0 {
-                    (b'M', 1_000_000)
-                } else if f >= 1_000 && f % 1_000 == 0 {
-                    (b'K', 1_000)
-                } else {
-                    (b'H', 1)
-                };
-                self.kp_mult = m;
-                crate::dmm::format(&mut t, (f / d) as f32, 0)
-            }
-            1 => crate::dmm::format(&mut t, s.amp_v, 2),
-            2 => crate::dmm::format(&mut t, s.duty as f32 / 100.0, 1),
-            5 => s.offset_v.map_or("", |o| crate::dmm::format(&mut t, o, 2)),
-            KP_T_OFFS => crate::dmm::format(&mut t, self.dmm.t_offs(self.dmm.t_sensor()), 1),
-            KP_NTC_R25 => trim_zeros(crate::dmm::format(&mut t, self.dmm.ntc_user().0 / 1000.0, 3)),
-            KP_NTC_BETA => crate::dmm::format(&mut t, self.dmm.ntc_user().1, 0),
-            _ => "",
-        };
-        let n = pre.len().min(self.kp_buf.len() - 1);
-        self.kp_buf[..n].copy_from_slice(&pre.as_bytes()[..n]);
-        self.kp_n = n;
-        self.kp_sel = n > 0;
-        self.kp_edit = false;
-        self.show(View::Keypad, clk);
-    }
-
-    fn kp_labels(&self) -> (&'static str, &'static str) {
-        match self.kp_target {
-            0 => ("Frequency", match self.kp_mult {
-                b'M' => "MHz",
-                b'K' => "kHz",
-                _ => "Hz",
-            }),
-            1 => ("Vpp", "V"),
-            2 => ("Duty", "%"),
-            5 => ("Offset", "V"),
-            KP_T_OFFS => ("Offset", "\u{2103}"),
-            KP_NTC_R25 => ("R25", "k"),
-            KP_NTC_BETA => ("Beta", "K"),
-            3 => ("Upper", kp_unit_text(self.kp_unit)),
-            _ => ("Lower", kp_unit_text(self.kp_unit)),
-        }
-    }
-
-    fn kp_apply(&mut self) {
-        let n = self.kp_n;
-        if self.kp_target == 5 && n == 0 {
-            // Offset: OK on an empty field = auto (stock 0..Vpp).
-            let st = self.gen.s.with_offset(None);
-            self.gen.apply(st);
-            return;
-        }
-        let Some(v) = crate::scpi::parse_num(&self.kp_buf[..n]) else { return };
-        match self.kp_target {
-            KP_T_OFFS => {
-                let k = self.dmm.t_sensor();
-                self.dmm.set_t_offs(k, v);
-                return;
-            }
-            KP_NTC_R25 | KP_NTC_BETA => {
-                // Limits: dmm.rs set_ntc_user (R25 100 ohm..10 Mohm, Beta
-                // 1000..10000 K). Re-enter the sensor so the NTC entry range
-                // (t_range0) follows a new R25.
-                let (r25, b) = self.dmm.ntc_user();
-                if self.kp_target == KP_NTC_R25 {
-                    self.dmm.set_ntc_user(v * 1000.0, b);
-                } else {
-                    self.dmm.set_ntc_user(r25, v);
-                }
-                if self.dmm.t_sensor() == 6 {
-                    self.ntc_reenter = true;
-                }
-                return;
-            }
-            _ => {}
-        }
-        if matches!(self.kp_target, 3 | 4) {
-            // DMM limit, typed in the unit shown on the keypad; stored SI.
-            // Setting a limit turns the check on.
-            let si = v * crate::meter::unit_scale(self.kp_unit);
-            let l = &mut self.meter.lim[crate::meter::lim_slot(self.dmm.func_shown())];
-            if self.kp_target == 3 {
-                l.hi = Some(si);
-            } else {
-                l.lo = Some(si);
-            }
-            l.on = true;
-            self.meter.recheck();
-            return;
-        }
-        let mut st = self.gen.s;
-        match self.kp_target {
-            0 => {
-                let m = match self.kp_mult {
-                    b'M' => 1e6,
-                    b'K' => 1e3,
-                    _ => 1.0,
-                };
-                // Keep the typed value; the output clamps it to the wave's
-                // limit (gen::Gen::freq_clamped) and quantises it.
-                st.freq_hz = gen::clamp_freq((v * m + 0.5).max(1.0) as u32);
-            }
-            1 => st = st.with_amp(v),
-            5 => st = st.with_offset(Some(v)),
-            _ => st.duty = (v.clamp(0.0, 100.0) * 100.0) as u16,
-        }
-        self.gen.apply(st);
-    }
-
-    /// Settings -> backup SRAM words.
-    fn persist_words(&self) -> [u32; crate::persist::WORDS] {
-        let g = &self.gen.s;
-        // The MCX settings (the wave view's are not persisted).
-        let sc = &self.scope.mcx_settings();
-        let mut p = [0u32; crate::persist::WORDS];
-        p[0] = self.dim_idx as u32
-            | (self.off_idx as u32) << 4
-            | (self.start_page as u32) << 8
-            | (self.bt_on as u32) << 12
-            | (crate::scpi::idn_emul() as u32 & 1) << 14
-            | (self.dmm.sub_mem() as u32) << 16;
-        // (p[0] bit 13 was the old "both rails" flag, default 1: retired so
-        // units upgraded from it start in the new Auto default.) Bit 14: SCPI
-        // *IDN? emulation (SYST:IDN:EMUL 34401A; never used before, 0 = OFF).
-        // Bits 16..21: each function button's last sub-mode (dmm::submem;
-        // never used before, 0 = the stock's entries).
-        p[1] = self.backlight as u32 | (self.volume as u32) << 8 | (self.roll as u32) << 16;
-        // The DMM function as restore_func starts it: AUTO's own steps
-        // between V and mV (modes 2 / 3 <-> 0 / 1) are no settings change
-        // (setfile.rs: a save per change).
-        let f = match self.dmm.func() {
-            f @ (2 | 3) => f - 2,
-            f => f,
-        };
-        p[2] = f as u32 | (self.dmm.v_auto() as u32) << 8 | (self.dmm.a_auto() as u32) << 16 | (self.dmm.ohm_var() as u32) << 24;
-        p[3] = Wave::ALL.iter().position(|&w| w == g.wave).unwrap_or(0) as u32 | (g.duty as u32) << 8;
-        p[4] = g.freq_hz;
-        p[5] = g.amp_v.to_bits();
-        // FR-28 generator offset: 0 = auto (None), else |offset| with the
-        // sign bit set (so 0.0 V is not 0).
-        p[crate::persist::W_GEN_OFFS] = g.offset_v.map_or(0, |o| (-o.abs()).to_bits() | 0x8000_0000);
-        p[6] = sc.tb as u32 | (sc.range as u32) << 8 | (sc.ac as u32) << 16 | (sc.rising as u32) << 17;
-        p[7] = (sc.trig_row as u32 & 0xFFFF) | (sc.pos as u32) << 16;
-        p[8] = sc.probe.to_bits();
-        for i in 0..4 {
-            p[9] |= (self.meas_sel[i] as u32) << (8 * i);
-        }
-        p[10] = self.meas_n as u32;
-        // v3 words (0 = default everywhere): p[11] bit 0 rails "Both always",
-        // bits 8..11 temperature sensor; p[12..15] per-sensor temperature
-        // offsets (i16, 0.1 C, two per word); p[16]/p[17] user NTC R25 (ohm) /
-        // Beta as f32 bits.
-        p[11] = self.rails_both as u32 | (self.dmm.t_sensor() as u32) << 8;
-        let o = self.dmm.t_offs_raw();
-        for (i, v) in o.iter().enumerate() {
-            p[12 + i / 2] |= (*v as u16 as u32) << (16 * (i % 2));
-        }
-        let (r25, b) = self.dmm.ntc_user();
-        p[16] = r25.to_bits();
-        p[17] = b.to_bits();
-        // v4 words (0 = default everywhere): p[18] bit 0 AutoHold on, bit 1
-        // limit fail beep OFF, bits 8..16 limits checked per slot
-        // (meter::lim_slot); p[19] bits 0..8 lower limit set, bits 16..24
-        // upper limit set; p[20 + 2 i] / p[21 + 2 i] lower / upper limit of
-        // slot i (f32 bits, SI). p[38] persist::W_DMM_EXT, p[39]
-        // persist::W_GEN_OFFS.
-        // p[6] bits 18..27: scope trigger position + 1 (0 = centre, older
-        // records); bits 28..29: the V/div zoom of range 0 (Settings::vzoom,
-        // 0 in older records: 10 mV/div); p[11] bits 16..31: the ohm null in
-        // mohm (below; once the removed scope drag hold-to-grab ms, written
-        // 0 then, so older records read "off").
-        let m = &self.meter;
-        p[18] = m.ahold as u32 | (!m.lim_beep as u32) << 1;
-        // v10: the power slot's values at persist::W_LIM_W (its bits as the
-        // other slots': p[18] bit 17, p[19] bits 9 / 25).
-        for (i, l) in m.lim.iter().enumerate() {
-            let w = if i == crate::meter::LIM_POWER { crate::persist::W_LIM_W } else { 20 + 2 * i };
-            p[18] |= (l.on as u32) << (8 + i);
-            p[19] |= (l.lo.is_some() as u32) << i | (l.hi.is_some() as u32) << (16 + i);
-            p[w] = l.lo.unwrap_or(0.0).to_bits();
-            p[w + 1] = l.hi.unwrap_or(0.0).to_bits();
-        }
-        p[6] |= (sc.hpos as u32 + 1) << 18 | (sc.vzoom.min(2) as u32) << 28;
-        // Scope page: colour, brightness, tap-step mode (p[1] bits 17..29),
-        // drag mode, swipes, persistence, pressed feedback, grid intensity
-        // (p[11] bits 1..6, 12..15); 0 = default everywhere.
-        let (mut p1, mut p11) = (p[1], p[11]);
-        self.sp_persist(&mut p1, &mut p11);
-        p[1] = p1;
-        p[11] = p11;
-        // p[11] bits 16..31 (once the removed drag hold, ignored on load
-        // by older firmware): the ohm null in mohm (0 = off).
-        p[11] |= ((self.dmm.ohm_null() * 1000.0 + 0.5) as u32).min(0xFFFF) << 16;
-        self.sp_persist_ext(&mut p[crate::persist::W_SCOPE_EXT..]);
-        // FR-05 rate + smoothing, UF-21 "V autorange flag is trusted" bit.
-        let w = self.pw_words();
-        p[crate::persist::W_POWER..crate::persist::W_POWER + app_power::PW_WORDS].copy_from_slice(&w);
-        let z = self.pw_zd_words();
-        p[crate::persist::W_POWER_ZD..crate::persist::W_POWER_ZD + app_power::PW_ZD_WORDS].copy_from_slice(&z);
-        p[crate::persist::W_DMM_EXT] = crate::meter::ext_word(self.dmm.rate(), self.meter.smoothing())
-            | if self.dmm_view.bar_on { 0 } else { crate::meter::EXT_HISTORY_ROW }
-            | if self.dmm.temp_f() { crate::meter::EXT_TEMP_F } else { 0 }
-            | ((!self.dmm.alert_mask() & crate::sentinel::M_JACK) as u32) << crate::meter::EXT_ALERT_OFF_SHIFT
-            | if self.dmm.burden_show { crate::meter::EXT_BURDEN } else { 0 }
-            | if self.dmm_view.acc_on { 0 } else { crate::meter::EXT_ACC_OFF }
-            | if self.dmm.ohm_neg { crate::meter::EXT_OHM_NEG } else { 0 }
-            | (self.alarm_mode.min(2) as u32) << crate::meter::EXT_DANGER_SHIFT
-            | if self.mode_remember { crate::meter::EXT_MODE_REMEMBER } else { 0 }
-            | if self.cont_always { 0 } else { crate::meter::EXT_CONT_VOL }
-            | ui::trend_code(self.chart_rate) << crate::meter::EXT_TREND_SHIFT
-            | self.fixed_range_item().map_or(0, |i| i as u32 + 1) << crate::meter::EXT_RANGE_SHIFT;
-        let (ri, rd) = crate::csvlog::next();
-        p[crate::persist::W_REC] = ri as u32 | (rd as u32) << 4 | (swap01(crate::csvlog::change()) as u32) << 8;
-        // v11: the touch calibration (touchcal.rs; 0 = none).
-        for (w, c) in p[crate::persist::W_TOUCH_CAL..crate::persist::W_TOUCH_CAL + 6].iter_mut().zip(crate::touch::cal()) {
-            *w = c as u32;
-        }
-        p
-    }
-
-    /// The range page item of a range the user fixed in V, A or ohm (the
-    /// settings: Mode Remember restores it). None in autorange, under REL
-    /// (its range hold ends with REL), in the AUTO coupling and the power
-    /// meter.
-    fn fixed_range_item(&self) -> Option<u8> {
-        if self.dmm.is_auto() || self.meter.rel_active() || self.dmm.cpl_auto() || self.dmm.pw.on {
-            return None;
-        }
-        let b = self.dmm.button();
-        if !matches!(b, Button::Volt | Button::Amp | Button::Ohm) {
-            return None;
-        }
-        let code = ui::range_code(self.dmm.hy_mode(), self.dmm.range().max(0) as u8);
-        ui::range_items(b).iter().any(|it| it.1 == Some(code)).then_some(code)
-    }
-
-    /// Backup SRAM words -> settings. `same_session`: after a normal
-    /// opendm40 boot (persist::same_session) that kept the backup SRAM (a
-    /// reset, not a power-off) the measurement continues: the DMM function
-    /// (an unknown code reads as DC V), its ranges / AUTO flags, AutoHold,
-    /// the limits, rate and smoothing, the scope's acquisition, trigger,
-    /// math and measurements, the power meter and the Record page. Otherwise
-    /// only the preferences are restored (display, sound, power, BT, alerts,
-    /// units, sensor, each function button's last sub-mode and the ohm test
-    /// current, scope look and touch, the touch calibration, the
-    /// generator's setup) and the rest keeps its defaults, as the stock
-    /// after a power-on. Mode Remember ON (the stock's Other Settings
-    /// switch; its record: function, coupling, autorange flags, ohm variant,
-    /// chart rate) continues the multimeter after a power-off too: the
-    /// function and coupling, the AUTO / AUTO+ choices, a fixed V / A / ohm
-    /// range, rate and smoothing, the trend
-    /// timebase, and the scope's acquisition, trigger, math and
-    /// measurements (owner 2026-11-02). Not AutoHold, the limits, REL or
-    /// HOLD (as the stock: they change what the readout shows, unnoticed
-    /// after a power-on), nor the power meter's settings or the Record page.
-    fn restore(&mut self, rec: &crate::persist::Record, same_session: bool, clk: &mut Clock) {
-        let p = &rec.words;
-        self.mode_remember = p[crate::persist::W_DMM_EXT] & crate::meter::EXT_MODE_REMEMBER != 0;
-        let cont = same_session || self.mode_remember;
-        self.dim_idx = (p[0] & 3) as usize;
-        self.off_idx = (p[0] >> 4 & 3) as usize;
-        self.start_page = (p[0] >> 8 & 3) as usize;
-        self.bt_on = p[0] >> 12 & 1 != 0;
-        crate::scpi::set_idn_emul((p[0] >> 14 & 1) as u8);
-        self.backlight = (p[1] & 0xFF).clamp(10, 100) as u8;
-        self.volume = (p[1] >> 8 & 0xFF).min(100) as u8;
-        self.cont_always = p[crate::persist::W_DMM_EXT] & crate::meter::EXT_CONT_VOL == 0;
-        crate::hy3131::set_beeper(self.volume > 0 || self.cont_always); // before the first DMM row
-        self.roll = p[1] >> 16 & 1 != 0;
-        self.scope.roll = self.roll;
-        self.rails_both = p[11] & 1 != 0;
-        self.sp_restore(p[1], p[11]);
-        if cont {
-            self.sp_restore_ext(&p[crate::persist::W_SCOPE_EXT..]);
-        }
-        let mut o = [0i16; 7];
-        for (i, v) in o.iter_mut().enumerate() {
-            *v = (p[12 + i / 2] >> (16 * (i % 2))) as u16 as i16;
-        }
-        self.dmm.set_t_offs_raw(o);
-        if p[16] != 0 {
-            self.dmm.set_ntc_user(f32::from_bits(p[16]), f32::from_bits(p[17]));
-        }
-        // v4: AutoHold, limits (all zero in older records = off / unset).
-        let m = &mut self.meter;
-        m.lim_beep = p[18] & 2 == 0;
-        if same_session {
-            m.ahold = p[18] & 1 != 0;
-            for (i, l) in m.lim.iter_mut().enumerate() {
-                let f = |w: u32, set: bool| Some(f32::from_bits(w)).filter(|v| set && v.is_finite());
-                let w = if i == crate::meter::LIM_POWER { crate::persist::W_LIM_W } else { 20 + 2 * i };
-                l.on = p[18] >> (8 + i) & 1 != 0;
-                l.lo = f(p[w], p[19] >> i & 1 != 0);
-                l.hi = f(p[w + 1], p[19] >> (16 + i) & 1 != 0);
-            }
-        }
-        // Sensor and autorange flags before the mode, so a restored mode
-        // enters with them.
-        self.dmm.set_t_sensor(clk, (p[11] >> 8 & 0xF) as u8);
-        self.dmm.set_ohm_null((p[11] >> 16) as f32 * 1e-3);
-        // FR-05 rate / smoothing; UF-21: a V autorange stored before the
-        // AUTO+ default (no "trusted" bit in W_DMM_EXT) restores as AUTO+.
-        let ext = crate::meter::ext_settings(p[crate::persist::W_DMM_EXT]);
-        if cont {
-            self.dmm.set_rate(ext.rate);
-            self.meter.set_smoothing(ext.smooth);
-            self.chart_rate = ui::trend_of_code(p[crate::persist::W_DMM_EXT] >> crate::meter::EXT_TREND_SHIFT & 7);
-            let v_auto = if ext.v_auto_valid { (p[2] >> 8) as u8 } else { 1 };
-            self.dmm.set_auto_flags(v_auto, (p[2] >> 16) as u8, (p[2] >> 24) as u8);
-        }
-        self.dmm_view.bar_on = p[crate::persist::W_DMM_EXT] & crate::meter::EXT_HISTORY_ROW == 0;
-        self.dmm.set_temp_f(p[crate::persist::W_DMM_EXT] & crate::meter::EXT_TEMP_F != 0);
-        // Before the first row is written (select below).
-        // (Bit 15, the removed "Leads in A?" reminder's OFF, is ignored.)
-        let off = (p[crate::persist::W_DMM_EXT] >> crate::meter::EXT_ALERT_OFF_SHIFT) as u8 & crate::sentinel::M_JACK;
-        self.dmm.sent.set_mask(!off & crate::sentinel::M_ALL);
-        self.dmm.burden_show = p[crate::persist::W_DMM_EXT] & crate::meter::EXT_BURDEN != 0;
-        self.dmm_view.acc_on = p[crate::persist::W_DMM_EXT] & crate::meter::EXT_ACC_OFF == 0;
-        self.dmm.ohm_neg = p[crate::persist::W_DMM_EXT] & crate::meter::EXT_OHM_NEG != 0;
-        // An unknown value (3) reads as Loud.
-        self.alarm_mode = (p[crate::persist::W_DMM_EXT] >> crate::meter::EXT_DANGER_SHIFT & 3) as u8 % 3;
-        if same_session {
-            self.pw_restore(&p[crate::persist::W_POWER..crate::persist::W_POWER + app_power::PW_WORDS]);
-            self.pw_zd_restore(&p[crate::persist::W_POWER_ZD..crate::persist::W_POWER_ZD + app_power::PW_ZD_WORDS]);
-            // v8: Record page interval / duration (0 = the defaults; csvlog
-            // maps an unknown index to the default).
-            crate::csvlog::set_next((p[crate::persist::W_REC] & 0xF) as u8, (p[crate::persist::W_REC] >> 4 & 0xF) as u8);
-            crate::csvlog::set_change(swap01((p[crate::persist::W_REC] >> 8 & 3) as u8));
-        }
-        let mode = if cont { restore_func(rec.version, p[2] as u8) } else { 1 };
-        // Entering the power meter starts in DC (as V / A); a restart in it
-        // keeps its coupling, as V / A keep theirs in the function code.
-        let coup = self.dmm.pw.coup;
-        self.dmm.select(clk, mode);
-        if self.dmm.pw.on {
-            self.dmm.pw_set_coupling(clk, coup);
-        }
-        // The buttons' last sub-modes and the ohm test current, a
-        // preference (Mode Remember or not); after `select`, which notes its
-        // own function.
-        self.dmm.set_sub_mem((p[0] >> 16 & 0x3F) as u8, (p[2] >> 24) as u8);
-        // Mode Remember: the fixed range of that function (a reset without
-        // it starts in autorange, as before).
-        let item = (p[crate::persist::W_DMM_EXT] >> crate::meter::EXT_RANGE_SHIFT & 0xF) as u8;
-        if self.mode_remember && item != 0 && !self.dmm.cpl_auto() && !self.dmm.pw.on {
-            let b = self.dmm.button();
-            if matches!(b, Button::Volt | Button::Amp | Button::Ohm) && ui::range_items(b).iter().any(|it| it.1 == Some(item - 1)) {
-                self.dmm.set_range(clk, Some(item - 1));
-            }
-        }
-        let mut g = self.gen.s;
-        g.wave = Wave::ALL[(p[3] & 3) as usize];
-        g.duty = ((p[3] >> 8) & 0xFFFF).min(10000) as u16;
-        g.freq_hz = gen::clamp_freq(p[4]);
-        let a = f32::from_bits(p[5]);
-        g.amp_v = if a.is_finite() { a.clamp(gen::AMP_MIN, gen::AMP_MAX) } else { 3.0 };
-        let o = p[crate::persist::W_GEN_OFFS];
-        g.offset_v = if o == 0 { None } else { Some(f32::from_bits(o & 0x7FFF_FFFF)) };
-        self.gen.s = g.normalised();
-        // v11: the touch calibration, a preference (0 = none; one that
-        // fails the checks reads as none).
-        let mut tc = [0i32; 6];
-        for (c, w) in tc.iter_mut().zip(&p[crate::persist::W_TOUCH_CAL..]) {
-            *c = *w as i32;
-        }
-        app_touchtest::tc_restore(tc);
-        // The probe factor: a preference (the probe stays on the jack),
-        // kept also without Mode Remember (owner 2026-11-03).
-        let pr = f32::from_bits(p[8]);
-        if scope::PROBES.contains(&pr) {
-            let mut sc = self.scope.s;
-            sc.probe = pr;
-            self.scope.apply(sc, 0);
-        }
-        // The scope's acquisition, trigger, math and measurements: as the
-        // multimeter, kept after a power-off with Mode Remember ON.
-        if !cont {
-            return;
-        }
-        let mut sc = self.scope.s;
-        sc.tb = (p[6] & 0xFF) as usize;
-        sc.range = (p[6] >> 8 & 0xFF) as usize;
-        sc.ac = p[6] >> 16 & 1 != 0;
-        sc.rising = p[6] >> 17 & 1 != 0;
-        sc.trig_row = (p[7] & 0xFFFF) as u16 as i16 as i32;
-        sc.pos = (p[7] >> 16) as u16 as i16 as i32;
-        let pr = f32::from_bits(p[8]);
-        sc.probe = if scope::PROBES.contains(&pr) { pr } else { 1.0 };
-        let h = (p[6] >> 18 & 0x3FF) as i32;
-        sc.hpos = if h == 0 { 200 } else { h - 1 };
-        sc.vzoom = (p[6] >> 28 & 3) as u8; // apply: 0 unless range 0
-        // The saved level row is at the saved scale: its volts from there.
-        self.scope.levels_reset();
-        self.scope.apply(sc, 0);
-        let n = (p[10] as usize).min(4);
-        // Only valid measurement ids (0..19, index into meas_res.v, with or
-        // without the CH2 flag), no duplicates (review 7389e8a L1).
-        let mut k = 0;
-        for i in 0..n {
-            let id = (p[9] >> (8 * i)) as u8;
-            if crate::scope_meas::valid(id) && !self.meas_sel[..k].contains(&id) {
-                self.meas_sel[k] = id;
-                k += 1;
-            }
-        }
-        self.meas_n = k;
-        self.cursors_from_selection();
-    }
-
-    /// Save the settings now and then (cheap: 64 words of backup SRAM; the
-    /// SPI-disk copy follows from main.rs, setfile::poll).
-    pub fn persist(&mut self, now: u64) {
-        if now >= self.persist_next {
-            self.persist_next = now + 2000;
-            self.persist_now();
-        }
-    }
-
-    /// The settings into the backup SRAM at once (before a power-off). Not
-    /// inlined: the 256-byte word array is gone before power_off's disk
-    /// writes run.
-    #[inline(never)]
-    fn persist_now(&self) {
-        let w = self.persist_words();
-        crate::persist::save(&w);
+        self.meas_sel[..self.meas_n].iter().any(|&s| sm::is_ch2(s) && !sm::is_inter(s) && !matches!(sm::item(s), 7 | 8 | 17))
     }
 
     /// Index of the current range in the MF page list.
@@ -2673,6 +1706,7 @@ impl App {
     /// New DMM reading (always measured, whatever the view). Returns the
     /// live reading (REL applied) for SCPI READ? / MEAS?, also while HOLD or
     /// AutoHold freeze the readout (before, a HOLD made READ? wait forever).
+    #[inline(never)] // size
     pub fn reading(&mut self, raw: Reading, can_draw: bool) -> Option<Reading> {
         self.last_raw = Some(raw);
         // A placeholder / provisional value on screen: this settled reading
@@ -2795,6 +1829,7 @@ impl App {
     }
 
     /// Poll the scope; draws the frame in scope views.
+    #[inline(never)] // size
     pub fn scope_poll(&mut self, now: u64, can_draw: bool) {
         let cyc = || unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) };
         // A scope CSV that finished (UF-13): release the record, toast.
@@ -2804,6 +1839,10 @@ impl App {
             return;
         }
         self.sp_csv_poll(now);
+        // The frequency counter (fcnt.rs, region C: not under the AD2 stream).
+        if (self.scope.fcnt.want || self.scope.fcnt.running) && !crate::hy3131::streaming() {
+            self.scope.fcnt_poll(now);
+        }
         // The protocol decoder: a slice of a record decode (app_decode.rs).
         self.dec_step();
         // Drag / pinch on the scope page: no new frames and no acquisition
@@ -2837,6 +1876,21 @@ impl App {
         if !self.scope.acquiring() && (!can_draw || self.redraw || (self.sp_on() && self.overlay.is_some())) {
             return;
         }
+        // The last frame is still being painted in slices (a busy trace at
+        // a fast timebase): finish it before taking the next record, else
+        // the slices draw a new record each and one screen shows parts of
+        // several (owner 2026-11-14, AM / FM at 100-200 ns/div: the trace
+        // broken where the slices met). The record waits in BUF.
+        // At most 32 passes held (a paint that never completes cannot stop
+        // the scope).
+        static HELD: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+        let held = HELD.load(core::sync::atomic::Ordering::Relaxed);
+        if page && !covered && held < 32 && crate::scope_ui::painting() && self.scope.may_wait() {
+            HELD.store(held + 1, core::sync::atomic::Ordering::Relaxed);
+            self.sp_paint_pass(now, covered);
+            return;
+        }
+        HELD.store(0, core::sync::atomic::Ordering::Relaxed);
         let t0 = cyc();
         crate::prof::enter(crate::prof::ACQ);
         let polled = if self.scope.wave_on() { self.wave_poll(now) } else { self.scope.poll(now) };
@@ -2860,8 +1914,8 @@ impl App {
                 // No linear record (rolling; a stopped record zoomed out beyond
                 // its length): no measurements, not the last frame's (#128).
                 if !self.meas_res.v[19].is_nan() || !self.meas_res2.v[19].is_nan() {
-                    self.meas_res = crate::scope_meas::Results { v: [f32::NAN; 20] };
-                    self.meas_res2 = crate::scope_meas::Results { v: [f32::NAN; 20] };
+                    self.meas_res = crate::scope_meas::Results::NONE;
+                    self.meas_res2 = crate::scope_meas::Results::NONE;
                     self.cursor_values();
                     self.meas = [f32::NAN; 4];
                     self.sp.cells_due = true;
@@ -2871,6 +1925,10 @@ impl App {
                 self.autoset_step(&f, now);
                 return;
             }
+            if scope_page::zero_cal_on() {
+                self.sp_zero_step(&f, now);
+                return;
+            }
             // A stopped scope only emits a frame on a change (a zoom, a V/div
             // rescale): always measure those, they do not repeat.
             let fresh = (now >= self.meas_next || !self.scope.s.run) && !f.data.is_empty();
@@ -2878,8 +1936,10 @@ impl App {
                 self.meas_next = now + 300;
                 let t1 = cyc();
                 crate::prof::enter(crate::prof::MEAS);
-                self.meas_res = crate::scope_meas::compute(&f.data, f.fs as f32, &self.scope);
-                self.meas_res2 = if self.meas_ch2_wanted() { self.ch2_meas(&f) } else { crate::scope_meas::Results { v: [f32::NAN; 20] } };
+                self.meas_res = crate::scope_meas::compute(&f.data, f.fs as f32, &self.scope, self.sp.hires);
+                self.meas_res2 = if self.meas_ch2_wanted() { self.ch2_meas(&f) } else { crate::scope_meas::Results::NONE };
+                self.meas_inter(&f);
+                self.sp_stat_push();
                 self.cursor_values();
                 crate::prof::exit(crate::prof::MEAS);
                 self.prof[1] = self.prof[1].max(cyc().wrapping_sub(t1) / 200);
@@ -2950,6 +2010,7 @@ impl App {
         self.sp_tick(now);
         self.sp.paint_due = false;
         crate::prof::exit(crate::prof::PAINT);
+        crate::prof::add(crate::prof::NPX, crate::scope_ui::graph().px.saturating_mul(200));
         // A long paint (a status change repaints the status badge and the
         // record bar, ~14 ms on the device model): the cell waits for the
         // next pass, so no pass stacks paint + cell (~10 ms) on top of the
@@ -2985,6 +2046,7 @@ impl App {
 
     /// A stopped scope emits no frames on its own: ask it for one re-render
     /// of the stored record (settings / cursor changes, view redraw).
+    #[inline(never)] // size
     fn scope_invalidate(&mut self) {
         self.scope.refresh();
     }
@@ -3010,1343 +2072,9 @@ impl App {
         self.gen.apply(s);
         if self.view == View::Gen {
             ui::gen_values(&self.gen);
+        } else if self.view == View::GenMod {
+            self.redraw = true;
         }
-    }
-
-    /// Handle a gesture. Returns true when the app takes the touch (a
-    /// touch-down or drag in the scope graph): the caller then tells the
-    /// tracker (`gesture::Tracker::capture`), so its release is never a view
-    /// swipe or a tap (../docs/history/scope-ui-plan.md §2.6).
-    pub fn gesture(&mut self, clk: &mut Clock, g: Gesture) -> bool {
-        let now = clk.now_ms();
-        self.last_input = now;
-        // Danger alarm (doc 4.10): silenced for this event by a tap on the
-        // alert's badge (that tap is the alarm's: nothing else happens) or
-        // toast (which closes, as any toast tap), or by any side key (which
-        // still does its job: stock keys always act). Before the lock /
-        // dim / screenshot gates: silencing is always allowed.
-        if self.alarm.sounding() {
-            let k = self.alarm_hit(&g);
-            if k != 0 && self.alarm.silence() && k == 2 {
-                return false;
-            }
-        }
-        // A scope-page drag / pinch whose end would be swallowed below (a
-        // screenshot, the lock, an overlay): end it now, so the acquisition
-        // is not left held and no stale pinch survives (review 7389e8a B1).
-        let blocked = crate::screenshot::frozen() || self.locked || self.overlay.is_some();
-        if blocked && matches!(g, Gesture::PinchEnd(_) | Gesture::Up(_) | Gesture::Cancel | Gesture::KeyDown(_)) {
-            self.sp_end_hold(now);
-        }
-        if crate::screenshot::frozen() && !matches!(g, Gesture::KeyUp(_)) {
-            return false;
-        }
-        if self.locked {
-            return false;
-        }
-        if self.dimmed {
-            self.dimmed = false;
-            backlight(self.backlight);
-            // In progress: a touch-down / key-down (or a touch that began
-            // before the dim) whose release is still to come. A finished
-            // event (DBG:TAP / DBG:SWIPE inject a bare Tap / swipe) leaves
-            // only the time window.
-            let open = !matches!(
-                g,
-                Gesture::Tap(_) | Gesture::Up(_) | Gesture::SwipeLeft | Gesture::SwipeRight | Gesture::SwipeUp | Gesture::SwipeDown
-                    | Gesture::KeyUp(_) | Gesture::MultiSwipeDown(_) | Gesture::PinchEnd(_) | Gesture::Cancel
-            );
-            self.wake_gate = Some((now, open));
-        }
-        // Wake gate: the waking touch / key and anything within
-        // WAKE_GATE_MS of it only woke the screen; the idle timers restarted
-        // (last_input above), as stock.
-        if let Some((t, open)) = self.wake_gate {
-            let start = matches!(g, Gesture::Down(_) | Gesture::KeyDown(_));
-            if now < t + WAKE_GATE_MS || (open && !start) {
-                return false;
-            }
-            self.wake_gate = None;
-        }
-        // A toast is not modal (owner's decision after device check f6c6e05:
-        // the "AC voltage here: use AC V?" hint took the first V tap): a touch
-        // on its box is for the toast (a tap there dismisses it); any other
-        // touch, swipe or side key dismisses it and goes on to the page.
-        if matches!(self.overlay, Some(crate::dialog::Overlay::Toast { .. })) {
-            let at = match g {
-                Gesture::Down(p) | Gesture::Tap(p) | Gesture::LongPress(p) | Gesture::Up(p) => Some(p),
-                Gesture::Drag(s, _, _) | Gesture::Move(s, _) => Some(s),
-                _ => None,
-            };
-            if at.is_some_and(|p| crate::dialog::toast_hit(p.x, p.y)) {
-                if matches!(g, Gesture::Tap(_)) {
-                    self.overlay_close();
-                }
-                return false;
-            }
-            self.overlay_close();
-        }
-        // A modal overlay takes every gesture: the confirm's buttons, any side
-        // key cancels it.
-        if let Some(o) = self.overlay {
-            match (o, g) {
-                (crate::dialog::Overlay::PowerOff { .. }, Gesture::Tap(p)) => match crate::dialog::power_off_hit(p.x, p.y) {
-                    Some(true) => {
-                        backlight(0);
-                        self.persist_now();
-                        power_off();
-                    }
-                    Some(false) => self.overlay_close(),
-                    None => {}
-                },
-                (crate::dialog::Overlay::PowerEntry { .. }, Gesture::Tap(p)) => match ui::pw::entry_hit(p.x, p.y) {
-                    Some(true) => self.pw_enter(clk),
-                    Some(false) => self.overlay_close(),
-                    None => {}
-                },
-                #[cfg(feature = "vdisk")]
-                (crate::dialog::Overlay::FwInstall { .. }, Gesture::Tap(p)) => {
-                    if let Some(yes) = crate::dialog::power_off_hit(p.x, p.y) {
-                        crate::vwrite::answer(yes);
-                        self.overlay_close();
-                        if yes {
-                            self.toast(now, "Installing firmware...", true);
-                        }
-                    }
-                }
-                #[cfg(feature = "vdisk")]
-                (crate::dialog::Overlay::FwInstall { .. }, Gesture::KeyDown(_)) => {
-                    crate::vwrite::answer(false);
-                    self.overlay_close();
-                }
-                (crate::dialog::Overlay::EnergyReset { .. }, Gesture::Tap(p)) => match crate::dialog::power_off_hit(p.x, p.y) {
-                    Some(true) => {
-                        self.overlay_close();
-                        self.dmm.pw.energy_reset();
-                        self.beep(now, 300);
-                        self.chart_dirty = true;
-                    }
-                    Some(false) => self.overlay_close(),
-                    None => {}
-                },
-                (crate::dialog::Overlay::FuseCheck { stage, .. }, Gesture::Tap(p)) => match (stage, crate::dialog::fuse_hit(p.x, p.y)) {
-                    // Start / Again.
-                    (0, Some(true)) | (2, Some(false)) => {
-                        self.dmm.fuse_start(clk);
-                        self.fuse_dialog(now, 1);
-                    }
-                    (1, Some(false)) => {
-                        self.dmm.fuse_cancel(clk);
-                        self.func_changed();
-                        self.overlay_close();
-                    }
-                    (0, Some(false)) | (2, Some(true)) => self.overlay_close(),
-                    _ => {}
-                },
-                // Zero... / V cal... (Power Settings): Start runs the job.
-                (crate::dialog::Overlay::PowJob { job, .. }, Gesture::Tap(p)) => match crate::dialog::fuse_hit(p.x, p.y) {
-                    Some(true) => {
-                        self.overlay_close();
-                        if job == crate::dmm::pw::JOB_ZERO {
-                            self.dmm.pw_zero_start(clk);
-                        } else {
-                            self.dmm.pw_vcal_start(clk);
-                        }
-                    }
-                    Some(false) => self.overlay_close(),
-                    None => {}
-                },
-                (crate::dialog::Overlay::FuseCheck { .. }, Gesture::KeyDown(_)) => {
-                    self.dmm.fuse_cancel(clk);
-                    self.func_changed();
-                    self.overlay_close();
-                }
-                (crate::dialog::Overlay::PowerOff { .. } | crate::dialog::Overlay::PowerEntry { .. } | crate::dialog::Overlay::EnergyReset { .. } | crate::dialog::Overlay::PowJob { .. }, Gesture::KeyDown(_)) => {
-                    self.overlay_close()
-                }
-                _ => {}
-            }
-            return false;
-        }
-        // The touch test page shows touches and keys, it does not act on
-        // them (app_touchtest.rs).
-        if self.view == View::TouchTest {
-            return self.tt_gesture(g);
-        }
-        if self.view == View::Decode {
-            if let Some(c) = self.log_gesture(clk, g) {
-                return c;
-            }
-        }
-        // The stock-replica scope page owns its touches and keys.
-        if self.sp_on() {
-            if let Some(c) = self.sp_gesture(clk, g) {
-                return c;
-            }
-        }
-        let mut captured = false;
-        // Temperature page pressed feedback (the keypad's rule below).
-        if self.temp_page_on() {
-            let k = self.dmm.t_sensor();
-            match g {
-                Gesture::Down(p) => {
-                    if let Some(c) = self.tp_pressed.take() {
-                        self.tp_key(c, false);
-                    }
-                    self.tp_pressed = ui::temp_hit(k, p.x, p.y);
-                    if let Some(c) = self.tp_pressed {
-                        self.tp_key(c, true);
-                    }
-                }
-                Gesture::Drag(_, p, _) | Gesture::Move(_, p) if ui::temp_hit(k, p.x, p.y) == self.tp_pressed => {}
-                _ => {
-                    if let Some(c) = self.tp_pressed.take() {
-                        self.tp_key(c, false);
-                    }
-                }
-            }
-        }
-        // Keypad pressed-key feedback (ui-review #11): the key under the
-        // finger is drawn pressed from touch-down until the touch ends.
-        if self.view == View::Keypad {
-            match g {
-                Gesture::Down(p) => {
-                    if let Some(c) = self.kp_pressed.take() {
-                        self.kp_key(c, false);
-                    }
-                    self.kp_pressed = ui::keypad_hit(self.kp_kind(), p.x, p.y);
-                    if let Some(c) = self.kp_pressed {
-                        self.kp_key(c, true);
-                    }
-                }
-                // A finger rolled off the key (its release may emit
-                // nothing): unpress; still on it: keep.
-                Gesture::Drag(_, p, _) | Gesture::Move(_, p) if ui::keypad_hit(self.kp_kind(), p.x, p.y) == self.kp_pressed => {}
-                _ => {
-                    if let Some(c) = self.kp_pressed.take() {
-                        self.kp_key(c, false);
-                    }
-                }
-            }
-        }
-        // The same rule on the menu tiles, list-page rows / stepper keys and
-        // the generator boxes (app_press.rs).
-        self.press_gesture(&g);
-        match g {
-            // Global gestures (UF-17 / UF-18), any view.
-            Gesture::MultiSwipeDown(3) => self.shot_request(now),
-            // One finger down the DMM page: start / stop the CSV recording.
-            Gesture::SwipeDown if self.view == View::Dmm => self.rec_toggle(now),
-            Gesture::MultiSwipeDown(2) => {
-                self.overlay = Some(crate::dialog::Overlay::PowerOff { until: now + crate::dialog::CONFIRM_MS });
-                self.redraw = true;
-                crate::dialog::power_off();
-                self.beep(now, 50);
-            }
-            Gesture::KeyDown(c) => {
-                self.beep(now, 50);
-                self.key(clk, c);
-            }
-            Gesture::KeyUp(1) if self.run_key == 1 => self.run_down = None,
-            // AUTO released before RUN_LONG_MS: the short press.
-            Gesture::KeyUp(2) if self.run_key == 2 && self.run_down.take().is_some() => self.auto_key_end(clk, false),
-            Gesture::Tap(_) | Gesture::SwipeLeft | Gesture::SwipeRight if self.view == View::Gallery => {
-                if matches!(g, Gesture::Tap(_)) {
-                    self.beep(now, 30);
-                }
-                if crate::gallery::get().touch(g) == crate::gallery::Out::Exit {
-                    self.show(View::Menu, clk);
-                }
-            }
-            Gesture::SwipeLeft | Gesture::SwipeRight if !is_page(self.view) => {
-                let i = View::CYCLE.iter().position(|&v| v == self.view).unwrap_or(0);
-                let n = View::CYCLE.len();
-                let j = if g == Gesture::SwipeLeft { (i + 1) % n } else { (i + n - 1) % n };
-                self.show(View::CYCLE[j], clk);
-            }
-            Gesture::Tap(p) => {
-                self.beep(now, 30);
-                self.tap(clk, p.x, p.y);
-                // Pressed feedback kept through the tap (app_press.rs).
-                if self.pressed.is_some() {
-                    self.press_after_tap();
-                }
-            }
-            // Long press on the A button: the inrush page (app_inrush.rs).
-            Gesture::LongPress(p) if self.view == View::Dmm && p.y >= ui::BTN_Y && ui::button_hit(p.x, p.y) == Some(1) => {
-                captured = true;
-                self.inrush_long_a(clk);
-            }
-            // Power meter: a long press on the energy readout (aux2) or the
-            // side column asks to reset the energy.
-            Gesture::LongPress(p) if self.view == View::Dmm && self.dmm.pw.on && ((p.x >= 402 && (175..279).contains(&p.y)) || ui::pw::energy_hit(p.x, p.y)) => {
-                captured = true;
-                self.pw_long_side(now);
-            }
-            Gesture::LongPress(p) if self.view == View::Dmm && self.dmm.pw.on && ui::HIST_HIT.contains(&p.y) => captured = true,
-            Gesture::LongPress(p) if self.view == View::Dmm && !self.dmm_view.bar_on && ui::HIST_HIT.contains(&p.y) => {
-                captured = true;
-                self.hist_n = 0;
-                self.beep(now, 300);
-                ui::history(&self.hist, 0, 0);
-            }
-            Gesture::LongPress(p) if self.view == View::Dmm && p.x >= 402 && (175..279).contains(&p.y) => {
-                captured = true;
-                // MIN/MAX/AVG column (REL box included): reset the statistics
-                // (UF-35; distinct from the history-row clear above).
-                self.meter.stats.clear();
-                self.beep(now, 300);
-                self.chart_dirty = true;
-            }
-            _ => {}
-        }
-        captured
-    }
-
-    /// A gesture that silences the danger alarm: 0 no, 1 yes and it goes on
-    /// (a side key, a tap on a toast), 2 yes and it ends here (a tap on the
-    /// alert badge: the DMM status slot ui::hold_label 119..202 x 1..33,
-    /// the combined view's strip badge, scope_ui ST_BADGE 19..81 x 46..63;
-    /// a few px around both).
-    fn alarm_hit(&self, g: &Gesture) -> u8 {
-        let p = match *g {
-            Gesture::KeyDown(_) => return 1,
-            Gesture::Tap(p) => p,
-            _ => return 0,
-        };
-        let (x, y) = (p.x, p.y);
-        if matches!(self.overlay, Some(crate::dialog::Overlay::Toast { .. })) && crate::dialog::toast_hit(x, y) {
-            return 1;
-        }
-        let badge = match self.view {
-            View::Dmm => (115..206).contains(&x) && y < 37,
-            View::DmmScope => (15..85).contains(&x) && (42..67).contains(&y),
-            _ => false,
-        };
-        if badge { 2 } else { 0 }
-    }
-
-    /// Close the overlay; the view is redrawn on the next tick.
-    fn overlay_close(&mut self) {
-        self.overlay = None;
-        self.redraw = true;
-        crate::dialog::toast_gone();
-    }
-
-    /// A screenshot gesture (3-finger swipe, the scope's Print screen). A
-    /// fast-log session or an upload holds the disk for an unbounded time:
-    /// "Disk busy" now, nothing written. The request used to wait in
-    /// `shot_req` for `can_draw`, which a fast-log session keeps false, so it
-    /// ran after the session (device 2026-10-23, S023) and never got the
-    /// Busy answer of screenshot.rs.
-    pub(crate) fn shot_request(&mut self, now: u64) {
-        if crate::fastlog::holds_disk() || crate::upload::busy() {
-            self.shot_toast(now, crate::screenshot::Shot::Busy);
-        } else {
-            self.shot_req = true;
-        }
-    }
-
-    /// UF-17: start writing the screen to the disk (screenshot.rs, in slices
-    /// from tick(), ~5 s; the screen is frozen until its last row is read):
-    /// a chirp now, a toast + beep when done (`shot_toast`). A swipe while one
-    /// is in flight is ignored with a low beep.
-    fn screenshot(&mut self, now: u64) {
-        let ok = crate::screenshot::start();
-        self.beep(now, if ok { 60 } else { 300 });
-    }
-
-    /// UF-28: before the idle power-off, "Auto power-off in 30 s" (20, 10)
-    /// with a beep that ignores a 0 % volume. Not an input: the countdown
-    /// goes on unless the user touches the screen or a key.
-    /// No idle shutdown (nor its countdown): Shutdown Never, or during a
-    /// MIN/MAX/AVG recording session (FR-02; started explicitly, see
-    /// Stats::rec), while the power meter integrates energy with a current
-    /// flowing, during a CSV recording (Record page: a 24 h log on battery;
-    /// decisions-2026-10-22.md #1), or while the inrush page is armed or
-    /// capturing (its stream runs: #144, a load that starts on its own), or
-    /// while the decoder's frame log runs (app_log.rs: a session left to
-    /// watch a bus). Dimming still applies. USB power holds it off through `idle` (`tick`,
-    /// autooff.rs).
-    fn off_held(&self) -> bool {
-        self.off_ms() == 0
-            || self.meter.stats.rec
-            || self.dmm.pw.integrating()
-            || crate::csvlog::active()
-            || crate::inrush::ses().streaming
-            || self.scope.log_on()
-    }
-
-    fn off_warn(&mut self, now: u64, idle: u64) {
-        let off = self.off_ms();
-        if self.off_held() || idle + OFF_WARN_MS <= off {
-            self.off_warned = 0;
-            return;
-        }
-        let k = (idle + OFF_WARN_MS - off) / OFF_WARN_STEP_MS;
-        if k < self.off_warned || k >= OFF_WARN_MS / OFF_WARN_STEP_MS {
-            return;
-        }
-        self.off_warned = k + 1;
-        // Dimmed: full backlight for the countdown (`dimmed` stays set, so
-        // the idle dim does not re-trigger; any input restores as usual).
-        if self.dimmed {
-            backlight(self.backlight);
-        }
-        buzzer(true, self.volume.max(ALERT_VOL));
-        self.beep_until = now + 200;
-        let mut b = [0u8; 32];
-        let mut t = [0u8; 16];
-        let secs = crate::dmm::format(&mut t, ((OFF_WARN_MS - k * OFF_WARN_STEP_MS) / 1000) as f32, 0);
-        let mut n = 0;
-        for part in ["Auto power-off in ", secs, " s"] {
-            b[n..n + part.len()].copy_from_slice(part.as_bytes());
-            n += part.len();
-        }
-        let txt = core::str::from_utf8(&b[..n]).unwrap_or("");
-        if !self.toast_defer(txt, false) {
-            self.toast_draw(now, txt, false);
-        }
-    }
-
-    /// Wrong-connection alert of the latest reading (sentinel.rs): a toast
-    /// once per assertion, in any view; LIVE? beeps once 100 ms, V-JACK? is
-    /// silent. The badge comes with the reading (DMM status slot,
-    /// combined-view strip). The dangerous ones (doc 4.10: A-JACK, A-PROT
-    /// while its current flows, a current above the 10 A rating) are the
-    /// danger alarm's (`alert_beep`): noted here per reading.
-    fn alert(&mut self, now: u64, r: &Reading) {
-        use crate::sentinel::Alert;
-        let a = r.alert;
-        // A-PROT: dangerous while the current flows. It trips only in DC V /
-        // mV, which keep the probe in the row while latched (doc 4.8): its
-        // reading below APROT_GONE_A = the source is gone and the latch only
-        // waits for the user (badge, no alarm). In a function without the
-        // probe (the latch holds there too) its last value stands: a source
-        // removed before the change stays quiet (the user did the right
-        // thing: no new alarm), one still there keeps sounding (the cap).
-        // A-JACK only where V-COM cannot fake it (sentinel `ajack_alarm`:
-        // not in the ohm-network rows; doc 4.10): the badge stays.
-        self.danger_rd = (a == Alert::AJack && self.dmm.sent.ajack_alarm()) || (a == Alert::AProt && self.dmm.sent.probe_a >= crate::sentinel::APROT_GONE_A);
-        let pw = r.power.map(|p| (p.ik, p.i_ol, p.i));
-        if crate::danger::over_rating(r.mode, r.range, r.main.ol, r.si, pw) {
-            self.i10_since.get_or_insert(now);
-        } else {
-            self.i10_since = None;
-        }
-        let seq = self.dmm.sent.seq;
-        if seq != self.alert_seq {
-            self.alert_seq = seq;
-            if a != Alert::None {
-                if !is_page(self.view) || self.view == View::Menu {
-                    self.toast(now, crate::dmm::pw::hint_toast(a, self.dmm.pw.on), false);
-                }
-                match a {
-                    Alert::Live => self.beep(now, 100),
-                    // OVERLOAD: one 300 ms beep (doc 4.4) at the key / alert
-                    // volume also with the key beep off (a safety cue, as
-                    // A-JACK's pattern); the toast says why the range changed.
-                    Alert::Overload => {
-                        buzzer(true, self.volume);
-                        self.beep_until = now + 300;
-                    }
-                    _ => {}
-                }
-            }
-        }
-        // The power meter's expired current limit (its own pattern).
-        if !(self.dmm.pw.on && self.dmm.pw_state().over == 2) {
-            self.alert_beep_t0 = None;
-        }
-    }
-
-    /// Per pass: the danger alarm (danger.rs, doc 4.10) owns the buzzer
-    /// while it sounds (Loud: 100 % whatever the volume; Volume: the key /
-    /// alert volume). Only with the DMM running: no readings, no claim (the
-    /// scope / generator views switch its rail off). Otherwise the power
-    /// meter's current-limit pattern: 3 x 50 ms (50 ms apart) every 2 s at
-    /// the key / alert volume (0 % = silent); never over another beep in
-    /// progress.
-    fn alert_beep(&mut self, now: u64) {
-        let i10 = self.i10_since.is_some_and(|t| now.saturating_sub(t) >= crate::danger::I10_ASSERT_MS);
-        let active = (self.danger_rd || i10) && self.scope.dmm_rail();
-        match self.alarm.feed(now, active, self.alarm_mode != crate::danger::OFF) {
-            crate::danger::Out::Tone(t) => {
-                buzzer_tone(t, if self.alarm_mode == crate::danger::LOUD { 100 } else { self.volume });
-                self.alert_buzz = false;
-                return;
-            }
-            crate::danger::Out::Stop => {
-                buzzer_tone(0, 0);
-                self.beep_until = 0;
-                self.alert_buzz = false;
-            }
-            crate::danger::Out::Idle => {}
-        }
-        let on = match self.alert_beep_t0 {
-            Some(t0) => {
-                let ph = now.saturating_sub(t0) % 2000;
-                ph < 250 && (ph / 50) % 2 == 0
-            }
-            None => false,
-        };
-        if on != self.alert_buzz && self.beep_until == 0 {
-            self.alert_buzz = on;
-            buzzer(on, self.volume);
-        }
-    }
-
-    /// Fuse-check dialog (doc 4.3 / 4.7) at `stage` (0 instructions, 1
-    /// measuring, 2 the verdict of `Dmm::fuse_state`).
-    fn fuse_dialog(&mut self, now: u64, stage: u8) {
-        use crate::dialog as d;
-        let until = now + if stage == 1 { 20_000 } else { 60_000 };
-        self.overlay = Some(d::Overlay::FuseCheck { until, stage });
-        self.redraw = true;
-        self.last_input = now;
-        let mut b = [0u8; 32];
-        ui::fuse_screen(stage, self.dmm.fuse_state(), &mut b);
-    }
-
-    /// Per tick: a fuse check that ended (dialog or SYST:FUSE:TEST) -> the
-    /// meter restarts on the function it went back to; the dialog shows
-    /// the verdict with a beep (100 ms OK, 300 ms otherwise).
-    fn fuse_tick(&mut self, _clk: &mut Clock, now: u64) {
-        let busy = self.dmm.fuse_state() == crate::sentinel::FuseRes::Busy;
-        if self.fuse_busy && !busy {
-            self.func_changed();
-            let aborted = self.dmm.fuse_state() == crate::sentinel::FuseRes::Idle;
-            if aborted && matches!(self.overlay, Some(crate::dialog::Overlay::FuseCheck { .. })) {
-                // Ended by another choice (a SCPI CONF:, the BT mode byte).
-                self.overlay_close();
-            } else if let Some(crate::dialog::Overlay::FuseCheck { stage: 1, .. }) = self.overlay {
-                let ok = matches!(self.dmm.fuse_state(), crate::sentinel::FuseRes::Ok(_));
-                buzzer(true, self.volume);
-                self.beep_until = now + if ok { 100 } else { 300 };
-                self.fuse_dialog(now, 2);
-            }
-        }
-        self.fuse_busy = busy;
-    }
-
-    /// A toast over the view (dialog.rs); the view is redrawn when it goes.
-    /// Dropped while a screenshot reads the panel (it would land in the rows
-    /// not read yet; screenshot.rs "Frozen image"); the caller's beep stays.
-    /// A confirm / dialog up (`Overlay::modal`): the toast waits for its end
-    /// (`toast_defer`) instead of replacing it. A toast used to take the
-    /// overlay slot: the confirm vanished without its No path (the energy
-    /// reset's Yes then hit the bare page: powtest ereset-hint; a fuse check
-    /// kept measuring, a firmware question stayed unanswered).
-    fn toast(&mut self, now: u64, txt: &str, ok: bool) {
-        self.last_input = now;
-        if crate::screenshot::frozen() || self.toast_defer(txt, ok) {
-            return;
-        }
-        self.toast_draw(now, txt, ok);
-    }
-
-    /// Keep `txt` for after the confirm that is up (or the scope popup's
-    /// repaint, `toast_hold`); false = none is up.
-    fn toast_defer(&mut self, txt: &str, ok: bool) -> bool {
-        if !self.toast_hold && !self.overlay.is_some_and(|o| o.modal()) {
-            return false;
-        }
-        let mut n = txt.len().min(TOAST_LATER_MAX);
-        while !txt.is_char_boundary(n) {
-            n -= 1;
-        }
-        self.toast_later[..n].copy_from_slice(&txt.as_bytes()[..n]);
-        self.toast_later_n = n as u8;
-        self.toast_later_ok = ok;
-        true
-    }
-
-    /// The deferred toast, once the confirm has gone and the page under it
-    /// is drawn again (`tick`). Not an input: the idle timers go on.
-    #[inline(never)]
-    fn toast_later_show(&mut self, now: u64) {
-        let (b, n) = (self.toast_later, self.toast_later_n as usize);
-        self.toast_later_n = 0;
-        if crate::screenshot::frozen() {
-            return;
-        }
-        self.toast_draw(now, core::str::from_utf8(&b[..n]).unwrap_or(""), self.toast_later_ok);
-    }
-
-    fn toast_draw(&mut self, now: u64, txt: &str, ok: bool) {
-        self.sp_end_hold(now);
-        self.overlay = Some(crate::dialog::Overlay::Toast { until: now + crate::dialog::TOAST_MS });
-        self.redraw = true;
-        crate::dialog::toast(txt, ok);
-    }
-
-    /// Start a CSV recording of the current DMM function (DMM page swipe
-    /// down, SCPI LOG:CSV ON). False: no reading of the function yet, a
-    /// recording is already running.
-    #[inline(never)] // .cold (link-native.x): once per recording
-    pub fn rec_start(&mut self, now: u64) -> bool {
-        let Some(r) = self.meter.live().copied() else { return false };
-        let func = crate::meter::func_of(&r);
-        let range = if r.auto { "AUTO" } else { "MANUAL" };
-        if !crate::csvlog::start(crate::csvlog::func_label(func), crate::meter::base_unit(r.main.unit), range, now) {
-            return false;
-        }
-        self.rec_func = func;
-        true
-    }
-
-    /// Why a CSV recording cannot start now (SCPI LOG:CSV ON; the pages
-    /// that start one are not reachable then): the Wave view and the inrush
-    /// page stream AD2 and pause the DMM poll, so it would record no rows
-    /// (device 9d56ca6: accepted, READ? 9.9E37; docs/ram-budget.md, the
-    /// logger::RING row). Their own entries refuse a running recording.
-    pub fn rec_conflict(&self) -> Option<&'static str> {
-        if self.scope.wave_on() {
-            Some("Settings conflict: Wave view")
-        } else if self.view == View::Inrush {
-            Some("Settings conflict: inrush page")
-        } else {
-            None
-        }
-    }
-
-    /// DMM page swipe down: stop a running recording (its result toast
-    /// follows when the last rows are on the disk), or start one.
-    fn rec_toggle(&mut self, now: u64) {
-        if crate::csvlog::active() {
-            crate::csvlog::stop();
-            self.beep(now, 60);
-        } else if self.rec_start(now) {
-            self.beep(now, 60);
-            self.toast(now, "Recording CSV", true);
-        } else {
-            self.beep(now, 300);
-            self.toast(now, "No reading to log", false);
-        }
-    }
-
-    /// The outcome of a finished CSV recording.
-    fn rec_toast(&mut self, now: u64, st: crate::csvlog::Status) {
-        use crate::csvlog::State;
-        let mut t = *b"Saved LOG000.DLG";
-        let (txt, ok) = match (st.state, st.file) {
-            (State::Done, Some(n)) => {
-                t[9] = b'0' + (n / 100 % 10) as u8;
-                t[10] = b'0' + (n / 10 % 10) as u8;
-                t[11] = b'0' + (n % 10) as u8;
-                (core::str::from_utf8(&t).unwrap_or("Saved"), true)
-            }
-            (State::Full, _) => ("Disk full: log ended", false),
-            (State::NoDisk, _) => ("No disk", false),
-            _ => ("Log failed", false),
-        };
-        self.toast(now, txt, ok);
-        self.beep(now, if ok { 100 } else { 500 });
-    }
-
-    fn shot_toast(&mut self, now: u64, shot: crate::screenshot::Shot) {
-        use crate::screenshot::Shot;
-        self.last_input = now;
-        let mut t = *b"Saved S000.BMP";
-        let (txt, ok) = match shot {
-            Shot::Saved(n) => {
-                t[7] = b'0' + (n / 100 % 10) as u8;
-                t[8] = b'0' + (n / 10 % 10) as u8;
-                t[9] = b'0' + (n % 10) as u8;
-                (core::str::from_utf8(&t).unwrap_or("Saved"), true)
-            }
-            Shot::NoDisk => ("No disk", false),
-            Shot::Full => ("Disk full", false),
-            Shot::Error => ("Screenshot failed", false),
-            Shot::Busy => ("Disk busy", false),
-        };
-        self.toast(now, txt, ok);
-        self.beep(now, if ok { 100 } else { 500 });
-    }
-
-    #[inline(never)] // .cold (link-native.x): on a key press
-    fn key(&mut self, clk: &mut Clock, code: u8) {
-        let now = clk.now_ms();
-        match code {
-            0 if self.band_until != 0 => self.band_close(),
-            0 if self.view == View::Gallery => {
-                if crate::gallery::get().back() == crate::gallery::Out::Exit {
-                    self.show(View::Menu, clk);
-                }
-            }
-            0 => {
-                // Walk one step up the page tree, not straight to the
-                // instrument: Settings -> Menu -> instrument.
-                // The old code sent every menu page to back_view, so the back
-                // key in Settings skipped their parent. Device -> the main
-                // menu: on the stock, Device is a section of the one Settings
-                // screen, and MENU there leaves Settings (device check 519fb8a:
-                // MENU on Device returned to Settings 3/3 of the old pages, where the next
-                // "menu" tap changed the USB disk row). Range / Keypad still
-                // pop to the view they were opened from.
-                let v = match self.view {
-                    View::Device => View::Menu,
-                    View::Help => View::Settings,
-                    View::Settings => View::Menu,
-                    View::Keypad if self.kp_dmm() => self.kp_back(),
-                    View::Record => self.rec_back,
-                    View::Limits => self.limits_back(),
-                    View::Menu | View::Range | View::Keypad | View::Inrush => self.back_view,
-                    _ => View::Menu,
-                };
-                self.show(v, clk);
-            }
-            1 => match self.view {
-                // The inrush page: RUN = Arm / Cancel.
-                View::Inrush => self.inrush_button(clk),
-                View::Gen => {
-                    let mut st = self.gen.s;
-                    st.on = !st.on;
-                    self.gen_set(st);
-                }
-                // (The scope page handles its own keys: scope_page.rs.)
-                _ => {
-                    let h = !self.meter.hold;
-                    self.meter.set_hold(h);
-                    self.dmm_view.invalidate();
-                    if matches!(self.view, View::Dmm | View::DmmScope) {
-                        self.run_down = Some(now);
-                        self.run_key = 1;
-                    }
-                }
-            },
-            // The inrush page holds the 10 A range: no autorange.
-            2 if self.view == View::Inrush => self.beep(now, 300),
-            // The generator's Signal page (and its keypad) has no AUTO
-            // function: the key does nothing there (it used to set the
-            // DMM's autorange).
-            2 if self.view == View::Gen || (self.view == View::Keypad && !self.kp_dmm()) => {}
-            // V / A / ohm: the range step on release, the autorange when held
-            // (auto_key_end).
-            2 if !self.dmm.pw.on && matches!(self.dmm.button(), Button::Volt | Button::Amp | Button::Ohm | Button::Cap) => {
-                self.run_down = Some(now);
-                self.run_key = 2;
-            }
-            2 => {
-                self.meter.rel_off();
-                self.meter.set_hold(false);
-                let was = self.dmm.is_auto();
-                self.dmm.auto_key(clk);
-                self.auto_entered(was);
-                self.dmm_view.invalidate();
-            }
-            _ => match self.view {
-                // Power meter: its Power Settings page (View::Range).
-                View::Dmm | View::DmmScope if self.has_range_page() => self.show(View::Range, clk),
-                // No range page (continuity / diode, frequency): the Hold &
-                // Limits page.
-                View::Dmm | View::DmmScope => self.show(View::Limits, clk),
-                View::Range | View::Limits | View::Record | View::Inrush => {
-                    let v = self.back_view;
-                    self.show(v, clk)
-                }
-                _ => {}
-            },
-        }
-    }
-
-    /// AUTO in V / A / ohm / capacitance, released (`long` false) or held RUN_LONG_MS.
-    /// Short: in autorange the current range becomes the manual one; in a
-    /// manual range the next higher one (the MF page's order, 60 mV and
-    /// 60 ohm included), the highest wrapping to the lowest. Long: the
-    /// default autorange (V: AUTO+, A and ohm: AUTO). Both release HOLD and
-    /// REL as before; AutoHold stays as it is.
-    #[inline(never)]
-    fn auto_key_end(&mut self, clk: &mut Clock, long: bool) {
-        let now = clk.now_ms();
-        let b = self.dmm.button();
-        // The function changed while the key was held: nothing.
-        if self.dmm.pw.on || !matches!(b, Button::Volt | Button::Amp | Button::Ohm | Button::Cap) {
-            return;
-        }
-        self.meter.rel_off();
-        self.meter.set_hold(false);
-        let item = if long {
-            self.beep(now, 200);
-            if b == Button::Volt { Some(255) } else { None }
-        } else {
-            let items = ui::range_items(b);
-            let manual = |i: usize| items.get(i).and_then(|it| it.1).filter(|&c| c != 255);
-            let n = (0..items.len()).take_while(|&i| manual(i).is_some()).count();
-            let cur = self.range_sel_manual();
-            // The items before AUTO, in a ring; from one after it (ohm
-            // 600 Mohm, experimental) back to the first.
-            let i = match cur {
-                Some(i) if !self.dmm.is_auto() => if i + 1 < n { i + 1 } else { 0 },
-                Some(i) => i,
-                None => 0,
-            };
-            manual(i)
-        };
-        // Held into AUTO: the placeholder (AUTO, dashes) at once, as the
-        // range page's AUTO item and RES:RANG:AUTO do; before, the last
-        // manual reading stayed with MANU until the next conversion.
-        let was = self.dmm.is_auto();
-        self.dmm.set_range(clk, item);
-        self.auto_entered(was);
-        self.dmm_view.invalidate();
-        self.redraw |= matches!(self.view, View::Range | View::Limits);
-    }
-
-    #[inline(never)] // .cold (link-native.x): on a tap
-    fn tap(&mut self, clk: &mut Clock, x: u16, y: u16) {
-        let now = clk.now_ms();
-        if self.dmm.pw.on && self.pw_tap(clk, x, y) {
-            return;
-        }
-        match self.view {
-            // REL button (stock (402,205,76,38); 36 high since SD, ui::chart).
-            View::Dmm if x >= 402 && (205..241).contains(&y) => self.rel_toggle(now),
-            View::Dmm if x >= 402 && (175..279).contains(&y) => {
-                // MIN/MAX/AVG column outside the REL box: start / stop a
-                // recording session. Starting clears the statistics; while it
-                // runs the idle shutdown is off (FR-02). Long press = reset.
-                let on = !self.meter.stats.rec;
-                if on {
-                    self.meter.stats.clear();
-                }
-                self.meter.stats.rec = on;
-                self.chart_dirty = true;
-            }
-            View::Dmm if !self.dmm_view.bar_on && ui::HIST_HIT.contains(&y) => {
-                // History row: record the shown value (not OL). While HOLD
-                // (or an AutoHold capture) that is the frozen value (UF-27:
-                // owners hold a reading, then store it).
-                if let Some(r) = self.meter.shown().copied() {
-                    if !r.main.ol {
-                        let i = if self.hist_n < 5 { self.hist_n } else { (self.hist_new + 1) % 5 };
-                        self.hist[i] = (r.main.v, r.main.dec, r.main.unit);
-                        self.hist_n = (self.hist_n + 1).min(5);
-                        self.hist_new = i;
-                        ui::history(&self.hist, self.hist_n, self.hist_new);
-                    }
-                }
-            }
-            View::Gallery => {} // gestures go to gallery::touch (App::gesture)
-            // Gestures go to app_touchtest.rs (App::gesture).
-            View::TouchTest => {}
-            View::Inrush => self.inrush_tap(clk, x, y),
-            // (The frame log handles its own taps: app_log.rs.)
-            View::Decode => {}
-            View::Device => {
-                // Any tap dismisses back to Settings (its parent; MENU goes
-                // on to the main menu, see key()).
-                self.show(View::Settings, clk);
-            }
-            View::Help => {
-                // Title bar: back to Settings > Other (as MENU); elsewhere: the
-                // next help page (wraps).
-                if ui::title_back_hit(y) {
-                    self.show(View::Settings, clk);
-                } else {
-                    self.help_page = (self.help_page + 1) % ui::HELP.len();
-                    self.redraw = true;
-                }
-            }
-            View::Keypad => {
-                let freq = self.kp_target == 0;
-                let back = self.kp_back();
-                let key = ui::keypad_hit(self.kp_kind(), x, y);
-                // Select-all prefill: the first digit / '.' / backspace
-                // replaces the whole value; H/K/M keep it selected (a unit
-                // change); the sign toggle edits it.
-                match key {
-                    Some(b'=') | None => {}
-                    Some(c) => {
-                        if self.kp_sel && !matches!(c, b'H' | b'K' | b'M' | b'-') {
-                            self.kp_n = 0;
-                        }
-                        if c != b'H' && c != b'K' && c != b'M' {
-                            self.kp_sel = false;
-                        }
-                        self.kp_edit = true;
-                    }
-                }
-                match key {
-                    Some(b'=') => {
-                        if self.kp_edit {
-                            self.kp_apply();
-                        }
-                        if core::mem::take(&mut self.ntc_reenter) {
-                            self.dmm.set_t_sensor(clk, 6);
-                            self.func_changed();
-                            self.last_raw = None;
-                        }
-                        self.show(back, clk);
-                    }
-                    Some(b'<') => self.kp_n = self.kp_n.saturating_sub(1),
-                    Some(c @ (b'H' | b'K' | b'M')) => self.kp_mult = c,
-                    Some(b'-') => {
-                        // Sign toggle at the front.
-                        let n = self.kp_n;
-                        if self.kp_buf[..n].first() == Some(&b'-') {
-                            self.kp_buf.copy_within(1..n, 0);
-                            self.kp_n -= 1;
-                        } else if n < self.kp_buf.len() - 1 {
-                            self.kp_buf.copy_within(0..n, 1);
-                            self.kp_buf[0] = b'-';
-                            self.kp_n += 1;
-                        }
-                    }
-                    Some(c) => {
-                        // Limits: up to 5 digits plus sign and point.
-                        let digits = self.kp_buf[..self.kp_n].iter().filter(|d| d.is_ascii_digit()).count();
-                        let ok = match self.kp_target {
-                            0 => self.kp_n < 7,
-                            1 | 2 | 5 | KP_NTC_BETA => self.kp_n < 5,
-                            KP_T_OFFS => self.kp_n < 5,
-                            KP_NTC_R25 => self.kp_n < 7,
-                            _ => c == b'.' || digits < 5,
-                        };
-                        if ok && self.kp_n < self.kp_buf.len() - 1 && !(c == b'.' && self.kp_buf[..self.kp_n].contains(&b'.')) {
-                            self.kp_buf[self.kp_n] = c;
-                            self.kp_n += 1;
-                        }
-                    }
-                    None => {
-                        // Outside the keypad: cancel.
-                        if !(x >= 224 && y >= if freq { 142 } else { 100 }) {
-                            self.show(back, clk);
-                        }
-                        return;
-                    }
-                }
-                let (_, unit) = self.kp_labels();
-                let n = self.kp_n;
-                let t = core::str::from_utf8(&self.kp_buf[..n]).unwrap_or("");
-                ui::keypad_input(freq, t, unit, self.kp_sel);
-            }
-            View::Range if self.dmm.hy_mode() == 15 => {
-                let k = self.dmm.t_sensor();
-                match ui::temp_hit(k, x, y) {
-                    Some(ui::TK_OK) => {
-                        let v = self.back_view;
-                        self.show(v, clk);
-                        return;
-                    }
-                    Some(ui::TK_LIMITS) => {
-                        self.show(View::Limits, clk);
-                        return;
-                    }
-                    Some(ui::TK_RECORD) => {
-                        self.record_open(clk);
-                        return;
-                    }
-                    Some(i @ 0..=6) => {
-                        if i != k {
-                            self.dmm.set_t_sensor(clk, i);
-                            self.func_changed();
-                            self.last_raw = None;
-                        }
-                    }
-                    Some(ui::TK_UNIT) => {
-                        let f = !self.dmm.temp_f();
-                        self.set_temp_f(f);
-                    }
-                    Some(i @ (ui::TK_MINUS | ui::TK_PLUS)) => {
-                        let d = if i == ui::TK_MINUS { -0.1 } else { 0.1 };
-                        self.set_t_offs(self.dmm.t_offs(k) + d);
-                        return;
-                    }
-                    Some(ui::TK_OFFS) => {
-                        self.kp_open(KP_T_OFFS, clk);
-                        return;
-                    }
-                    Some(ui::TK_R25) => {
-                        self.kp_open(KP_NTC_R25, clk);
-                        return;
-                    }
-                    Some(ui::TK_BETA) => {
-                        self.kp_open(KP_NTC_BETA, clk);
-                        return;
-                    }
-                    Some(_) | None => return,
-                }
-                self.redraw = true;
-            }
-            View::Range => {
-                let b = self.dmm.button();
-                if app_wave::WAVE_BUILD && matches!(b, Button::Volt | Button::Amp) && ui::wave_hit(x, y) {
-                    self.wave_open(clk);
-                    return;
-                }
-                if app_wave::WAVE_BUILD && b == Button::Amp && ui::inrush_hit(x, y) {
-                    let _ = self.inrush_open(clk);
-                    return;
-                }
-                match ui::range_hit(b, self.range_sel(), x, y) {
-                    Some(Ok(i)) => {
-                        let item = ui::range_items(b)[i].1;
-                        let was = self.dmm.is_auto();
-                        self.dmm.set_range(clk, item);
-                        self.auto_entered(was);
-                        self.meter.rel_off();
-                        self.redraw = true;
-                    }
-                    Some(Err(2)) => {
-                        let v = self.back_view;
-                        self.show(v, clk);
-                    }
-                    Some(Err(4)) => self.show(View::Limits, clk),
-                    Some(Err(7)) => self.record_open(clk),
-                    Some(Err(5)) if b == Button::Amp => self.fuse_dialog(now, 0),
-                    Some(Err(8)) if b == Button::Ohm => {
-                        self.ohm_null_tap(now);
-                        self.redraw = true;
-                    }
-                    Some(Err(k @ 0..=1)) if b == Button::Ohm => {
-                        if k != self.dmm.ohm_var() {
-                            self.dmm.set_ohm_var(clk, k);
-                            self.func_changed();
-                        }
-                        self.redraw = true;
-                    }
-                    Some(Err(k @ (0 | 1 | 3 | 6))) => {
-                        // DC / AC / AC+DC / AUTO buttons (Err 0 / 1 / 3 / 6)
-                        // -> sub-mode 0 / 1 / 2 / 3.
-                        let sub = match k {
-                            3 => 2,
-                            6 => 3,
-                            k => k,
-                        };
-                        if sub != self.dmm.sub() {
-                            self.dmm.set_sub(clk, sub);
-                            self.func_changed();
-                        }
-                        self.redraw = true;
-                    }
-                    Some(Err(_)) | None => {}
-                }
-            }
-            View::Dmm => {
-                if ui::value_hit(x, y) {
-                    self.resolution_cycle(now);
-                } else if ui::rate_chip_hit(x, y) {
-                    self.rate_cycle(now);
-                } else if self.wave_avail() && ui::wave_chip_hit(x, y) {
-                    self.wave_open(clk);
-                } else if x < ui::CHART_X && ui::chart_rows().contains(&y) {
-                    self.chart_rate = ui::trend_next(self.chart_rate);
-                    self.chart_n = 0;
-                    self.chart_dirty = true;
-                } else if x < ui::CHART_X + ui::CHART_W && ui::chart_rows().contains(&y) {
-                    // The plot (a single tap does nothing there): a double
-                    // tap switches the bargraph <-> the history row, as
-                    // Settings > Display > DMM row (not with the power
-                    // meter, which has its own row).
-                    if self.chart_tap != 0 && now.saturating_sub(self.chart_tap) <= CHART_DOUBLE_MS {
-                        self.chart_tap = 0;
-                        if !self.dmm.pw.on {
-                            self.dmm_view.bar_on = !self.dmm_view.bar_on;
-                            self.redraw = true;
-                        }
-                    } else {
-                        self.chart_tap = now.max(1);
-                    }
-                } else if let Some(i) = ui::button_hit(x, y) {
-                    self.press_func(clk, i);
-                }
-            }
-            View::DmmScope => {
-                // Open function band: its buttons (kept open 4 s from the
-                // last tap); a tap anywhere else closes it first.
-                if self.band_until != 0 {
-                    if let Some(i) = ui::func_band_hit(x, y) {
-                        self.band_until = now + BAND_MS;
-                        self.press_func(clk, i);
-                        return;
-                    }
-                    self.band_close();
-                    return;
-                }
-                // (Strip, panel, badges: scope_page.rs.)
-            }
-            // The scope page handles its own taps (scope_page.rs).
-            View::Scope => {}
-            View::Gen => {
-                let mut st = self.gen.s;
-                if ui::gen_run_hit(x, y) {
-                    // RUN/STOP label: output on / off, as the RUN key.
-                    st.on = !st.on;
-                } else if ui::gen_wave_hit(x, y) {
-                    let k = Wave::ALL.iter().position(|&w| w == st.wave).unwrap_or(0);
-                    st.wave = Wave::ALL[(k + 1) % 4];
-                } else if let Some(b) = ui::gen_box_hit(x, y) {
-                    // Frequency, Vpp, Offset, Duty (square only, any f).
-                    match b {
-                        0 => self.kp_open(0, clk),
-                        1 => self.kp_open(1, clk),
-                        2 => self.kp_open(5, clk),
-                        _ if st.wave == Wave::Square => self.kp_open(2, clk),
-                        _ => {}
-                    }
-                    return;
-                } else {
-                    return;
-                }
-                // Wave change: the set frequency is kept as is (a wave that
-                // cannot play it runs at its limit, gen::Gen::freq_clamped),
-                // so cycling back to Square restores it.
-                self.gen_set(st);
-            }
-            View::Menu => match ui::main_menu_hit(x, y) {
-                Some(0) => self.show(View::Dmm, clk),
-                Some(1) => self.show(View::Scope, clk),
-                Some(2) => self.show(View::Gen, clk),
-                Some(3) => {
-                    self.set_tab = 0;
-                    self.show(View::Settings, clk)
-                }
-                Some(5) => {
-                    crate::gallery::get().open();
-                    self.show(View::Gallery, clk);
-                }
-                Some(_) => {
-                    let c = self.combo;
-                    self.show(c, clk);
-                }
-                None => {}
-            },
-            View::Limits => {
-                if ui::title_back_hit(y) {
-                    let v = self.limits_back();
-                    self.show(v, clk);
-                    return;
-                }
-                let slot = crate::meter::lim_slot(self.dmm.func_shown());
-                let live = self.meter.live().copied().filter(|r| !r.main.ol && crate::meter::func_of(r) == self.dmm.func_shown());
-                let l = &mut self.meter.lim[slot];
-                match ui::list_hit(y, ui::LIMIT_ROWS.len()) {
-                    Some(0) => {
-                        let on = !self.meter.ahold;
-                        self.meter.set_ahold(on);
-                    }
-                    Some(1) => l.on = !l.on,
-                    Some(k @ (2 | 3)) => {
-                        self.kp_unit = self.lim_unit();
-                        self.kp_open(if k == 2 { 3 } else { 4 }, clk);
-                        return;
-                    }
-                    // Limit = the live (REL-applied) reading; also turns the
-                    // check on.
-                    Some(k @ (4 | 5)) => match live {
-                        Some(r) => {
-                            if k == 4 {
-                                l.hi = Some(r.si);
-                            } else {
-                                l.lo = Some(r.si);
-                            }
-                            l.on = true;
-                        }
-                        None => return,
-                    },
-                    Some(6) => {
-                        l.hi = None;
-                        l.lo = None;
-                    }
-                    Some(7) => self.meter.lim_beep = !self.meter.lim_beep,
-                    Some(8) => {
-                        self.record_open(clk);
-                        return;
-                    }
-                    _ => return,
-                }
-                self.meter.recheck();
-                self.redraw = true;
-            }
-            View::Record => {
-                if ui::title_back_hit(y) {
-                    let v = self.rec_back;
-                    self.show(v, clk);
-                    return;
-                }
-                let now = clk.now_ms();
-                match ui::list_hit(y, ui::RECORD_ROWS.len()) {
-                    Some(k) if ui::REC_STEP_ROWS.contains(&k) => {
-                        // A running recording keeps its settings.
-                        if crate::csvlog::active() {
-                            self.beep(now, 300);
-                            self.toast(now, "Stop the recording first", false);
-                            return;
-                        }
-                        if crate::fastlog::active() {
-                            self.beep(now, 300);
-                            self.toast(now, "Stop the recording first", false);
-                            return;
-                        }
-                        let (_, mut di) = crate::csvlog::next();
-                        let mut ii = self.rec_ival() as u8;
-                        let d = ui::record_step(x) as i16;
-                        let step = |v: u8, n: usize| (v as i16 + d).clamp(0, n as i16 - 1) as u8;
-                        match k {
-                            0 => ii = step(ii, ui::REC_INTERVALS.len()),
-                            1 => crate::csvlog::set_change(step(crate::csvlog::change(), ui::REC_CHANGES.len())),
-                            _ => di = step(di, ui::REC_DURATIONS.len()),
-                        }
-                        self.rec_fast = ii as usize == ui::REC_FAST;
-                        let ii = if self.rec_fast { crate::csvlog::next().0 } else { ii };
-                        crate::csvlog::set_next(ii, di);
-                    }
-                    Some(ui::REC_START_ROW) if self.rec_fast || crate::fastlog::active() => {
-                        if self.record_fast_tap(now, clk) {
-                            return;
-                        }
-                    }
-                    Some(ui::REC_START_ROW) => {
-                        let was = crate::csvlog::active();
-                        self.rec_toggle(now);
-                        // Start returns to the DMM page it came from.
-                        if !was && crate::csvlog::active() {
-                            let v = self.back_view;
-                            self.show(v, clk);
-                            return;
-                        }
-                    }
-                    _ => return,
-                }
-                self.redraw = true;
-            }
-            View::Settings => {
-                if ui::title_back_hit(y) {
-                    // Tapping the title bar ("< Back") returns to the menu.
-                    self.show(View::Menu, clk);
-                    return;
-                }
-                let id = match ui::settings_hit(self.set_tab, x, y) {
-                    Some(ui::SetHit::Tab(t)) => {
-                        if t == self.set_tab {
-                            return;
-                        }
-                        self.set_tab = t;
-                        self.redraw = true;
-                        return;
-                    }
-                    Some(ui::SetHit::Row(r)) => match ui::settings_id(self.set_tab, r) {
-                        Some(id) => id,
-                        None => return,
-                    },
-                    None => return,
-                };
-                match id {
-                    ui::S_DIM => self.dim_idx = (self.dim_idx + 1) % 4,
-                    ui::S_SHUTDOWN => self.off_idx = (self.off_idx + 1) % 4,
-                    // -/+ steppers (ui-review #12): Backlight on the
-                    // 10, 15 ... 95, 100 grid, volume 10 % steps, clamped.
-                    ui::S_BACKLIGHT => {
-                        self.backlight = ui::backlight_step(self.backlight, ui::settings_step(x));
-                        backlight(self.backlight);
-                    }
-                    ui::S_VOLUME => {
-                        let d = ui::settings_step(x) as i16 * 10;
-                        self.volume = (self.volume as i16 + d).clamp(0, 100) as u8;
-                    }
-                    ui::S_BT => self.bt_on = !self.bt_on,
-                    ui::S_START => self.start_page = (self.start_page + 1) % 4,
-                    ui::S_RAILS => {
-                        let b = !self.rails_both;
-                        self.set_rails_both(b, clk);
-                    }
-                    ui::S_RATE => self.dmm.set_rate(next_rate(self.dmm.rate())),
-                    ui::S_SMOOTH => {
-                        let s = Smooth::from_u8((self.meter.smoothing() as u8 + 1) % 3).unwrap_or(Smooth::Off);
-                        self.meter.set_smoothing(s);
-                    }
-                    ui::S_DMM_ROW => self.dmm_view.bar_on = !self.dmm_view.bar_on,
-                    ui::S_TEMP_UNIT => {
-                        let f = !self.dmm.temp_f();
-                        self.set_temp_f(f);
-                    }
-                    ui::S_SWIPE => self.sp.swipes = !self.sp.swipes,
-                    ui::S_PRESS => self.sp.press_fx = !self.sp.press_fx,
-                    ui::S_TAP_STEP => {
-                        // Scope tap step: Corners -> Halves (stock) -> Off.
-                        use crate::scope_ui::{TAP_CORNERS, TAP_HALVES, TAP_OFF};
-                        self.sp.tap_mode = match self.sp.tap_mode {
-                            TAP_CORNERS => TAP_HALVES,
-                            TAP_HALVES => TAP_OFF,
-                            _ => TAP_CORNERS,
-                        };
-                    }
-                    ui::S_HELP => {
-                        self.help_page = 0;
-                        self.show(View::Help, clk);
-                        return;
-                    }
-                    ui::S_JACK => {
-                        // Jack alerts: ON (all) -> A-JACK only -> OFF -> ON.
-                        use crate::sentinel::{M_AJACK, M_JACK};
-                        let j = match self.dmm.alert_mask() & M_JACK {
-                            M_JACK => M_AJACK,
-                            M_AJACK => 0,
-                            _ => M_JACK,
-                        };
-                        self.dmm.set_alert_mask(clk, j);
-                    }
-                    ui::S_CONT => self.cont_always = !self.cont_always,
-                    ui::S_ALARM => {
-                        // Danger alarm (doc 4.10): Loud -> Volume -> Off.
-                        self.alarm_mode = (self.alarm_mode + 1) % 3;
-                    }
-                    ui::S_USB => {
-                        // USB disk (decision 2026-10-22 #6): Files live <->
-                        // PC can edit, volatile; in force at the next bus
-                        // reset (the host reads the WP bit when it mounts).
-                        let ro = !usb_ro().1;
-                        #[cfg(feature = "vdisk")]
-                        crate::vwrite::set_read_only(ro);
-                        if ro != usb_ro().0 {
-                            // The row's new value first: a toast holds the
-                            // page's repaint until it ends.
-                            self.draw_static();
-                            self.toast(clk.now_ms(), "Re-plug USB to apply", true);
-                        }
-                    }
-                    ui::S_BURDEN => {
-                        // Burden voltage in the A functions (doc 3.15):
-                        // from the next reading on.
-                        self.dmm.burden_show = !self.dmm.burden_show;
-                    }
-                    ui::S_DEVICE => {
-                        self.show(View::Device, clk);
-                        return;
-                    }
-                    ui::S_TOUCH => {
-                        self.tt_open(clk);
-                        return;
-                    }
-                    ui::S_ACC => {
-                        // Accuracy label (doc dmm-accuracy.md): from the
-                        // next reading on.
-                        self.dmm_view.acc_on = !self.dmm_view.acc_on;
-                    }
-                    ui::S_OHM_NEG => {
-                        // Negative ohm: from the next reading on.
-                        self.dmm.ohm_neg = !self.dmm.ohm_neg;
-                    }
-                    ui::S_REMEMBER => {
-                        // Mode Remember: applies at the next power-on.
-                        self.mode_remember = !self.mode_remember;
-                    }
-                    _ => return,
-                }
-                // A tapped row (not a stepper: its keys are the pressed
-                // item): only that row again, with its new value, as its
-                // release (app_press.rs; drawn even when the press was too
-                // short to show). Else the page.
-                match self.pressed {
-                    Some((View::Settings, t)) if t.part == 0 && t.row & 0x80 == 0 && ui::settings_id(self.set_tab, t.row as usize) == Some(id) => {
-                        self.press_shown = self.pressed;
-                    }
-                    _ => self.redraw = true,
-                }
-            }
-        }
-        let _ = dmm::button_of;
     }
 }
 
@@ -4425,1339 +2153,5 @@ impl App {
     /// a slider since the temperature offset became a stepper.
     pub fn slider_active(&self) -> bool {
         false
-    }
-
-    /// The temperature page's state (sensor, offset, unit, NTC user
-    /// parameters, info line), then draw the page (None) or one of its keys
-    /// (Some((code, pressed))). One function, not a closure parameter: four
-    /// monomorphized copies of ~330 B each before (region C audit #1).
-    #[inline(never)] // .cold (link-native.x): temperature page draw / taps
-    pub(super) fn with_temp_page(&self, key: Option<(u8, bool)>) {
-        let k = self.dmm.t_sensor();
-        let mut b = [0u8; 64];
-        let n = self.temp_info_text(&mut b);
-        let (r25, beta) = self.dmm.ntc_user();
-        let p = ui::TempPage {
-            sensor: k,
-            offs: self.dmm.t_offs(k),
-            unit_f: self.dmm.temp_f(),
-            r25,
-            beta,
-            info: core::str::from_utf8(&b[..n]).unwrap_or(""),
-        };
-        match key {
-            None => ui::temp_page(&p),
-            Some((c, pressed)) => ui::temp_key(&p, c, pressed),
-        }
-    }
-
-    /// The temperature page's info line into `b` (its length): the sensor
-    /// current of a resistive sensor, else the cold junction.
-    #[inline(never)] // .cold (link-native.x): temperature page only
-    fn temp_info_text(&self, b: &mut [u8; 64]) -> usize {
-        let mut n = 0;
-        let mut put = |t: &[u8]| {
-            let m = t.len().min(64 - n);
-            b[n..n + m].copy_from_slice(&t[..m]);
-            n += m;
-        };
-        let mut t = [0u8; 16];
-        if let Some((_, _, i, _)) = self.dmm.t_excitation() {
-            // Estimated sensor current (dmm.rs t_excitation; inferred).
-            put(b"Sensor current ~");
-            put(dmm::format(&mut t, i * 1e3, 3).as_bytes());
-            put(b" mA");
-        } else if let Some((cj, _)) = self.dmm.t_cj(u64::MAX) {
-            let (v, u) = self.dmm.t_disp(cj);
-            put(b"Cold junction ");
-            put(dmm::format(&mut t, v, 1).as_bytes());
-            put(if u == "\u{b0}F" { b" F" } else { b" C" });
-        }
-        n
-    }
-
-    /// Temperature page, once a second: the info line again when its text
-    /// changed (the cold junction follows each thermocouple reading and an
-    /// offset step; it stayed as drawn when the page opened). `drawn`: the
-    /// whole page was just drawn, only note its text.
-    #[inline(never)] // .cold (link-native.x): temperature page, once a second
-    fn temp_info_tick(&mut self, drawn: bool) {
-        let mut b = [0u8; 64];
-        let n = self.temp_info_text(&mut b);
-        // FNV-1a of the text.
-        let h = b[..n].iter().fold(0x811c_9dc5u32, |h, &c| (h ^ c as u32).wrapping_mul(0x0100_0193));
-        if h != self.temp_info_h {
-            self.temp_info_h = h;
-            if !drawn {
-                ui::temp_info(core::str::from_utf8(&b[..n]).unwrap_or(""));
-            }
-        }
-    }
-
-    /// Temperature page: the current sensor's offset (C, clamped to
-    /// -20..20), redrawing only the value field.
-    fn set_t_offs(&mut self, c: f32) {
-        let k = self.dmm.t_sensor();
-        self.dmm.set_t_offs(k, c);
-        if self.view == View::Range && self.dmm.hy_mode() == 15 {
-            self.tp_key(ui::TK_OFFS, false);
-        }
-    }
-
-    /// The temperature page is shown.
-    fn temp_page_on(&self) -> bool {
-        self.view == View::Range && self.dmm.hy_mode() == 15
-    }
-
-    /// Global temperature unit (Settings > Multimeter, SCPI UNIT:TEMP): a change
-    /// restarts the meter like a function change (REL, MIN/MAX, chart and
-    /// smoothing hold deg values of the old unit) and converts the
-    /// temperature limits, which are kept in the display unit.
-    pub fn set_temp_f(&mut self, f: bool) {
-        if f == self.dmm.temp_f() {
-            return;
-        }
-        self.dmm.set_temp_f(f);
-        let conv = |v: f32| if f { v * 1.8 + 32.0 } else { (v - 32.0) / 1.8 };
-        let l = &mut self.meter.lim[crate::meter::lim_slot(15)];
-        l.lo = l.lo.map(conv);
-        l.hi = l.hi.map(conv);
-        if self.dmm.hy_mode() == 15 {
-            self.func_changed();
-            self.last_raw = None;
-        }
-    }
-
-    /// The DMM function was changed from outside the app (Bluetooth phone
-    /// app, command 06 / Dmm::apply_mode_byte): the common path, as
-    /// `press_func` / `select_func` after their Dmm call.
-    pub fn host_func_changed(&mut self) {
-        self.func_changed();
-        self.last_raw = None;
-    }
-
-    /// SCPI CONFigure / MEASure / FUNCtion: select stock mode `m` (dmm.rs
-    /// Dmm::select: 16 / 17 AC+DC, 32 + k temperature sensor k) as a touch
-    /// on the function bar would.
-    pub fn select_func(&mut self, clk: &mut Clock, m: u8) {
-        if self.is_func(m) {
-            return;
-        }
-        self.dmm.select(clk, m);
-        self.func_changed();
-        self.last_raw = None;
-    }
-}
-
-/// SCPI ranges / resolution (scpi.rs Rng, Cmd::Range / Conf).
-impl App {
-    /// The present DMM range in SI (scpi::range_si); None outside V / A /
-    /// ohm / capacitance / frequency and in the power meter. Region B (not
-    /// .cold): CONF? asks it, also while the Wave view streams.
-    pub fn range_si(&self) -> Option<f32> {
-        if self.dmm.pw.on {
-            return None;
-        }
-        let m = self.dmm.hy_mode();
-        let r = if m == 14 { self.dmm.counter_range() as i8 } else { self.dmm.range() };
-        crate::scpi::range_si(m, r)
-    }
-
-    /// [SENSe:]<f>:RANGe / :RANGe:AUTO / :RESolution, and CONFigure:<f>'s
-    /// range part (`f`: the function the header names). There is one range
-    /// state, the current function's: a set naming another function is
-    /// "Settings conflict"; a query of another one is no error
-    /// (RANG:AUTO? 1, RANG? / RES? +9.91E37). A set acts as the MF
-    /// range page (Dmm::set_range, REL off); AUTO as the AUTO key (the
-    /// meter's own AUTO / AUTO+ choice is kept). A bare VOLTage / CURRent
-    /// (`scpi::ANY_CPL`) is that quantity in any coupling, in the power
-    /// meter its V / I channel (queries only). Capacitance / frequency:
-    /// AUTO or a hold of the present range only. The resolution is the
-    /// FR-05 rate: FAST = 60000 counts, MED / SLOW = the +1 digit where the
-    /// range has it (Dmm::rate_info). True: a reply.
-    #[inline(never)] // .cold (link-native.x): one SCPI command
-    fn scpi_range(&mut self, clk: &mut Clock, f: u8, op: crate::scpi::Rng, out: &mut crate::scpi::Scpi) -> bool {
-        use crate::scpi::{self as s, Rng};
-        let query = op.is_query();
-        let cur = self.dmm.func();
-        // A bare VOLTage / CURRent: the quantity in any coupling.
-        let any = f & s::ANY_CPL != 0;
-        let f = f & !s::ANY_CPL;
-        if matches!(f, 11 | 12 | 15) || f >= 32 {
-            out.set_err("Undefined header");
-            return false;
-        }
-        if any && cur == dmm::pw::FUNC && matches!(op, Rng::Query | Rng::AutoQuery) {
-            // The power meter's V / I channel (POW:VOLT:RANG? / POW:CURR:RANG?).
-            let p = &self.dmm.pw;
-            let (auto, v) = if f == 1 { (p.v_auto, dmm::pw::V_LIM[p.vr as usize]) } else { (p.i_auto, dmm::pw::I_LIM[p.ik as usize]) };
-            match op {
-                Rng::AutoQuery => out.put_bytes(if auto { b"1" } else { b"0" }),
-                _ => out.put_f32(v),
-            }
-            return true;
-        }
-        let same = if any { s::quantity(f) == s::quantity(cur) } else { s::func_id(f) == s::func_id(cur) };
-        let range = self.range_si().filter(|_| same);
-        let Some(v) = range else {
-            // Another function: a query is no error (as a 34401A answers
-            // any function's): RANG:AUTO? 1 (selecting it starts in
-            // autorange, Dmm::select / set_sub), RANG? / RES? +9.91E37 (no
-            // range until it is selected). A set: "Settings conflict".
-            match op {
-                Rng::AutoQuery => out.put_bytes(b"1"),
-                _ if query => out.put_bytes(s::NAN),
-                _ => out.set_err("Settings conflict"),
-            }
-            return query;
-        };
-        let cap = cur == 13;
-        let fine = self.dmm.rate() != dmm::Rate::Fast && self.dmm.rate_info(self.dmm.rate()).1;
-        match op {
-            Rng::Query => out.put_f32(v),
-            Rng::AutoQuery => out.put_bytes(if self.dmm.is_auto() { b"1" } else { b"0" }),
-            // 600 Mohm: its 6000-count step on the range (0.1 Mohm); the
-            // reading's decimals follow the value (dmm.rs Ohm600::decimals).
-            Rng::ResQuery if dmm::is_ohm600(self.dmm.hy_mode(), self.dmm.range()) => out.put_f32(1e5),
-            Rng::ResQuery => out.put_f32(s::pow10f(s::step_exp(v, cap) - fine as i32)),
-            Rng::Auto if self.dmm.is_auto() => {}
-            _ if self.scope.wave_on() => out.set_err("Settings conflict"),
-            Rng::Auto => {
-                self.dmm.auto_key(clk);
-                self.auto_entered(false);
-                self.meter.rel_off();
-            }
-            Rng::Hold => self.dmm.hold_range(true),
-            Rng::Value(x) => {
-                // MAX: the top item; else the smallest that holds x.
-                let items = s::range_items(cur);
-                // Ohm MAX: 60 Mohm; 600 Mohm (experimental) only by a value
-                // above it.
-                let top = items.len().checked_sub(if cur == 10 { 2 } else { 1 });
-                let i = if x.is_infinite() { top } else { items.iter().position(|&it| it >= x * 0.9999) };
-                match i {
-                    _ if cur == 14 => out.set_err("Illegal parameter value"),
-                    Some(i) => {
-                        self.dmm.set_range(clk, Some(s::range_item_code(cur, i)));
-                        self.meter.rel_off();
-                    }
-                    None => out.set_err("Data out of range"),
-                }
-            }
-            // 600 Mohm: its digits follow the value and its conversions are
-            // fixed (dmm.rs Ohm600): a resolution sets nothing.
-            Rng::Res(_) if dmm::is_ohm600(self.dmm.hy_mode(), self.dmm.range()) => {}
-            Rng::Res(x) => {
-                // MAX (inf) or at least the 60000-count step: FAST; MIN, DEF
-                // (NaN) or finer: the +1 digit rate.
-                let coarse = x >= s::pow10f(s::step_exp(v, cap)) * 0.999;
-                let r = if coarse {
-                    dmm::Rate::Fast
-                } else if self.dmm.rate() == dmm::Rate::Fast {
-                    dmm::Rate::Medium
-                } else {
-                    self.dmm.rate()
-                };
-                if r != self.dmm.rate() {
-                    self.dmm.set_rate(r);
-                    self.chart_dirty = true;
-                }
-            }
-        }
-        self.redraw |= !query;
-        query
-    }
-}
-
-/// FR-01 / FR-02 / FR-06 host interface for SCPI CALC:... (the command
-/// parsing lives in scpi.rs, the dispatch in scpi_dmm).
-impl App {
-    /// CALC:AHOLD ON|OFF / CALC:AHOLD?
-    pub fn set_ahold(&mut self, on: bool) {
-        self.meter.set_ahold(on);
-        self.redraw |= self.view == View::Limits;
-    }
-
-    pub fn ahold(&self) -> bool {
-        self.meter.ahold
-    }
-
-    /// CALC:AVER:MIN? / MAX? / AVER? / SDEV? / COUNt?: (min, max, avg, sd)
-    /// in SI of the current function and the sample count; None before a
-    /// sample.
-    pub fn stats(&self) -> (Option<(f32, f32, f32, f32)>, u32) {
-        let s = &self.meter.stats;
-        (s.si().map(|(a, b, c)| (a, b, c, s.sd().unwrap_or(0.0))), s.n)
-    }
-
-    /// CALC:AVER:CLEar (keeps a running recording session).
-    pub fn stats_clear(&mut self) {
-        self.meter.stats.clear();
-        self.chart_dirty = true;
-    }
-
-    /// CALC:AVER:STATe ON|OFF: recording session (no idle shutdown); ON
-    /// restarts the statistics as the touch control does.
-    pub fn set_stats_rec(&mut self, on: bool) {
-        if on && !self.meter.stats.rec {
-            self.meter.stats.clear();
-        }
-        self.meter.stats.rec = on;
-        self.chart_dirty = true;
-    }
-
-    pub fn stats_rec(&self) -> bool {
-        self.meter.stats.rec
-    }
-
-    /// CALC:LIM:UPP / LOW <v> (SI) for the current function; None clears
-    /// it. Setting a limit turns the check on (as on the touch page).
-    pub fn set_limit(&mut self, upper: bool, v: Option<f32>) {
-        let l = &mut self.meter.lim[crate::meter::lim_slot(self.dmm.func_shown())];
-        let v = v.filter(|x| x.is_finite());
-        if upper {
-            l.hi = v;
-        } else {
-            l.lo = v;
-        }
-        l.on |= v.is_some();
-        self.meter.recheck();
-        self.redraw |= self.view == View::Limits;
-    }
-
-    /// CALC:LIM:UPP? / LOW? (None: not set).
-    pub fn limit(&self, upper: bool) -> Option<f32> {
-        let l = &self.meter.lim[crate::meter::lim_slot(self.dmm.func_shown())];
-        if upper { l.hi } else { l.lo }
-    }
-
-    /// CALC:LIM:STATe ON|OFF / ?
-    pub fn set_limit_state(&mut self, on: bool) {
-        self.meter.lim[crate::meter::lim_slot(self.dmm.func_shown())].on = on;
-        self.meter.recheck();
-        self.redraw |= self.view == View::Limits;
-    }
-
-    pub fn limit_state(&self) -> bool {
-        self.meter.lim[crate::meter::lim_slot(self.dmm.func_shown())].on
-    }
-
-    /// CALC:LIM:FAIL?: 1 = the displayed value is outside the limits, 0
-    /// otherwise (also when no limit applies).
-    pub fn limit_fail(&self) -> bool {
-        matches!(self.meter.verdict(), crate::meter::V_HI | crate::meter::V_LO)
-    }
-}
-
-impl App {
-
-    /// SCPI temperature / system / statistics-limits commands (scpi.rs
-    /// Cmd::Temp* / Sys* / Calc*); None for the scope / generator commands
-    /// (every DMM-side variant needs an arm here: the scope path would power
-    /// the scope rail for it).
-    /// FETC:BURD? / DISP:BURD (doc 3.15), RES:NEG; true = a reply was written.
-    #[inline(never)] // .cold (link-native.x): SCPI only
-    fn burden_scpi(&mut self, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> bool {
-        use crate::scpi::Cmd as C;
-        match cmd {
-            C::DispBurden(Some(b)) => {
-                self.dmm.burden_show = b;
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::DispBurden(None) => {
-                out.put_bytes(if self.dmm.burden_show { b"1" } else { b"0" });
-                true
-            }
-            C::ResNeg(Some(b)) => {
-                self.dmm.ohm_neg = b;
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::ResNeg(None) => {
-                out.put_bytes(if self.dmm.ohm_neg { b"1" } else { b"0" });
-                true
-            }
-            C::ModeRemember(Some(b)) => {
-                self.mode_remember = b;
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::ModeRemember(None) => {
-                out.put_bytes(if self.mode_remember { b"1" } else { b"0" });
-                true
-            }
-            _ => {
-                // The latest pre-REL reading of a current function.
-                match self.last_raw.as_ref().filter(|r| crate::sentinel::shunt_of(r.mode).is_some() && r.power.is_none()) {
-                    Some(r) => match self.dmm.burden_of(r) {
-                        Some(v) => out.put_f32(v),
-                        None => out.put_bytes(b"+9.90000000E+37"),
-                    },
-                    None => {
-                        out.set_err("Data stale");
-                        out.put_bytes(b"+9.90000000E+37");
-                    }
-                }
-                true
-            }
-        }
-    }
-
-    /// DBG:GENTRIG:LAG / DBG:GENTRIG:STAT? / DBG:CH2:LAG (the GEN and CH2
-    /// channels' tuning replies): region C (link-native.x), out of
-    /// `scpi_dmm`'s frame.
-    #[inline(never)]
-    #[cfg(feature = "dbg-dev")]
-    fn dbg_gen(&mut self, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> bool {
-        use crate::scpi::Cmd as C;
-        match cmd {
-            C::DbgGenLag(Some(ns)) => {
-                // ns -> ticks of the 200 MHz timer clock (5 ns).
-                crate::scope::set_gen_lag((ns / 5.0) as i32);
-                self.scope.refresh();
-                false
-            }
-            C::DbgGenStat => {
-                for (i, v) in crate::gen::stats().iter().enumerate() {
-                    if i > 0 {
-                        out.put_bytes(b",");
-                    }
-                    out.put_u32(*v);
-                }
-                true
-            }
-            C::DbgGenLag(None) => {
-                out.put_f32(crate::scope::gen_lag() as f32 * 5.0);
-                true
-            }
-            C::DbgCh2Lag(Some(us)) => {
-                crate::scope_ch2::set_lag_us(us as i32);
-                self.scope.refresh();
-                false
-            }
-            C::DbgCh2Lag(None) => {
-                out.put_f32(crate::scope_ch2::lag_us() as f32);
-                true
-            }
-            _ => false,
-        }
-    }
-
-    fn scpi_dmm(&mut self, clk: &mut Clock, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> Option<bool> {
-        use crate::scpi::Cmd as C;
-        let k = self.dmm.t_sensor();
-        let now = clk.now_ms();
-        let r = match cmd {
-            C::TempSensor(Some(k)) => {
-                if k != self.dmm.t_sensor() {
-                    self.dmm.set_t_sensor(clk, k);
-                    self.func_changed();
-                    self.last_raw = None;
-                }
-                false
-            }
-            C::TempSensor(None) => {
-                out.put_bytes(dmm::T_NAMES[k as usize].as_bytes());
-                true
-            }
-            C::TempOffs(Some(v)) => {
-                self.dmm.set_t_offs(k, v);
-                false
-            }
-            C::TempOffs(None) => {
-                out.put_f32(self.dmm.t_offs(k));
-                true
-            }
-            C::TempNtc(Some((r25, b))) => {
-                self.dmm.set_ntc_user(r25, b);
-                false
-            }
-            C::TempNtc(None) => {
-                let (r25, b) = self.dmm.ntc_user();
-                out.put_f32(r25);
-                out.put_bytes(b",");
-                out.put_f32(b);
-                true
-            }
-            C::TempExc => match self.dmm.t_excitation() {
-                Some((r, ohm, i, p)) => {
-                    for (j, v) in [r as f32, ohm, i, p].iter().enumerate() {
-                        if j > 0 {
-                            out.put_bytes(b",");
-                        }
-                        out.put_f32(*v);
-                    }
-                    true
-                }
-                None => {
-                    out.set_err("Settings conflict");
-                    false
-                }
-            },
-            C::TempUnit(Some(f)) => {
-                self.set_temp_f(f);
-                false
-            }
-            C::TempUnit(None) => {
-                out.put_bytes(if self.dmm.temp_f() { b"F" } else { b"C" });
-                true
-            }
-            C::TempCj => {
-                match self.dmm.t_cj(now) {
-                    Some((t, age)) => {
-                        let t = self.dmm.t_disp(t).0;
-                        // Fresh only while the thermocouple mode cycles (one
-                        // CJ phase every ~2.2 s).
-                        if !(self.dmm.mode() == 15 && k == 0 && !self.dmm.suspended()) {
-                            out.set_err("Data stale");
-                        }
-                        out.put_f32(t);
-                        out.put_bytes(b",");
-                        out.put_f32(age as f32 / 1000.0);
-                    }
-                    None => {
-                        out.set_err("Data stale");
-                        out.put_bytes(b"+9.90000000E+37");
-                    }
-                }
-                true
-            }
-            C::SysTemp => {
-                out.put_f32(self.dmm.t_disp(self.power.mcu_t).0);
-                true
-            }
-            C::ConfQuery if self.dmm.pw.on => {
-                out.note_asked(self.dmm.func());
-                self.pw_conf(out);
-                true
-            }
-            C::ConfQuery if self.scope.wave_on() => {
-                // The Wave view pauses the DMM poll: `meter.live()` is the
-                // reading from before it (device d8e249d: "VOLT:AC +6" on
-                // 200 mV/div = AC mV 600 mV). The streamed row's format
-                // instead (dmm.rs poll_ac's unit / decimals).
-                let r = self.dmm.range().max(0) as u8;
-                // DC V / DC mV (1 / 3) stream since E7: their DC rows' format
-                // (dmm.rs poll_dcv; 33b44bd answered "VOLT +6E-04" = uA).
-                let (unit, dec) = match self.dmm.hy_mode() {
-                    0 | 1 => ("V", 4 - r.min(3)),
-                    2 | 3 => ("mV", 3 - r.min(1)),
-                    4 => ("A", 4 - r.min(1)),
-                    5 => ("mA", 3 - r.min(1)),
-                    _ => ("\u{b5}A", 2 - r.min(1)),
-                };
-                out.put_conf_fmt(self.dmm.func(), self.range_si(), Some((unit, dec, false)));
-                true
-            }
-            C::ConfQuery => {
-                out.put_conf(self.dmm.func(), self.range_si(), self.meter.live());
-                true
-            }
-            C::Range(f, op) => self.scpi_range(clk, f, op, out),
-            C::Conf(f, rng, res) => {
-                self.select_func(clk, f);
-                if !matches!(f, 11 | 12) {
-                    self.scpi_range(clk, f, rng, out);
-                }
-                if let Some(v) = res {
-                    self.scpi_range(clk, f, crate::scpi::Rng::Res(v), out);
-                }
-                self.prov_follow();
-                false
-            }
-            C::Pow(c) => self.pw_scpi(clk, c, out),
-            C::SysRail(Some(b)) => {
-                self.set_rails_both(b, clk);
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::SysRail(None) => {
-                out.put_bytes(if self.rails_both { b"BOTH" } else { b"AUTO" });
-                true
-            }
-            C::SysRailState => {
-                out.put_bytes(if self.scope.dmm_rail() { b"1," } else { b"0," });
-                out.put_bytes(if self.scope.powered() { b"1" } else { b"0" });
-                for n in self.dmm.wd_n {
-                    out.put_bytes(b",");
-                    out.put_u32(n as u32);
-                }
-                true
-            }
-            C::CalcAhold(Some(on)) => {
-                self.set_ahold(on);
-                false
-            }
-            C::CalcAhold(None) => {
-                out.put_bytes(if self.ahold() { b"1" } else { b"0" });
-                true
-            }
-            C::CalcAver(k) => {
-                let (v, n) = self.stats();
-                match (k, v) {
-                    (3, _) => crate::put_u32(out, n),
-                    (_, Some((min, max, avg, sd))) => out.put_f32([min, max, avg, sd, sd][k.min(4) as usize]),
-                    (_, None) => {
-                        out.set_err("Data stale");
-                        out.put_bytes(b"+9.90000000E+37");
-                    }
-                }
-                true
-            }
-            C::CalcAverClear => {
-                self.stats_clear();
-                false
-            }
-            C::CalcAverState(Some(on)) => {
-                self.set_stats_rec(on);
-                false
-            }
-            C::CalcAverState(None) => {
-                out.put_bytes(if self.stats_rec() { b"1" } else { b"0" });
-                true
-            }
-            C::CalcLim(k, Some(v)) => {
-                self.set_limit(k == 1, Some(v));
-                false
-            }
-            C::CalcLim(k, None) => {
-                match self.limit(k == 1) {
-                    Some(v) => out.put_f32(v),
-                    None => out.put_bytes(b"+9.90000000E+37"),
-                }
-                true
-            }
-            C::CalcLimClear => {
-                self.set_limit(false, None);
-                self.set_limit(true, None);
-                false
-            }
-            C::CalcLimState(Some(on)) => {
-                self.set_limit_state(on);
-                false
-            }
-            C::CalcLimState(None) => {
-                out.put_bytes(if self.limit_state() { b"1" } else { b"0" });
-                true
-            }
-            C::CalcLimFail => {
-                out.put_bytes(if self.limit_fail() { b"1" } else { b"0" });
-                true
-            }
-            // FR-05 conversion rate / display smoothing.
-            C::SensRate(Some(i)) => {
-                if let Some(r) = dmm::Rate::from_u8(i) {
-                    self.dmm.set_rate(r);
-                }
-                self.redraw |= self.view == View::Settings;
-                self.chart_dirty = true;
-                false
-            }
-            C::SensRate(None) => {
-                out.put_bytes(dmm::RATE_NAMES[self.dmm.rate() as usize].as_bytes());
-                true
-            }
-            C::Coup(amp) => {
-                let b = if amp { Button::Amp } else { Button::Volt };
-                let t: &[u8] = if self.dmm.button() != b {
-                    b"DC"
-                } else {
-                    match self.dmm.sub() {
-                        0 => b"DC",
-                        1 => b"AC",
-                        2 => b"ACDC",
-                        _ if matches!(self.dmm.shown_mode(), 0 | 2 | 4..=6) => b"AUTO,AC",
-                        _ => b"AUTO,DC",
-                    }
-                };
-                out.put_bytes(t);
-                true
-            }
-            C::SensRatePer => {
-                out.put_f32(self.dmm.reading_period_ms() as f32 / 1000.0);
-                true
-            }
-            C::CalcSmoState(Some(on)) => {
-                if on != (self.meter.smoothing() != Smooth::Off) {
-                    self.meter.set_smoothing(if on { Smooth::Low } else { Smooth::Off });
-                }
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::CalcSmoState(None) => {
-                out.put_bytes(if self.meter.smoothing() != Smooth::Off { b"1" } else { b"0" });
-                true
-            }
-            C::CalcSmoResp(Some(l)) => {
-                self.meter.set_smoothing(Smooth::from_u8(l).unwrap_or(Smooth::Low));
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::CalcSmoResp(None) => {
-                out.put_bytes(if self.meter.smoothing() == Smooth::High { b"SLOW" } else { b"FAST" });
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgPinch(Some(m)) => {
-                scope_page::set_pinch_mode(m);
-                false
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgPinch(None) => {
-                crate::put_u32(out, scope_page::pinch_mode() as u32);
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgReadout => {
-                // Emulator tests (ohmhunt, autowaittest, switchtest): what
-                // the DMM readout draws now, whatever the view.
-                match self.shown_reading() {
-                    Some(r) => {
-                        out.put_bytes(if !r.prov { b"F," } else if r.main.v.is_nan() { b"P," } else { b"G," });
-                        out.put_bytes(r.main.unit.as_bytes());
-                        out.put_bytes(b",");
-                        if r.main.v.is_nan() && !r.main.ol {
-                            out.put_bytes(b"NAN");
-                        } else {
-                            out.put_reading(&r);
-                        }
-                    }
-                    None => out.put_bytes(b"N,,NAN"),
-                }
-                out.put_bytes(b",");
-                crate::put_u32(out, self.meter.hold_state() as u32);
-                // The status bar's range label as drawn (ui.rs: the shown
-                // reading's flags).
-                out.put_bytes(match self.shown_reading() {
-                    Some(r) if !r.auto => b",MANU",
-                    Some(r) if r.auto_plus => b",AUTO+",
-                    Some(_) => b",AUTO",
-                    None => b",",
-                });
-                true
-            }
-            C::DbgTouchTest(on) => self.tt_scpi(clk, on, out),
-            C::DbgTouchCal(op) => {
-                // A change redraws the touch test page (its Cal lines).
-                if op != 0 && self.view == View::TouchTest {
-                    self.redraw = true;
-                }
-                app_touchtest::tc_scpi(op, out)
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgView => {
-                // <view>,<settings section 1..6>,<wave view on>,<trend chart
-                // ms/div> (emulator tests: where a DBG:KEY / DBG:TAP landed;
-                // settingstest.py).
-                out.put_bytes(ui::view_name(self.view).as_bytes());
-                out.put_bytes(b",");
-                crate::put_u32(out, self.set_tab as u32 + 1);
-                out.put_bytes(if self.scope.wave_on() { b",1," } else { b",0," });
-                crate::put_u32(out, self.chart_rate as u32 * 160);
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgGest => {
-                // n;target,axis,delta,ms;... oldest first.
-                crate::put_u32(out, self.gest_n as u32);
-                for &(t, a, d, ms) in &self.gest_log[..self.gest_n] {
-                    out.put_bytes(b";");
-                    crate::put_u32(out, t as u32);
-                    out.put_bytes(if a == 1 { b",V," } else { b",H," });
-                    if d < 0 {
-                        out.put_bytes(b"-");
-                    }
-                    crate::put_u32(out, d.unsigned_abs() as u32);
-                    out.put_bytes(b",");
-                    crate::put_u32(out, ms as u32);
-                }
-                // Positions now: trigger position (px), trigger row, CH1 pos.
-                out.put_bytes(b"|POS ");
-                for (k, v) in [self.scope.s.hpos, self.scope.s.trig_row, self.scope.s.pos].into_iter().enumerate() {
-                    if k > 0 {
-                        out.put_bytes(b",");
-                    }
-                    if v < 0 {
-                        out.put_bytes(b"-");
-                    }
-                    crate::put_u32(out, v.unsigned_abs());
-                }
-                // The last AUTO-set's decisions (scope_page.rs autoset_log).
-                out.put_bytes(b"|AUTO");
-                scope_page::autoset_log(out);
-                true
-            }
-            C::SysFuse(true) => {
-                self.dmm.fuse_start(clk);
-                self.func_changed();
-                false
-            }
-            C::SysFuse(false) => {
-                use crate::sentinel::FuseRes as F;
-                let mut b = [0u8; 16];
-                let (t, v) = match self.dmm.fuse_state() {
-                    F::Idle => ("IDLE", None),
-                    F::Busy => ("BUSY", None),
-                    F::Ok(r) => ("OK,", Some(r)),
-                    F::Open => ("OPEN", None),
-                    F::Odd(r) => ("FAIL,", Some(r)),
-                    F::NoReading => ("FAIL,NONE", None),
-                };
-                out.put_bytes(t.as_bytes());
-                if let Some(r) = v {
-                    out.put_bytes(crate::dmm::format(&mut b, r, 2).as_bytes());
-                }
-                true
-            }
-            C::StatQuesCond => {
-                out.put_u32(crate::sentinel::ques_bits(self.dmm.sent.alert) as u32);
-                true
-            }
-            C::SysAlert => {
-                out.put_bytes(self.dmm.sent.alert.name().as_bytes());
-                true
-            }
-            C::SysAlertEnable(Some(m)) => {
-                self.dmm.set_alert_mask(clk, m);
-                false
-            }
-            C::SysAlertEnable(None) => {
-                out.put_u32(self.dmm.alert_mask() as u32);
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgSentVar(Some(v)) => {
-                self.dmm.set_sent_variant(clk, v);
-                false
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgSentVar(None) => {
-                out.put_u32(crate::sentinel::variant() as u32);
-                true
-            }
-            C::SysAlarm(Some(m)) => {
-                self.alarm_mode = m.min(2);
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::SysAlarm(None) => {
-                out.put_bytes(crate::danger::SCPI_NAMES[self.alarm_mode.min(2) as usize].as_bytes());
-                true
-            }
-            C::SysBeepVol(Some(v)) => {
-                self.volume = v.min(100);
-                self.redraw |= self.view == View::Settings;
-                false
-            }
-            C::SysBeepVol(None) => {
-                out.put_u32(self.volume as u32);
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgAlarm => {
-                let a = &self.alarm;
-                for (i, v) in [a.sounding() as u32, a.silenced() as u32, a.events, self.alarm_mode as u32].into_iter().enumerate() {
-                    if i > 0 {
-                        out.put_bytes(b",");
-                    }
-                    out.put_u32(v);
-                }
-                true
-            }
-            #[cfg(feature = "dbg-src")]
-            C::DbgSrc(Some(r)) => {
-                match self.dmm.src_req(clk, r) {
-                    Ok(()) => self.host_func_changed(),
-                    Err(e) => out.set_err(e),
-                }
-                false
-            }
-            #[cfg(feature = "dbg-src")]
-            C::DbgSrc(None) => {
-                self.dmm.src_text(out);
-                true
-            }
-            #[cfg(not(feature = "dbg-src"))]
-            C::DbgSrc(_) => false,
-            #[cfg(feature = "dbg-sent")]
-            C::DbgSentReg => {
-                let mut b = [0u8; 72];
-                let n = self.dmm.reg_text(&mut b);
-                out.put_bytes(&b[..n]);
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgSentPrec(Some(ms)) => {
-                self.dmm.precond_ms = ms;
-                false
-            }
-            #[cfg(feature = "dbg-dev")]
-            C::DbgSentPrec(None) => {
-                out.put_u32(self.dmm.precond_ms as u32);
-                true
-            }
-            #[cfg(feature = "dbg-dev")]
-            c @ (C::DbgGenLag(_) | C::DbgGenStat | C::DbgCh2Lag(_)) => self.dbg_gen(c, out),
-            #[cfg(feature = "dbg-dev")]
-            C::DbgSentLog => {
-                let s = &self.dmm.sent;
-                out.put_u32(s.log_n);
-                for (a, k, t) in s.log() {
-                    out.put_bytes(b";");
-                    out.put_bytes(a.name().as_bytes());
-                    out.put_bytes(b",");
-                    out.put_bytes(k.name().as_bytes());
-                    out.put_bytes(b",");
-                    out.put_u32(*t);
-                }
-                true
-            }
-            #[cfg(feature = "dbg-sent")]
-            C::DbgSent => {
-                let mut b = [0u8; 96];
-                let n = self.dmm.sent.diag_text(&mut b);
-                out.put_bytes(&b[..n]);
-                true
-            }
-            #[cfg_attr(not(feature = "acdc-meth"), allow(unused_variables))]
-            C::DbgAm(op, k, v) => {
-                match op {
-                    // METH / STAT / ZERO / R0 (the parser makes no 0..6
-                    // without the feature `acdc-meth`).
-                    #[cfg(feature = "acdc-meth")]
-                    0 => self.dmm.am_set_meth(clk, k),
-                    #[cfg(feature = "acdc-meth")]
-                    1 => out.put_bytes(&[b'A' + self.dmm.am.meth]),
-                    #[cfg(feature = "acdc-meth")]
-                    2 => {
-                        for (i, x) in self.dmm.am_stat().iter().enumerate() {
-                            if i > 0 {
-                                out.put_bytes(b",");
-                            }
-                            if matches!(i, 0..=3 | 6..=8 | 16 | 18) {
-                                out.put_u32(*x as u32);
-                            } else {
-                                out.put_f32(*x);
-                            }
-                        }
-                    }
-                    #[cfg(feature = "acdc-meth")]
-                    3 => self.dmm.am_set_zero(k, v),
-                    #[cfg(feature = "acdc-meth")]
-                    4 => {
-                        let (ok, fixed, c) = self.dmm.am_zero();
-                        out.put_u32(ok as u32);
-                        out.put_bytes(b",");
-                        out.put_u32(fixed as u32);
-                        for (i, x) in c.iter().enumerate() {
-                            out.put_bytes(if i == 0 { b";" } else { b"," });
-                            out.put_f32(*x);
-                        }
-                    }
-                    #[cfg(feature = "acdc-meth")]
-                    5 => self.dmm.am.r0 = k,
-                    7 => self.dmm.set_range(clk, Some(k)),
-                    // DBG:ACDC:TRACE (the parser makes no 8 / 9 without the
-                    // feature `acdc-trace`).
-                    #[cfg(feature = "acdc-trace")]
-                    8 => {
-                        let mut b = [0u8; 500];
-                        let n = self.dmm.tr.text(k as usize, &mut b, 500);
-                        out.put_bytes(&b[..n]);
-                    }
-                    #[cfg(feature = "acdc-trace")]
-                    9 => self.dmm.tr.arm(k),
-                    #[cfg(feature = "acdc-meth")]
-                    6 => out.put_u32(self.dmm.am.r0 as u32),
-                    _ => {}
-                }
-                matches!(op, 1 | 2 | 4 | 6 | 8)
-            }
-            #[cfg(feature = "dbg-acdc")]
-            C::DbgAcdc => {
-                let mut b = [0u8; 400];
-                let n = self.dmm.acdc_diag_text(&mut b);
-                out.put_bytes(&b[..n]);
-                true
-            }
-            _ => return None,
-        };
-        Some(r)
-    }
-
-    /// SCPI scope / generator command. Writes the reply (if any) to `out` and
-    /// returns true when there is one. Never inlined into main.rs `run`
-    /// (one call site: LLVM may otherwise fold its ~10 KB into the hot loop's
-    /// function, region B).
-    #[inline(never)]
-    pub fn scpi(&mut self, clk: &mut Clock, cmd: crate::scpi::Cmd, out: &mut crate::scpi::Scpi) -> bool {
-        use crate::scpi::Cmd as C;
-        if matches!(cmd, C::FetchBurden | C::DispBurden(_) | C::ResNeg(_) | C::ModeRemember(_)) {
-            return self.burden_scpi(cmd, out);
-        }
-        if let Some(r) = self.scpi_dmm(clk, cmd, out) {
-            return r;
-        }
-        let now = clk.now_ms();
-        let mut g = self.gen.s;
-        let mut sc = self.scope.s;
-        let scope_cmd =
-            !matches!(cmd, C::GenFunc(_) | C::GenFreq(_) | C::GenVolt(_) | C::GenOffs(_) | C::GenDuty(_) | C::GenOut(_) | C::DiagDac | C::DiagPwm);
-        if self.scope.wave_on() && matches!(cmd, C::ChScale(Some(_)) | C::ChCoup(Some(_)) | C::DbgHwTrig(..)) {
-            // MCX-only settings (front-end range, coupling, comparator):
-            // leave the wave view. Timebase, trigger, RUN / STOP and the
-            // queries (:MEAS?, :WAV:DATA?) act on the wave view.
-            self.wave_close(clk, true);
-            sc = self.scope.s;
-        }
-        if scope_cmd && !self.scope.powered() {
-            self.host_scope = true;
-            self.update_rails(clk);
-        }
-        let sc0 = sc;
-        let reply = match cmd {
-            C::GenFunc(Some(w)) => {
-                g.wave = Wave::ALL[w as usize % 4];
-                None
-            }
-            C::GenFunc(None) => {
-                out.put_bytes(match g.wave {
-                    Wave::Sine => b"SIN",
-                    Wave::Square => b"SQU",
-                    Wave::Triangle => b"TRI",
-                    Wave::Ramp => b"RAMP",
-                });
-                Some(())
-            }
-            C::GenFreq(Some(f)) => {
-                // Stored as set (clamped 1 Hz .. 10 MHz); the output snaps it.
-                g.freq_hz = gen::clamp_freq(f.max(1.0).min(gen::F_MAX as f32) as u32);
-                None
-            }
-            C::GenFreq(None) => {
-                // The frequency actually output: the set value clamped to
-                // the wave's limit and quantised (UF-14 / UF-15).
-                out.put_f32(self.gen.actual_hz());
-                Some(())
-            }
-            C::GenVolt(Some(v)) => {
-                g = g.with_amp(v);
-                None
-            }
-            // FR-28: NaN = AUTO (stock 0..Vpp).
-            C::GenOffs(Some(o)) => {
-                g = g.with_offset(Some(o));
-                None
-            }
-            C::GenOffs(None) => {
-                out.put_f32(g.offset_v.unwrap_or(g.amp_v / 2.0));
-                Some(())
-            }
-            C::GenVolt(None) => {
-                out.put_f32(g.amp_v);
-                Some(())
-            }
-            C::GenDuty(Some(d)) => {
-                g.duty = (d.clamp(0.0, 100.0) * 100.0) as u16;
-                None
-            }
-            C::GenDuty(None) => {
-                // Effective (quantised) duty, as the generator page shows.
-                out.put_f32(self.gen.out.duty_pct());
-                Some(())
-            }
-            C::GenOut(Some(on)) => {
-                g.on = on;
-                None
-            }
-            C::GenOut(None) => {
-                out.put_bytes(if g.on { b"1" } else { b"0" });
-                Some(())
-            }
-            C::TimScale(Some(t)) => {
-                sc.tb = scope::SDIV
-                    .iter()
-                    .position(|&d| d >= t * 0.999)
-                    .unwrap_or(scope::TB_MAX)
-                    .clamp(scope::TB_MIN, scope::TB_MAX);
-                None
-            }
-            C::TimScale(None) => {
-                out.put_f32(scope::SDIV[sc.tb]);
-                Some(())
-            }
-            C::ChScale(Some(v)) => {
-                // V/div at the probe tip (as the screen label), like TRIG:LEV.
-                // 5 / 2 mV/div: range 0's digital zoom (scope::VSTEPS).
-                sc.set_vidx(scope::VSTEPS.iter().position(|&d| d * sc.probe >= v * 0.999).unwrap_or(scope::VIDX_MAX));
-                None
-            }
-            C::ChScale(None) => {
-                out.put_f32(self.scope.vdiv());
-                Some(())
-            }
-            C::ChCoup(Some(ac)) => {
-                sc.ac = ac;
-                None
-            }
-            C::ChCoup(None) => {
-                out.put_bytes(if sc.ac { b"AC" } else { b"DC" });
-                Some(())
-            }
-            C::TrigLevel(Some(v)) => {
-                // Volts at the probe tip, as TRIG:LEV? answers (probe
-                // applied), kept as given: the row was the one below the
-                // value (truncated), up to a row off, and an off-screen
-                // level became the edge row's volts (#80).
-                sc.trig_row = self.scope.set_trig_volts(v);
-                None
-            }
-            C::TrigLevel(None) => {
-                out.put_f32(self.scope.trig_volts());
-                Some(())
-            }
-            C::TrigSlope(Some(r)) => {
-                sc.rising = r;
-                None
-            }
-            C::TrigSlope(None) => {
-                out.put_bytes(if sc.rising { b"POS" } else { b"NEG" });
-                Some(())
-            }
-            C::TrigSweep(Some(m)) => {
-                sc.mode = [scope::TrigMode::Auto, scope::TrigMode::Normal, scope::TrigMode::Single][m as usize % 3];
-                None
-            }
-            C::TrigSweep(None) => {
-                out.put_bytes(match sc.mode {
-                    scope::TrigMode::Auto => b"AUTO",
-                    scope::TrigMode::Normal => b"NORM",
-                    scope::TrigMode::Single => b"SING",
-                });
-                Some(())
-            }
-            C::TrigSource(Some(t)) => {
-                sc.tsrc = t.min(scope::TSRC_CH2);
-                None
-            }
-            C::TrigSource(None) => {
-                out.put_bytes(match sc.tsrc {
-                    scope::TSRC_GEN => b"GEN",
-                    scope::TSRC_CH2 => b"CHAN2",
-                    _ => b"CHAN1",
-                });
-                Some(())
-            }
-            C::GenScale(Some(v)) => {
-                // The nearest V/div at or above v (as CHAN1:SCAL).
-                let i = crate::scope_ui::VDIV_VAL.iter().position(|&d| d >= v * 0.999).unwrap_or(crate::scope_ui::VDIV_VAL.len() - 1);
-                self.gen_vdiv_set(i as u8);
-                None
-            }
-            C::GenScale(None) => {
-                out.put_f32(crate::scope_ui::VDIV_VAL[self.gen_vdiv_idx() as usize]);
-                Some(())
-            }
-            C::GenDisp(Some(on)) => {
-                self.gen_trace_set(on, now);
-                sc = self.scope.s;
-                None
-            }
-            C::GenDisp(None) => {
-                out.put_bytes(if self.scope.gen_trace { b"1" } else { b"0" });
-                Some(())
-            }
-            C::Run => {
-                sc.run = true;
-                self.scope.run_on();
-                None
-            }
-            C::Stop => {
-                sc.run = false;
-                None
-            }
-            C::Single => {
-                sc.mode = scope::TrigMode::Single;
-                sc.run = true;
-                None
-            }
-            C::Meas(k) => {
-                out.put_f32(self.meas[k as usize % 4]);
-                Some(())
-            }
-            C::WavData => {
-                // SCReen + BYTE (the default); the other forms are blocks
-                // built by main.rs (scope_wav::data).
-                out.put_bytes(b"#3400");
-                let mut w = [0u8; 400];
-                for (b, c) in w.iter_mut().zip(crate::scope_wav::screen().iter()) {
-                    *b = (*c >> 2) as u8;
-                }
-                out.put_bytes(&w);
-                Some(())
-            }
-            C::WavPoints(Some(n)) => {
-                self.wav_points = n;
-                None
-            }
-            C::WavFormat(Some(w)) => {
-                self.wav_word = w;
-                None
-            }
-            C::WavPoints(None) | C::WavFormat(None) | C::TrigStatus | C::AcqSrate | C::ChOffs(None) => {
-                crate::scope_wav::query(self, cmd, out);
-                Some(())
-            }
-            C::ChOffs(Some(v)) => {
-                // Volts added to the signal (Rigol / libscopehal): the
-                // centre row shows -v (Scope::v_centre = pos * 4 V/div / 141).
-                sc.pos = crate::scope_wav::offset_pos(v, self.scope.vdiv());
-                None
-            }
-            C::Digitize => {
-                sc.run = true;
-                None
-            }
-            C::DiagDac => {
-                // min,max (V, 3.0 V reference), mid crossings, window (s)
-                let (lo, hi, cross, cyc) = self.power.sample(4, 512);
-                out.put_f32(lo as f32 * 3.0 / 4096.0);
-                out.put_bytes(b",");
-                out.put_f32(hi as f32 * 3.0 / 4096.0);
-                out.put_bytes(b",");
-                out.put_f32(cross as f32);
-                out.put_bytes(b",");
-                out.put_f32(cyc as f32 / 200e6);
-                Some(())
-            }
-            C::DiagPwm => {
-                // PB14 rising edges over 2 ms (tight loop on GPIOB->IDR), and
-                // the PB12 output-path select level.
-                let idr = 0x4002_0410 as *const u32;
-                let cyc = || unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) };
-                let t0 = cyc();
-                let mut last = false;
-                let mut edges = 0u32;
-                while cyc().wrapping_sub(t0) < 400_000 {
-                    let v = unsafe { core::ptr::read_volatile(idr) } & (1 << 14) != 0;
-                    if v && !last {
-                        edges += 1;
-                    }
-                    last = v;
-                }
-                let pb12 = unsafe { core::ptr::read_volatile(idr) } & (1 << 12) != 0;
-                out.put_f32(edges as f32 / 0.002);
-                out.put_bytes(if pb12 { b",PB12=1" } else { b",PB12=0" });
-                Some(())
-            }
-            // Comparator trigger (hwtrig.rs, ../docs/history/hwtrig-integration.md H8);
-            // a scope command: the scope rail is on for it (calibration).
-            #[cfg(feature = "dbg-dev")]
-            C::DbgHwTrig(op, on) => {
-                let hw = &mut self.scope.hw;
-                let put_i = |out: &mut crate::scpi::Scpi, v: i64| {
-                    if v < 0 {
-                        out.put_bytes(b"-");
-                    }
-                    crate::put_u32(out, v.unsigned_abs().min(u32::MAX as u64) as u32);
-                };
-                match op {
-                    0 => {
-                        let d = hw.debug();
-                        let (mr, mf) = (hw.map(true), hw.map(false));
-                        for (i, v) in d.iter().chain([hw.enabled() as u32, hw.available() as u32].iter()).enumerate() {
-                            if i > 0 {
-                                out.put_bytes(b",");
-                            }
-                            crate::put_u32(out, *v);
-                        }
-                        for v in [mr.0, mr.1, mf.0, mf.1] {
-                            out.put_bytes(b",");
-                            out.put_f32(v);
-                        }
-                        out.put_bytes(b",");
-                        crate::put_u32(out, hw.post_ticks());
-                        Some(())
-                    }
-                    1 => {
-                        hw.set_enabled(on);
-                        None
-                    }
-                    2 => {
-                        match self.scope.hw_calibrate(now, clk) {
-                            Ok(r) => {
-                                let f = r.flip;
-                                for (i, v) in [f[0][0], f[0][1], f[1][0], f[1][1]].iter().enumerate() {
-                                    if i > 0 {
-                                        out.put_bytes(b",");
-                                    }
-                                    crate::put_u32(out, *v as u32);
-                                }
-                                for v in [r.map[0].0, r.map[0].1, r.map[1].0, r.map[1].1, r.hyst, r.slope, r.codes[0], r.codes[1]] {
-                                    out.put_bytes(b",");
-                                    out.put_f32(v);
-                                }
-                            }
-                            Err(e) => out.put_bytes(match e {
-                                crate::hwtrig::CalError::NoComparator => b"NoComparator",
-                                crate::hwtrig::CalError::NoFlip => b"NoFlip",
-                                crate::hwtrig::CalError::OffsetNoEffect => b"OffsetNoEffect",
-                                crate::hwtrig::CalError::Slope => b"Slope",
-                            }),
-                        }
-                        Some(())
-                    }
-                    3 => {
-                        let st = hw.stats;
-                        crate::put_u32(out, st.hits);
-                        out.put_bytes(b",");
-                        crate::put_u32(out, st.misses);
-                        for v in [st.delta_last, st.delta_min, st.delta_max] {
-                            out.put_bytes(b",");
-                            put_i(out, v as i64);
-                        }
-                        out.put_bytes(b",");
-                        out.put_f32(if st.hits > 0 { st.delta_sum as f32 / st.hits as f32 } else { 0.0 });
-                        Some(())
-                    }
-                    _ => {
-                        hw.reset_stats();
-                        None
-                    }
-                }
-            }
-            C::WavPre => {
-                crate::scope_wav::preamble(self, out);
-                Some(())
-            }
-            _ => None, // DMM / system commands: scpi_dmm
-        };
-        if matches!(cmd, C::DiagDac | C::DiagPwm) {
-        } else if !scope_cmd && reply.is_none() {
-            // Settings only: a query (OUTP?, SOUR:FREQ? ...) re-applied the
-            // generator (stop_outputs + restart: a glitch on a running output)
-            // and ran Gen::apply, region C code: device 519fb8a, OUTP? polled
-            // during a 38400 S/s disk session = late 25, max_lat 21.1 us at
-            // lat_pc Gen::apply, 29 samples lost in 10 s.
-            self.gen_set(g);
-        } else if !matches!(cmd, C::Meas(_) | C::WavData | C::WavPre | C::DbgHwTrig(..) | C::WavPoints(_) | C::WavFormat(_))
-            && reply.is_none()
-        {
-            self.scope_set(sc, now);
-            if self.sp_on() && self.sp.popup != crate::scope_ui::Popup::None && self.scope.s != sc0 {
-                // A popup is open (#82): the page again with it (the graph
-                // around its box, then the popup), so the top bar, the panel
-                // and the popup's own values show the host's change now,
-                // not when the popup closes.
-                self.redraw = true;
-            }
-            if matches!(cmd, C::Digitize) {
-                // After apply (a run change clears it): the acquisition it
-                // restarted is the one that ends the run.
-                self.scope.one_shot = true;
-            }
-        }
-        reply.is_some()
     }
 }

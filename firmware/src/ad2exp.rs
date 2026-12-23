@@ -321,6 +321,7 @@ struct Acc {
 }
 
 impl Acc {
+    #[inline(never)] // size
     const fn new() -> Self {
         Acc { tw_m: 0, n: 0, v0: 0, sum: 0, sq: 0, lo: i32::MAX, hi: i32::MIN }
     }

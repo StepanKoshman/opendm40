@@ -172,34 +172,60 @@ instead of per strip) and `scope_ui::COLC` (400 B, flash).
 
 ## The scope record: raw ring and coded ring
 
-`scope::BUF` ([`src/scope.rs`](../src/scope.rs), 81 920 B in SRAM on
-test/scope-chain-0.4 with 0.4.0's GEN / CH2 after the
-[SRAM audit](native-boot.md#sram-audit-2026-10-30-featsram-overlays):
-86 016 B before GEN / CH2) is the whole SRAM the budget leaves (8 KiB link
-floor + ~0.1 KB). The
-stock record is 65 520 samples; as u16 that is 131 040 B, more than the
-SRAM has free. 10-bit codes packed 4 in 5 bytes
+The record's memory is one run of SRAM ([`src/recmem.rs`](../src/recmem.rs),
+137 216 B since 2026-12-23) that it shares with three buffers which stand
+idle while a long record is taken:
+
+| slots (u16) | bytes | whose | in use while |
+|---|---|---|---|
+| 0 .. 48 128 (`CAP`) | 96 256 | the record's own | always |
+| .. 52 224 | 8 192 | the SRAM reserve (`XTRA`) | a new feature may take from it; the link keeps 512 B free besides |
+| .. 56 320 | 8 192 | the recording FIFO (csvlog.rs, lent to fastlog.rs; the MMEM:CAT? reply) | a CSV recording or a fast-log session |
+| .. 60 416 | 8 192 | CH2's samples (scope_ch2.rs) | CH2 is on |
+| .. 68 608 | 16 384 | the DMM stream's ring (logger.rs) | a logger session, or its records not read yet |
+
+A **long record** (a STOP's capture, Single, DIGitize) takes everything
+below the lowest part in use (`Scope::room`); the digital phosphor's cells
+(28 672 B) stand just below that and the record ends there. A **running
+frame** never leaves the first 48 128 slots, so it cannot meet a borrower.
+Each start of a borrower takes a `recmem::Lent`, which only
+`Scope::vacate` gives: it ends a capture or the phosphor's cells that reach
+the part (the next poll starts again with what is left), and it shortens a
+stopped record to what is left, around its trigger point
+(`packring::shorten`, a rotation in place). A record that is being saved or
+read by a host is not shortened: the recording is refused, CH2 waits
+(`lendable`). `recmem::REACH` is where the scope's use ends.
+
+The stock record is 65 520 samples. 10-bit codes packed 4 in 5 bytes
 ([`src/pack10.rs`](../src/pack10.rs): a little-endian bit stream, sample
-i at bits 10 i .. 10 i + 9, one unaligned 32-bit load per sample) make
-65 520 samples 81 900 B; BUF holds 65 520 packed (`PCAP`).
+i at bits 10 i .. 10 i + 9, one unaligned 32-bit load per sample) take 5/8
+of the u16 the DMA writes (GPIOB IDR, or the TIM8 latch, at up to 50 MS/s).
+There are three modes:
 
-The DMA writes u16 (GPIOB IDR, or the TIM8 latch, at up to 50 MS/s), and
-opendm40 has no interrupt besides the AD2 stream's (the main loop polls
-everything, passes up to ~25 ms), so only the main loop can pack. That
-sets two modes:
-
-- **fs > 25 kS/s** (faster than 100 ms/div): the DMA writes a raw ring of
-  `CAP` = 43 008 u16 (linear or circular as before). When the
-  acquisition stops, the ring is packed in place (`pack_in_place`: group
-  g's 5 bytes are written after its 8 raw bytes are read, so it never
-  overtakes unread samples; ~0.7 ms for 43 008 samples, inferred from the
-  instruction count). Packing during
-  the capture would need the CPU at 50 MS/s (4 cycles per sample at
-  200 MHz), and with the comparator trigger the main loop learns of the
-  edge only at its next poll.
+- **50 MS/s, and every running frame above 25 kS/s:** the DMA writes a raw
+  ring (or a linear record), 65 520 samples at most (its counter has 16
+  bits), 48 128 running. When the acquisition stops, the ring is packed in
+  place (`pack_in_place`: group g's 5 bytes are written after its 8 raw
+  bytes are read, so it never overtakes unread samples).
+- **A long record at 25 MS/s .. 50 kS/s:** packed while it comes
+  ([`src/scope_fast.rs`](../src/scope_fast.rs), `src/packring.rs`). The DMA
+  fills a staging ring of 2048 raw samples (4096 at 25 MS/s) at the top of
+  the memory and interrupts at each half (IRQ 60, priority 2: below the AD2
+  stream's); the interrupt packs what has come into a ring below it:
+  (68 608 - 2048) x 8 / 5 = 106 496 samples, 103 216 at 25 MS/s. The kernel
+  (`arm_pack16`) takes 2.9 cycles a sample: ~40 % of the CPU at 25 MS/s, 20 %
+  at 12.5, 4 % at 2.5, only while such a capture runs. At 50 MS/s (4 cycles
+  a sample) it would take three quarters of it, also while a Single waits
+  for its trigger: raw there. It loads and stores word by word, not `ldm` /
+  `stm`: a burst holds its SRAM bank and the DMA that latches the ADC at
+  50 MHz would come late. The interrupt checks on the cycle counter that the
+  DMA has not lapped it (then the capture restarts, after three times in a
+  row as a raw one of 65 520 samples), and ends a capture the main loop has
+  not looked at for 2 s. `DBG:HWTRIG:STAT?` ends with the laps and the
+  packing's worst use of its time.
 - **fs <= 25 kS/s** and the DMM-input wave view: the coded ring
-  ([`src/cring.rs`](../src/cring.rs)) in BUF's first 77 820 B. MCX: the
-  DMA fills a 2048-sample raw staging ring at BUF's top (82 ms at
+  ([`src/cring.rs`](../src/cring.rs)) in the record's own part. MCX: the
+  DMA fills a 2048-sample raw staging ring at its top (82 ms at
   25 kS/s), every poll moves the new samples into the ring (`pk_drain`).
   A gap between two polls longer than the staging ring (time x rate)
   restarts the acquisition: a record with a hole is never kept. The wave
@@ -236,9 +262,9 @@ at the ring size), so a full circular ring is never rotated. `Codes`
 also implements `pack10::Src`, the read trait those functions take (the
 host tests pass u16 slices).
 
-Single / DIGitize wait for a whole record (`rec_split`: the raw ring
-above 25 kS/s, from 100 ms/div `lin_len`, 26 624 samples, at least the
-screen), the trigger point at the trigger position of the record. A STOP while
+Single / DIGitize wait for a whole record (`rec_split`: the whole ring
+above 25 kS/s, but 65 520 samples (1.3 s) at 50 kS/s; from 100 ms/div
+`lin_len`, 26 624 samples, at least the screen), the trigger point at the trigger position of the record. A STOP while
 running (`apply`) goes on until such a capture of the screen + 0.5 s is
 in, at most 0.5 s more (the deadline: then what is in, untriggered). A STOP cannot keep
 the frame shown before: the capture after it has already started
@@ -275,13 +301,29 @@ samples (`dlog::SBLK_MAX`), 262 144. Single / DIGitize on the coded ring
 keep `lin_len` (26 624 samples, 1.1 s at 100 ms/div), the trigger at
 the trigger position; roll keeps what the ring holds.
 
-Not done: the fast timebases at 65 520 samples. That needs 131 040 B of
-raw ring in one piece: BUF plus ~45 KB of buffers lent for the capture
-(`logger::RING`, `calbackup::SCRATCH`, the csvlog buffers, `gen::WAVE`),
-i.e. no DMM logging, no screenshot / Save CSV / FFT and no generator
-while a fast capture runs. An 8-bit capture (byte DMA) is not possible
-on this board: the 3PA1030's 10 bits are PB0..PB9, and a byte read of
-GPIOB gives PB0..PB7 or PB8..PB15, never the top 8 bits.
+An 8-bit capture (byte DMA) is not possible on this board: the 3PA1030's
+10 bits are PB0..PB9, and a byte read of GPIOB gives PB0..PB7 or
+PB8..PB15, never the top 8 bits.
+
+Test: [`emu/longrectest.py`](../../emu/longrectest.py) (every record against
+the sine it was taken from, the memory handed over under a running and a
+stopped capture), `tools/trig-test` (the packing ring, `shorten`).
+
+## The stack's reserve and the TCM (2026-12-23)
+
+The TCM holds .data, .bss and the stack; no DMA reaches it. Until 0.4.30
+at least 20 KiB of it had to stay free over the static worst call path,
+and soaks of 13 000 random inputs never came within 20 KB of the end. The
+floor is 8 KiB now: an overflow is a recorded fault and a restart
+(`src/guard.rs`), and the static path (23.3 KB) agrees with the measured one.
+
+- `App::new` builds straight into its static and the start-up steps run
+  after it (`App::boot`): its frame went from 22.5 to 12.6 KB; it was the
+  deepest use.
+- `scope_page::CACHE` (7.9 KB, `.tcm_buf`: in .bss but with an initial value
+  its module writes), `scope_stat::V`, `scope_ref::R` and the decoder's `ANN`
+  moved from the SRAM into the TCM (13.2 KB).
+- `scope::CAP` 41 K -> 47 K samples with the SRAM they left.
 
 ## Every static of 1 KiB or more
 
@@ -300,16 +342,16 @@ re-run to refresh). TCM = 0x1000xxxx (shared with the stack), SRAM = 0x200xxxxx.
 | APP (TCM) | 6 672 | always (the App) | | Keep. |
 | vdisk::TAB (SRAM) | 6 420 | while USB exports the generated volume (the table regenerates on sector reads) | everything | Keep. |
 | csvlog::CAT | 12 | the cached file catalog (`MMEM:CAT?` reply, `CAT_MAX` = `RSP_MAX`), warmed before a stream starts | everything | The reply is in `csvlog::FIFO_BUF` (SRAM audit). |
-| scope_page::CACHE (SRAM) | 4 824 | the scope page (persistence a/b, overlays) | GRAPH | Same as GRAPH. |
+| scope_page::CACHE (TCM) | 7 944 | the scope page (persistence a/b, overlays) | GRAPH | Same as GRAPH. |
 | scope_page::FFT (TCM) | 4 128 | the last spectrum | | Must survive a dropped job. Keep. |
 | csvlog::TAIL (USBHS RAM) | 4 096 | a CSV recording | FIFO_BUF | In the USBHS FIFO RAM ([native-boot.md, Extra RAM areas](native-boot.md#extra-ram-areas-2026-10-30-featsram-extra-areas)). |
 | gen::WAVE (SRAM) | 4 000 | while the generator outputs (DAC DMA, circular) | everything | Keep. |
 | dmm::acdctr::TR (SRAM) | 40 | DBG:ACDC:TRACE only with the `acdc-trace` feature (64 entries, 1 804) | | One unused entry without the feature. |
-| touch::LOG (TCM) | 196 | always (the touch test page; DBG:TOUCH? with `dbg-touch`, 1 924) | | 16 entries without the feature (SRAM audit). |
+| touch::LOG | 0 (1 924 with `dbg-touch`, .sram_bss) | DBG:TOUCH? only | | Not built without the feature since 0.4.26 (the touch test page, its other reader, removed). |
 | fastlog::JOB (SRAM) | 1 864 | a fast-log disk session | logger::RING | Keep. |
 | scope::ROLL_COLS (SRAM) | 1 600 | roll mode | | Keep. |
 | vwrite::W0 (SRAM) | 1 376 | the writable USB volume session | | Keep. |
-| scope_ui::dec::ANN (SRAM) | 1 236 | the decoder band's kept bytes / frames (positions in the record) | the scope record | Keep (TCM until 2026-10-30: stack headroom). |
+| scope_ui::dec::ANN (TCM) | 1 236 | the decoder band's kept bytes / frames (positions in the record) | the scope record | Keep. |
 | dmm::REC_COPY (TCM) | 1 024 | always: the RAM copy of the settings / calibration record (the record is in the slow flash bank) | | Keep. |
 | bt::RX (SRAM) | 1 024 | the DMA ring, while BT is powered | | Keep. |
 

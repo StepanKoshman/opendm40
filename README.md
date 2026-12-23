@@ -83,6 +83,9 @@ You need a DM40 with the stock firmware, a USB cable and a charged battery.
    not switch off in the first 10 seconds.
 5. Back up your meter: copy the `INFO/` folder from the opendm40 USB disk to
    your computer and keep it ([Back up](#back-up-with-opendm40)).
+6. For the gallery and the version list, copy the full file
+   `opendm40_v<version>.bin` of the same release onto the opendm40 USB disk
+   and answer Yes ([the manual, Update](docs/manual/README.md#update)).
 
 The same steps with pictures, and updating from a running opendm40:
 [the manual, Getting started](docs/manual/README.md#getting-started).

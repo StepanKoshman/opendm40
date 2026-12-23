@@ -6,9 +6,9 @@
 //! not hang the meter. With this feature the HardFault vector is
 //! `probe_fault` (src/shim.rs): while `PROBE_ACTIVE` holds `ARMED` it
 //! records CFSR / HFSR / BFAR, clears them, and resumes at `probe_rw_land`;
-//! otherwise it is the plain `b .` of `default_handler`. PRIMASK is set
-//! outside an AD2 stream, so a BusFault escalates to HardFault: one vector
-//! is enough. A store is followed by `dsb`, so an imprecise write fault is
+//! otherwise it hangs (no fault record in this build). The
+//! BusFault exception is not enabled, so it escalates to HardFault: one
+//! vector is enough. A store is followed by `dsb`, so an imprecise write fault is
 //! taken inside the armed window.
 //!
 //! SCPI (src/scpi.rs, `DBG:` + these; addresses decimal or 0x hex):
@@ -290,7 +290,7 @@ const DWT_CYCCNT: u32 = 0xE000_1004;
 fn time_loads(a: u32, n: u32, stride: u32) -> (u32, u32, u32, u32) {
     let (mut first, mut lo, mut hi, mut tot) = (0, u32::MAX, 0, 0u32);
     // is_active() = interrupts were enabled (PRIMASK clear): only then
-    // re-enable them (opendm40 runs with PRIMASK set outside an AD2 stream).
+    // re-enable them (opendm40 runs with PRIMASK clear from guard.rs `init` on).
     let was_enabled = cortex_m::register::primask::read().is_active();
     cortex_m::interrupt::disable();
     for i in 0..n {

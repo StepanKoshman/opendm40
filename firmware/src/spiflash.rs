@@ -33,7 +33,7 @@
 //! FORCE_SLOW = true keeps the stock /16 without the check (stock and the
 //! FS-loader only ever use /16; /4 is in spec but new on this board).
 
-use crate::mmio::{modify32, r32, w16, w32};
+use crate::mmio::{modify32, r32, w16, w32, wait_eq};
 use crate::msc::{BlockDevice, Step};
 use crate::wdt;
 
@@ -236,9 +236,9 @@ fn cs(active: bool) {
 #[inline(always)]
 fn xfer(b: u8) -> u8 {
     unsafe {
-        while r32(STAT) & STAT_TBE == 0 {}
+        wait_eq(STAT, STAT_TBE, STAT_TBE);
         w16(DATA, b as u16);
-        while r32(STAT) & STAT_RBNE == 0 {}
+        wait_eq(STAT, STAT_RBNE, STAT_RBNE);
         r32(DATA) as u8
     }
 }
@@ -252,10 +252,10 @@ fn xfer(b: u8) -> u8 {
 fn tx_burst(d: &[u8]) {
     unsafe {
         for &b in d {
-            while r32(STAT) & STAT_TBE == 0 {}
+            wait_eq(STAT, STAT_TBE, STAT_TBE);
             w16(DATA, b as u16);
         }
-        while r32(STAT) & (STAT_TRANS | STAT_TBE) != STAT_TBE {}
+        wait_eq(STAT, STAT_TRANS | STAT_TBE, STAT_TBE);
         let _ = r32(DATA);
         let _ = r32(STAT);
     }

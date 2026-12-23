@@ -43,14 +43,44 @@ const MAGIC: u32 = 0x4446_5753; // "SWFD"
 /// v10: 64 words; p[62..64] W_LIM_W, the power meter's W limits (lower /
 /// upper, f32 bits; their on / set bits are bit 17 of p[18] and bits 9 / 25
 /// of p[19], 0 in older records = off / unset).
-/// v11: 70 words; p[64..70] W_TOUCH_CAL, the touch calibration
-/// (touchcal.rs Cal: Q16 deltas from the identity; 0 = none, so v10 loads
-/// zero-extended as the identity).
-pub const VERSION: u32 = 11;
-pub const WORDS: usize = 70;
+/// v11: 70 words; p[64..70] the touch calibration (Q16 deltas from the
+/// identity; 0 = none). Since 0.4.25 the calibration is gone (owner
+/// 2026-11-20): the words are written 0 and ignored on load (W_TOUCH_CAL,
+/// reserved), so the layout and VERSION stay.
+/// v12: 73 words; p[70..73] W_SCOPE_ZERO, the scope's zero calibration
+/// (scope::zero_trim, ten i8 half codes; 0 = none, v11 loads zero-extended).
+/// v13: 81 words; p[73..81] W_TCOR, the DMM temperature correction
+/// (dmm.rs tc_words: 14 ppm / C x 10 slots, T0, on; 0 = off, none, 25 C).
+/// v14: 83 words; W_TCOR is 10 words (p[73..83]): words 8 / 9 the 10 A
+/// shunt's self-heating correction (dmm.rs tc_words, slots 14..17; 0 =
+/// none, so v13 loads zero-extended).
+pub const VERSION: u32 = 14;
+pub const WORDS: usize = 83;
+/// The DMM temperature correction (10 words).
+pub const W_TCOR: usize = 73;
+const V13_WORDS: usize = 81;
+const V12_WORDS: usize = 73;
+const V11_WORDS: usize = 70;
+/// The scope's zero calibration (3 words; a preference).
+pub const W_SCOPE_ZERO: usize = 70;
 const V10_WORDS: usize = 64;
-/// The touch calibration (6 words, touchcal::Cal; a preference).
+/// The removed touch calibration's 6 words (64..70), written 0 since
+/// 0.4.25. Since 0.4.26 the first three hold the generator's modulation
+/// (W_GEN_MOD: p[64] = GEN_MOD_TAG << 24 | mode | AM depth << 8, p[65] the
+/// modulation frequency, p[66] the FM deviation, f32 bits); without the tag
+/// (zeros, or an old calibration) the modulation stays off.
+#[allow(dead_code)]
 pub const W_TOUCH_CAL: usize = 64;
+pub const W_GEN_MOD: usize = 64;
+pub const GEN_MOD_TAG: u32 = 0xA5;
+/// The touch calibration's words 67 / 68 since 0.4.31 (owner 2026-12-18):
+/// the ohm null's cells 2 / 3 (p[67], mohm, bits 0..15 / 16..31) and the
+/// active cell (p[68] = NULL_TAG << 24 | 0..3, bits 8..14 the scope
+/// statistics' window, scope_stat.rs, bit 15 OCOMP, Dmm::ocomp); without
+/// the tag cells 2 / 3 are
+/// empty and cell 1 (p[11] bits 16..31) is active when set.
+pub const W_NULL: usize = 67;
+pub const NULL_TAG: u32 = 0xB7;
 const V9_WORDS: usize = 62;
 /// The power meter's limit slot (meter::LIM_POWER): lower, upper (2 words).
 pub const W_LIM_W: usize = 62;
@@ -86,8 +116,9 @@ const BKP_SEQ: u32 = 0x4002_4FE8;
 /// BKP_CRASH..BKP_LAST).
 const _: () = assert!(BKP + 4 * (WORDS as u32 + 3) <= BKP_SEQ, "persist record overlaps the sequence words");
 const _: () = assert!(BKP_SEQ + 8 <= 0x4002_4FF0, "persist sequence words overlap the boot words");
-/// link-native.x ends the backup SRAM region (`BKPSRAM`) at the sequence words.
-const _: () = assert!(BKP_SEQ == 0x4002_4FE8, "link-native.x BKPSRAM ends at BKP_SEQ: change both");
+/// The fault record (fault.rs REC, asserted there against BKP_SEQ) is between
+/// link-native.x `BKPSRAM` and the sequence words.
+const _: () = assert!(BKP_SEQ == 0x4002_4FE8, "fault.rs REC ends at BKP_SEQ: change both");
 /// The record's place at the start of the backup SRAM, for the linker only:
 /// link-native.x puts this first in `BKPSRAM` (section `.bkp_record`,
 /// asserted at 0x40024000), so the CPU-only buffers in `.bkp_bss` start
@@ -106,6 +137,9 @@ const V2_WORDS: usize = 16;
 pub fn words_of(version: u32) -> Option<usize> {
     Some(match version {
         VERSION => WORDS,
+        13 => V13_WORDS,
+        12 => V12_WORDS,
+        11 => V11_WORDS,
         10 => V10_WORDS,
         9 => V9_WORDS,
         8 => V8_WORDS,

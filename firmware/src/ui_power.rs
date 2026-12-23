@@ -49,6 +49,7 @@ impl PwCache {
     }
 
     /// Redraw the limit-badge slot with the next reading.
+    #[inline(never)] // size
     pub fn coup_invalidate(&mut self) {
         self.coup = 0;
     }
@@ -437,6 +438,7 @@ const DLG_TITLE: Color = 0x04FC;
 const DLG_BODY: Color = 0x10A3;
 const WIRE: Color = 0xFC40;
 
+#[inline(never)] // size
 fn hit(r: sf::Rect, x: u16, y: u16) -> bool {
     let (x, y) = (x as i16, y as i16);
     x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h
@@ -697,6 +699,7 @@ fn ps_row5(i: usize) -> sf::Rect {
 }
 
 /// Grid: label column 8..40, five 83 px columns from 44 (87 px pitch).
+#[inline(never)] // size
 fn ps_cell(row: i16, col: i16) -> sf::Rect {
     rect(44 + 87 * col, 46 + 44 * row, 83, 38)
 }

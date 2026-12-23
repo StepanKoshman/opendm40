@@ -467,6 +467,7 @@ pub fn cfg() -> (u8, bool, u32) {
 }
 
 /// Bytes the next session would plan for `dur_s` at `hz` (0 = all free).
+#[inline(never)] // size
 pub fn plan_bytes(dur_s: u32, hz: u32, ad2: bool) -> u32 {
     if dur_s == 0 {
         return u32::MAX;
@@ -478,8 +479,8 @@ pub fn plan_bytes(dur_s: u32, hz: u32, ad2: bool) -> u32 {
 /// Start a session (main.rs, LOG:STATe ON with LOG:DEST DISK or the Record
 /// page): `bytes` = `plan_bytes` (the free space bounds it), `dur_s` = the
 /// recording length in device time (0 = until stopped / full). Err: why
-/// not (an SCPI error text).
-pub fn begin(bytes: u32, dur_s: u32) -> Result<(), &'static str> {
+/// not (an SCPI error text). `_lent`: the scope has left the FIFO.
+pub fn begin(bytes: u32, dur_s: u32, _lent: crate::recmem::Lent) -> Result<(), &'static str> {
     if active() {
         return Err("Settings conflict");
     }
@@ -549,6 +550,7 @@ pub fn tpp_ok() -> bool {
 /// Ask the session to end (LOG:STATe OFF, a tap, the Record page): in Prep
 /// / Ready it is abandoned (the file, if made, removed); in Run the next
 /// `poll` returns `Ev::Stop`.
+#[inline(never)] // size
 pub fn request_stop() {
     let j = job();
     match j.state {
@@ -633,7 +635,7 @@ fn disk() -> &'static mut crate::spiflash::SpiFlash {
 /// runs (a session that ended behind the session's back, e.g. a function
 /// change, ends the run); `src`: the logger's ring (`Src`).
 #[cfg(target_os = "none")]
-#[inline(always)]
+#[inline(never)] // size
 pub fn poll(logger_on: bool, src: &mut dyn Src) -> Ev {
     if !active() {
         return Ev::None;
@@ -900,6 +902,7 @@ mod prep {
     use crate::fatren::{le16, le32, parse_bpb, sfn_is, verify};
 
     /// The session ends with `s`.
+    #[inline(never)] // size
     fn end(j: &mut Job, s: State) -> Ev {
         j.state = s;
         j.ph = Ph::None;

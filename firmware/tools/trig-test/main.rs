@@ -2,9 +2,13 @@
 //! triggers) on synthetic 10-bit records, and of the comparator record
 //! layout (src/hwtrig.rs pre_for / post_for / post_rec). Needs no hardware.
 //!   tools/trig-test/run.sh
+#[path = "../../src/num.rs"]
+mod num;
 #[allow(dead_code)]
 #[path = "../../src/pack10.rs"]
 mod pack10;
+#[path = "../../src/packring.rs"]
+mod packring;
 #[path = "../../src/trigsoft.rs"]
 mod trigsoft;
 use trigsoft::*;
@@ -21,6 +25,9 @@ mod mmio {
     pub unsafe fn w32(_: u32, _: u32) {}
     pub unsafe fn modify32(_: u32, _: u32, _: u32) {}
 }
+#[allow(dead_code)]
+#[path = "../../src/fcnt.rs"]
+mod fcnt;
 #[allow(dead_code)]
 mod clock {
     pub fn delay_us(_: u32) {}
@@ -137,6 +144,8 @@ fn main() {
     t("pulse window EQ 50 -> 48..52", pulse_window(EQ, 50.0) == (48, 52));
     t("pulse window EQ 10 -> 9..11", pulse_window(EQ, 10.0) == (9, 11));
     packed();
+    pack_ring();
+    counter();
     // Comparator record (scope.rs hw_poll): armed after pre_for, stopped
     // post_rec samples after the edge -> exactly `rec` samples, the edge
     // estimate at pre_for, and every crossing of the refinement window
@@ -201,4 +210,119 @@ fn packed() {
         pack10::set(p, i, v);
     }
     t("pack10: set keeps the neighbours", pack10::get(p, 4) == d[4] && pack10::get(p, 5) == 1023 && pack10::get(p, 6) == 0 && pack10::get(p, 7) == 512 && pack10::get(p, 8) == d[8] && pack10::get(p, 3999) == 1 && pack10::get(p, 3998) == d[3998]);
+}
+
+/// src/packring.rs (the scope's long record packed while it comes): a DMA
+/// that writes a staging ring in random steps, taken at each half as the
+/// interrupt does and now and then by the main loop in between; after the
+/// stop every live sample of the packed ring is the one captured, in order.
+/// Then `shorten` around a sample, for every place of the record's start.
+fn pack_ring() {
+    let mut x = 0x1234_5678u32;
+    let mut rnd = |n: usize| {
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        x as usize % n
+    };
+    let code = |n: usize| (n as u32).wrapping_mul(0x9E37_79B1) >> 22;
+    for (case, (s, cap, total, lim)) in [
+        (64, 160, 50, u64::MAX),
+        (64, 160, 161, u64::MAX),
+        (128, 160, 5000, u64::MAX),
+        (256, 4096, 20_011, u64::MAX),
+        (2048, 106_496, 300_123, u64::MAX),
+        (256, 4096, 9000, 4000),
+        (2048, 8192, 20_000, 8176),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        for turn in 0..20 {
+            let total = total + if turn > 0 { rnd(s) } else { 0 };
+            let mut stg = vec![0u32; s / 2];
+            let mut ring = vec![0u32; cap / 16 * 5 + 1];
+            let (sp, rp) = (stg.as_mut_ptr() as *mut u16, ring.as_mut_ptr() as *mut u8);
+            let mut r = unsafe { packring::PackRing::new(sp, s, rp, cap, lim) };
+            let mut n = 0;
+            while n < total {
+                let next = (n / (s / 2) + 1) * (s / 2);
+                let mid = n + 1 + rnd(s / 2);
+                let to = if rnd(3) == 0 { mid.min(next) } else { next }.min(total);
+                for i in n..to {
+                    // (The pins above the ADC's ten are other signals.)
+                    unsafe { sp.add(i % s).write(code(i) as u16 | (i as u16) << 10) };
+                }
+                n = to;
+                r.take(n % s);
+            }
+            r.finish(n % s);
+            let want = (n as u64).min(lim);
+            let got = r.n();
+            let live = got.min(cap as u64) as usize;
+            let bad = (0..live).find(|&k| {
+                let i = got as usize - live + k;
+                pack10::get(rp, i % cap) as u32 != code(i)
+            });
+            t(&format!("packring case {case}.{turn}: {got} of {want} samples, {live} live"), got == want && bad.is_none() && r.full() == (got >= lim));
+        }
+    }
+    let cap = 1600;
+    let mut all = true;
+    for off in (0..cap).step_by(7) {
+        for (len, from, ncap) in [(cap, 300, 800), (cap, 0, 1600), (1000, 900, 800), (1000, 990, 800), (700, 0, 80), (cap, 1599, 16)] {
+            let mut ring = vec![0u32; cap / 16 * 5 + 1];
+            let rp = ring.as_mut_ptr() as *mut u8;
+            for i in 0..len {
+                pack10::set(rp, (off + i) % cap, code(i) as u16);
+            }
+            let (skip, n) = unsafe { packring::shorten(rp, off, len, cap, from, ncap) };
+            all &= skip >= from && skip < from + 16 && n == len.saturating_sub(skip).min(ncap) || n == 0 && len - from < 16;
+            all &= (0..n).all(|k| pack10::get(rp, k) as u32 == code(skip + k));
+        }
+    }
+    t("packring: shorten keeps the samples from `from` on, in order, at the start", all);
+}
+
+/// fcnt.rs: the reciprocal arithmetic, the prescaler and the 6-digit text.
+fn counter() {
+    let f = |hz: Option<f32>| {
+        let mut b = [0u8; 12];
+        let n = fcnt::fmt6(hz, &mut b);
+        String::from_utf8(b[..n].to_vec()).unwrap()
+    };
+    let cases: [(f32, &str); 12] = [
+        (1000.0, "1.00000kHz"),
+        (50.0, "50.0000Hz"),
+        (12_345_600.0, "12.3456MHz"),
+        (999_999.0, "999.999kHz"),
+        (999_999.6, "1.00000MHz"),
+        (9.999_999, "10.0000Hz"),
+        (99.999_996, "100.000Hz"),
+        (0.5, "0.50000Hz"),
+        (1.0, "1.00000Hz"),
+        (123.456_7, "123.457Hz"),
+        (2_500.0, "2.50000kHz"),
+        (60.0, "60.0000Hz"),
+    ];
+    for (hz, want) in cases {
+        let got = f(Some(hz));
+        t(&format!("fmt6 {hz} -> {want} ({got})"), got == want);
+    }
+    t("fmt6 none", f(None) == "------Hz");
+    t("fmt6 NaN", f(Some(f32::NAN)) == "------Hz");
+    // 1 kHz for 0.25 s at 200 MHz: 250 captures in 50e6 ticks.
+    let h = fcnt::hz_of(250, 1, 50_000_000, 200_000_000).unwrap();
+    t(&format!("hz_of 1 kHz ({h})"), (h - 1000.0).abs() < 1e-3);
+    // 10 MHz with prescaler 8 over 0.25 s +- one tick: 6 digits hold.
+    let h = fcnt::hz_of(312_500, 8, 50_000_001, 200_000_000).unwrap();
+    t(&format!("hz_of 10 MHz /8 ({h})"), f(Some(h)) == "10.0000MHz");
+    // 1.234567 Hz: one capture per gate, the time between captures.
+    let h = fcnt::hz_of(1, 1, (200e6 / 1.234567f64) as u32, 200_000_000).unwrap();
+    t(&format!("hz_of 1.234567 Hz ({h})"), f(Some(h)) == "1.23457Hz");
+    t("hz_of no capture", fcnt::hz_of(0, 1, 100, 200_000_000).is_none());
+    t("psc 500 kHz", fcnt::psc_for(5e5) == 1);
+    t("psc 1.5 MHz", fcnt::psc_for(1.5e6) == 2);
+    t("psc 3 MHz", fcnt::psc_for(3e6) == 4);
+    t("psc 40 MHz", fcnt::psc_for(4e7) == 8);
 }

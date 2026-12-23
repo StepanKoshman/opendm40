@@ -13,6 +13,7 @@
 //! (COUNTS_MODEL). The model byte itself (`model()`) still identifies the
 //! instrument (About page, BT name / cmd 00).
 
+use crate::num::F32Ops;
 use core::ptr::read_volatile;
 
 use crate::clock::Clock;
@@ -83,7 +84,26 @@ mod src {
         }
     }
 }
+/// `impl Dmm` by subject; what they share is here.
+#[path = "dmm_set.rs"]
+mod set;
+#[path = "dmm_comp.rs"]
+mod comp;
+#[path = "dmm_guard.rs"]
+mod guard;
+#[path = "dmm_va.rs"]
+mod va;
+#[path = "dmm_ohm.rs"]
+mod ohm;
+#[path = "dmm_freq.rs"]
+mod freq;
+#[path = "dmm_cap.rs"]
+mod cap;
 use pw::Pw;
+/// OCOMP (offset-compensated ohms): the phase plan and the arithmetic;
+/// the glue is `Dmm::oc_step`.
+#[path = "ocomp.rs"]
+pub mod ocomp;
 
 const GPIOA: u32 = 0x4002_0000;
 const GPIOC: u32 = 0x4002_0800;
@@ -155,6 +175,7 @@ pub fn rec_crc_ok(word: impl Fn(usize) -> u32) -> bool {
 }
 
 /// The record's word at byte offset `off` (4-aligned), from the copy.
+#[inline(never)] // size
 pub fn rec_u32(off: u32) -> u32 {
     match REC_COPY.get(off as usize / 4) {
         Some(w) if REC_LOADED.load(core::sync::atomic::Ordering::Acquire) => w.load(core::sync::atomic::Ordering::Relaxed),
@@ -315,6 +336,7 @@ pub fn set_cap_class(k: u8) {
 /// 0.376 V/s over 240 points at 25 ms, 0.381 .. 0.386 at 255 ms);
 /// DBG:CAP:IDIS sets it (RAM only).
 static CAP_IDIS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(375);
+#[inline(never)] // size
 pub fn cap_idis() -> u32 {
     CAP_IDIS.load(core::sync::atomic::Ordering::Relaxed)
 }
@@ -445,13 +467,13 @@ const CFG_F13_DISCHARGE: [u8; hy::CFG_LEN] = [
 //   DC V      r3      1000 V (10000 counts)    60.4         6.0         no (HV divider self-heating)
 //   DC mV     r1      600 mV                   60.4         6.0         yes
 //   DC mV     r0      60 mV (OP1 x10)          60.4         6.0         no (0.1 uV step: amp noise, EMF)
-//   DC A      r0, r1  6 A / 10 A (10 mohm)     60.4         6.0         no (0.1 uV across the shunt)
-//   DC mA     r0, r1  60 / 600 mA (0.5 ohm)    30.2         3.0         no
-//   DC uA     r0, r1  600 / 6000 uA (47.5 ohm) 28.7         2.9         no
+//   DC A      r0, r1  6 A / 10 A (10 mohm)     60.4         6.0         yes (owner 2026-11-21; 0.1 uV across the shunt: thermal EMF)
+//   DC mA     r0, r1  60 / 600 mA (0.5 ohm)    30.2         3.0         yes (owner 2026-11-21; window 16)
+//   DC uA     r0, r1  600 / 6000 uA (47.5 ohm) 28.7         2.9         yes (owner 2026-11-21; window 16)
 //   ohm       r0      60 ohm (Rref 0.1k)       75.5 (1 mohm) 7.5        no (already mohm)
 //   ohm       r1..r3  600 ohm .. 60 kohm       75.5         7.5         yes (r1: 600.000 ohm = mohm)
-//   ohm       r4, r5  600 kohm, 6 Mohm         75.5         7.5         no (hum / leakage)
-//   ohm       r6      60 Mohm (Rref 63 M)     119.8        12.0         no (hum / leakage)
+//   ohm       r4, r5  600 kohm, 6 Mohm         75.5         7.5         yes (owner 2026-11-14; hum / leakage: shield the leads)
+//   ohm       r6      60 Mohm (Rref 63 M)     119.8        12.0         yes (owner 2026-11-14; hum / leakage)
 //   continuity 75.5, diode 60.4, AC (AD2/RMS), cap, Hz, temp: no.
 // A single conversion has only 6..7.5 codes per extra-digit step, so the
 // extra digit comes from a moving average of the raw codes at the chopped
@@ -488,8 +510,9 @@ const CFG_F13_DISCHARGE: [u8; hy::CFG_LEN] = [
 //   rate    DC V / mV / A AD1 R22          ohm in range   code window (step reset ~2 counts)    readings
 //   FAST    0x06 OSR 16384 unchopped,       0x16           none                                  10/s DC (2 dropped per offset
 //           offset in firmware (fastvos.rs)                                                       refresh, every 30 s); ohm 5/s
-//   MEDIUM  0x16 OSR 16384 chopped          0x17           V r0..r2 / mV r1: 8 (1.6 s),          5/s DC, ohm 2.5/s
-//   (dflt)                                                 ohm r0..r3: 16 (6.4 s), others none
+//   MEDIUM  0x16 OSR 16384 chopped          0x17           V r0..r2 / mV r1 / A: 8 (1.6 s),      5/s DC, ohm 2.5/s
+//   (dflt)                                                 mA / uA: 16 (3.2 s), ohm r0..r6:
+//                                                          16 (6.4 s), others none
 //   SLOW    0x17 OSR 32768 chopped          0x17           16 every range (6.4 s; ohm r0..r3:    2.5/s
 //                                                          32, 12.8 s)
 // Ohm keeps its own OSR steps (`poll_ohm`): 0x13 on OL, OSR_EARLY within
@@ -566,14 +589,15 @@ fn avg_cfg(rate: Rate, acdc: bool, mode: u8, range: i8) -> Option<(usize, i32, b
         return None;
     }
     let (medium, thr, ext) = match (mode, range) {
-        (1, 0..=2) | (3, 1) => (8, 120, true),
-        (1 | 3 | 7, _) => (1, 120, false),
-        (8, _) => (1, 60, false),
-        (9, _) => (1, 57, false),
+        (1, 0..=2) | (3, 1) | (7, _) => (8, 120, true),
+        (1 | 3, _) => (1, 120, false),
+        // mA / uA: half the codes per count of V, so twice the window.
+        (8, _) => (16, 60, true),
+        (9, _) => (16, 57, true),
         (10, 0) => (16, 150, false),
-        (10, 1..=3) => (16, 150, true),
-        (10, 6) => (1, 240, false),
-        (10, OHM600) => return None,
+        (10, 1..=5) => (16, 150, true),
+        (10, 6) => (16, 240, true),
+        (10, OHM600 | OHMNS) => return None,
         (10, _) => (1, 150, false),
         _ => return None,
     };
@@ -693,6 +717,105 @@ impl Avg {
 // 0.39 C per 0.1 ohm on a PT100 (0.039 C on a PT1000, negligible for NTCs);
 // trim it with the per-sensor offset (or REL).
 
+// ---------------------------------------------------- temperature correction
+//
+// Owner 2026-11-28 (as for the DP100): the readings of DC mV / V and ohm
+// corrected by the HY3131 internal sensor, with coefficients the owner
+// measures per range (fridge / warm-up against a stable source; DC 6 V:
+// -45 ppm / C) and sets over SCPI (TCORrection, scpi.rs); Settings >
+// Multimeter "Temp correction" turns it on. The sensor is the cold
+// junction's (poll_temp): read inside these functions (always, the
+// status bar shows it: owner 2026-11-28) by pointing AD1's
+// input (R33) at it for two conversions and back (`ts_step`, every
+// TS_EVERY_MS: ~2.5 s without a reading, the shown one stays), with the
+// thermocouple row's AGND (R31 SAGND) so the thermocouple formula's scale
+// holds; the AD1 gain (R25 AD1IG) and reference (R28) of the DC V and ohm
+// rows are the thermocouple row's.
+// reading x (1 - ppm 1e-6 (T - T0)).
+
+/// Coefficient slots: 0..1 DC mV 60 / 600 mV, 2..5 DC V 6 / 60 / 600 /
+/// 1000 V, 6..12 ohm 60 ohm .. 60 Mohm, 13 the 600 Mohm range.
+pub const TC_N: usize = 18;
+/// The shunt's 4 slots (`sh_apply`, SCPI TCORrection:SHUNt <i>).
+pub const TC_SH: usize = 14;
+/// 1 / 7.5^5: the slow state's drive (I / 7.5 A)^5.
+const SH_SLOW: f32 = 1.0 / 23730.469;
+/// The sensor read's interval (owner: once a minute).
+const TS_EVERY_MS: u64 = 60_000;
+/// The sensor read's AD1 setup, the thermocouple row's (CFG_F15): R22 rate
+/// (OSR 16384, chopped, 200 ms a result), R23 AD1 enable / buffers, R28
+/// reference PB6 - AGND, R31 AGND and the reference voltage, R33 the
+/// sensor (SAD1I 11; 10 for the second phase). The DC V rows differ in
+/// R22 / R31, the ohm rows also in R23 / R28 (a ratiometric reference)
+/// and R31's low bits (owner 2026-11-29: -90 .. -100 C in ohm).
+const TS_REGS: [(u8, u8); 5] = [(0x22, 0x16), (0x23, 0x83), (0x28, 0x31), (0x31, 0xD7), (0x33, 0xAF)];
+/// The correction uses a sensor value at most this old.
+const TS_MAX_AGE_MS: u64 = 5 * 60_000;
+/// With the external NTC (power.rs `ntc_read`, owner 2026-12-12): the
+/// correction and the status bar use the NTC only (read every 2 s, fresh
+/// for NTC_MAX_AGE_MS), the HY3131 sensor is not read (no gaps in the
+/// readings; owner: its values are poor).
+const NTC_MAX_AGE_MS: u64 = 10_000;
+
+/// The coefficient slot of HY3131 `mode` / `range` (DC mV 3, DC V 1, ohm
+/// 10; not nS).
+pub fn tc_idx(mode: u8, range: i8) -> Option<usize> {
+    let r = range.max(0) as usize;
+    match mode {
+        3 => Some(r.min(1)),
+        1 => Some(2 + r.min(3)),
+        10 if range <= OHM600 => Some(6 + r),
+        _ => None,
+    }
+}
+
+/// `x` rounded half away from zero (no f32::round in no_std).
+#[inline(never)] // size
+fn rnd16(x: f32) -> i16 {
+    (if x < 0.0 { x - 0.5 } else { x + 0.5 }) as i16
+}
+
+/// The correction's factor: 1 - ppm x 10 `k` 1e-7 (T - T0).
+fn tc_factor(k: i16, t: f32, t0: f32) -> f32 {
+    1.0 - k as f32 * 1e-7 * (t - t0)
+}
+
+/// The record words (10): slots two a word, slots 14..17 (the shunt's) in
+/// words 8 / 9; word 7: T0 (C x 100 from 25) | on << 16 | the status bar
+/// temperature OFF << 17 (0: on, the default).
+fn tc_pack(c: &[i16; TC_N], t0: i16, on: bool, bar: bool) -> [u32; 10] {
+    let mut w = [0u32; 10];
+    for (i, k) in c.iter().enumerate() {
+        w[i / 2 + i / TC_SH] |= (*k as u16 as u32) << (16 * (i % 2));
+    }
+    w[7] = t0 as u16 as u32 | (on as u32) << 16 | (!bar as u32) << 17;
+    w
+}
+
+fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool, bool) {
+    let mut c = [0i16; TC_N];
+    for (i, k) in c.iter_mut().enumerate() {
+        *k = (w[i / 2 + i / TC_SH] >> (16 * (i % 2))) as u16 as i16;
+    }
+    (c, w[7] as u16 as i16, w[7] >> 16 & 1 != 0, w[7] >> 17 & 1 == 0)
+}
+
+/// The shunt self-heating model's state step (owner 2026-11-29, `sh_apply`):
+/// `x` follows drive `u` with time constant `tau` (s) over `dt` (s), e^-dt/tau
+/// as 1 / (1 + q + q^2 / 2) (no exp in no_std; within 1 % of it to q = 1).
+#[inline(never)] // size
+fn sh_step(x: f32, u: f32, dt: f32, tau: f32) -> f32 {
+    let q = dt / tau.fmax(1.0);
+    u + (x - u) / (1.0 + q + q * q * 0.5)
+}
+
+/// The shunt correction's ppm (negative: the reading low, device
+/// 2026-11-29): fast state (A^2) x Kf ppm / A^2, slow ((I / 7.5 A)^5) x
+/// Ks ppm (its steady value at 7.5 A).
+fn sh_ppm(k: &[f32; 4], x: &[f32; 2]) -> f32 {
+    -(k[0] * x[0] + k[2] * x[1])
+}
+
 /// The largest ohm null (ohm): a lead pair, not a resistor (Resistor
 /// Settings "Null" takes the reading only up to this).
 pub const OHM_NULL_MAX: f32 = 10.0;
@@ -722,10 +845,26 @@ const OHM_R0_ROW: [u8; hy::CFG_LEN] = {
 // 2026-10-28: FB via OP1 vs FB on AD1 directly 5.7 uV apart).
 // R = Rref * Vx / (Vfb - Vx); a ratio of two conversions on one reference.
 pub const OHM600: i8 = 7;
-/// Whether HY3131 `mode` / `range` is the experimental 600 Mohm.
+/// Ohm r8: conductance, 60.00 nS (owner 2026-11-21). The 600 Mohm hardware
+/// and phases (`is_ohm600` holds for it too), the result as G = I / Vx:
+/// (Vfb - Vx) / (Rref Vx), less the learned leak. It goes to 0 as R goes
+/// up (no division by a vanishing drop), and a parallel leak only adds to
+/// it, so REL on open leads takes the jacks' own leakage off. Manual only,
+/// as 600 Mohm.
+pub const OHMNS: i8 = 8;
+/// Whether HY3131 `mode` / `range` runs the 600 Mohm hardware (600 Mohm or
+/// nS).
 pub fn is_ohm600(mode: u8, range: i8) -> bool {
-    mode == 10 && range == OHM600
+    mode == 10 && (range == OHM600 || range == OHMNS)
 }
+/// Whether HY3131 `mode` / `range` is the nS range.
+pub fn is_ns(mode: u8, range: i8) -> bool {
+    mode == 10 && range == OHMNS
+}
+/// nS full scale, and the floor of the step that restarts its average (nS;
+/// `Ohm600::average`: 2 % of the mean, at least 2 % of this).
+const NS_FS: f32 = 60.0;
+const NS_STEP_FLOOR: f32 = 5.0;
 /// The ohm autorange's top: 60 Mohm (r7 is manual only).
 const OHM_AUTO_TOP: i8 = 6;
 /// Open leads (`Ohm600::learn`): the drop across Rref below this (an Rx
@@ -837,6 +976,15 @@ impl Ohm600 {
         Some(OHM600_R32[self.ph as usize])
     }
 
+    /// nS from the phase codes (may be a little below 0: noise, the leak's
+    /// estimate), None = OL (above `fs`, or the jack at COM: a short).
+    fn ns(&self, a: i32, b: i32, fs: f32) -> Option<f32> {
+        let vx = a as f32 * OHM600_V;
+        let drop = (b - a) as f32 * OHM600_V - self.off;
+        let g = drop / (OHM600_RREF * 1e3 * self.gain * vx) * 1e9 - self.leak * 1e9;
+        (vx > 0.01 && g <= fs).then_some(g)
+    }
+
     /// kohm from the phase codes, None = OL (no drop across Rref, or above
     /// the range).
     fn kohm(&self, a: i32, b: i32, ov: f32) -> Option<f32> {
@@ -851,6 +999,7 @@ impl Ohm600 {
     /// the current through Rref is the node's leak; its conductance (as a
     /// resistor across the jacks, the simplest model; whether it is one is
     /// *unknown*) into a mean over the last ~4.
+    #[inline(never)] // .cold (link-native.x): 600 Mohm / nS only
     fn learn(&mut self, a: i32, b: i32) {
         let (vx, vf) = (a as f32 * OHM600_V, b as f32 * OHM600_V);
         let drop = vf - vx - self.off;
@@ -869,12 +1018,14 @@ impl Ohm600 {
         self.leak_n = self.leak_n.saturating_add(1);
     }
 
-    /// The sliding mean with `k` added (restarted on a step).
-    fn average(&mut self, k: f32) -> f32 {
+    /// The sliding mean with `k` added (restarted on a step of more than
+    /// OHM600_STEP of the mean, at least of `floor`).
+    #[inline(never)] // .cold (link-native.x): 600 Mohm / nS only
+    fn average(&mut self, k: f32, floor: f32) -> f32 {
         let n = self.hn as usize;
         if n > 0 {
             let mean = self.hist[..n].iter().sum::<f32>() / n as f32;
-            if (k - mean).abs() > OHM600_STEP * mean.abs().max(1.0) {
+            if (k - mean).abs() > OHM600_STEP * mean.abs().fmax(floor) {
                 self.hn = 0;
             }
         }
@@ -894,6 +1045,7 @@ impl Ohm600 {
 impl Ohm600 {
     /// Decimals for `mohm` (the decade's 6000-count format, with
     /// hysteresis around 6 / 60 Mohm).
+    #[inline(never)] // .cold (link-native.x): 600 Mohm / nS only
     fn decimals(&mut self, mohm: f32) -> u8 {
         let want = if mohm < 6.0 { 3 } else if mohm < 60.0 { 2 } else { 1 };
         if !self.dec_set {
@@ -914,6 +1066,7 @@ impl Ohm600 {
     /// the readings in it, kohm) is about one such digit or less (as the
     /// other ranges' extra digits: DC V 6 V shows its 10 uV at a ~7 uV mean
     /// sd); on at 0.7 digit, off above 1.3 (no flicker at the edge).
+    // (Plain loops, no iterator chains or table: smaller, for region B.)
     fn ext(&mut self, dec: u8) -> bool {
         let n = self.hn as usize;
         if n < OHM600_AVG {
@@ -921,10 +1074,21 @@ impl Ohm600 {
             return false;
         }
         let h = &self.hist[..n];
-        let m = h.iter().sum::<f32>() / n as f32;
-        let var = h.iter().map(|x| (x - m) * (x - m)).sum::<f32>() / (n - 1) as f32;
+        let mut m = 0.0;
+        for &x in h {
+            m += x;
+        }
+        m /= n as f32;
+        let mut var = 0.0;
+        for &x in h {
+            var += (x - m) * (x - m);
+        }
+        var /= (n - 1) as f32;
         // kohm of one extra digit: 1000 / 10^(dec + 1).
-        let digit = 1000.0 / [10.0, 100.0, 1000.0, 10000.0][(dec as usize).min(3)];
+        let mut digit = 100.0;
+        for _ in 0..dec.min(3) {
+            digit *= 0.1;
+        }
         let k = if self.ext_on { 1.3 } else { 0.7 };
         self.ext_on = var / n as f32 <= k * k * digit * digit;
         self.ext_on
@@ -956,6 +1120,10 @@ fn ohm_row_gain(r: usize, cal_r: f32, cal_r1: f32, mv10: f32, mv1: f32) -> f32 {
 /// `Dmm::write_config`) = r1's default value, inferred: its own row has the
 /// same tap and Rref switches but was not measured. r6 (60 M, the
 /// current-source row): not measured, None.
+/// No higher current (owner, external ammeter, 600 ohm, 2026-11-21): the
+/// tap sets it up to VDS15, AGNDP7 0.28 / AGNDP9 (1.05 V) 0.42 / VDS15
+/// (2.05 V) 0.86 mA, but VDS16 (2.33 V) gives 0.86 mA too (the default rows
+/// with VDS16, and DBG:SRC VDS16,R1K, whose own estimate said 1.24 mA).
 pub const OHM_ISC: [[Option<f32>; 2]; 7] = [
     [Some(8.983e-4), Some(8.983e-4)],
     [Some(8.983e-4), Some(2.795e-4)],
@@ -979,7 +1147,7 @@ pub const CONT_I: f32 = -0.260e-3;
 /// OHM_ISC, the most the range drives through the probes (with R between
 /// them it is less). None where it is not measured (r6).
 pub fn ohm_test_current(r: i8, var: u8) -> Option<f32> {
-    if r == OHM600 {
+    if r == OHM600 || r == OHMNS {
         return Some(OHM600_ISC);
     }
     OHM_ISC[r.clamp(0, 6) as usize][(var & 1) as usize]
@@ -1072,9 +1240,11 @@ pub struct Val {
 }
 
 impl Val {
+    #[inline(never)] // size
     const fn new(v: f32, dec: u8, unit: &'static str) -> Self {
         Val { v, dec, unit, ol: false, ext: false }
     }
+    #[inline(never)] // size
     const fn ol(dec: u8, unit: &'static str) -> Self {
         Val { v: 0.0, dec, unit, ol: true, ext: false }
     }
@@ -1142,9 +1312,11 @@ impl Reading {
     }
 
     /// aux1 / aux2 are the AC / DC parts (AC+DC or AUTO coupling).
+    #[inline(never)] // size
     pub fn parts(&self) -> bool {
         self.acdc || self.cpl_auto
     }
+    #[inline(never)] // size
     pub fn is_ac(&self) -> bool {
         matches!(self.mode, 0 | 2 | 4 | 5 | 6)
     }
@@ -1206,6 +1378,7 @@ fn cal(off: u32, dflt: f32) -> f32 {
 }
 
 /// FUN_080160c6: EMA that jumps (0.99) when the step exceeds `thr`.
+#[inline(never)] // size
 fn ema(thr: f32, a: f32, x: f32, y: &mut f32) {
     let d = x - *y;
     let k = if d.abs() < thr { a } else { 0.99 };
@@ -1234,6 +1407,24 @@ fn hypot(a: f32, b: f32) -> f32 {
 /// a pure AC 1 A on the A shunt read hypot(0, ~0) in the DC phase and could
 /// walk down onto the mA / uA shunt (47.5 ohm) with 1 A flowing; 230 V AC
 /// into the 6 V / mV range the same way. Up-ranges never wait.
+/// Autorange in one step (owner 2026-11-21: "ускорить автопереключение"):
+/// the range that repeated single steps would end on, for magnitude `mag`
+/// on chain position `i` (`lims`: full scales, rising), up to `hi`, down to
+/// `lo`, with the single step's own thresholds (up above `ov` x, down below
+/// 0.1 / `ov` x the range), so no new hysteresis.
+fn chain_settle(mag: f32, mut i: usize, lims: &[f32], lo: usize, hi: usize, ov: f32) -> usize {
+    while i < hi && mag > ov * lims[i] {
+        i += 1;
+    }
+    while i > lo && mag < 0.1 * lims[i] / ov {
+        i -= 1;
+    }
+    i
+}
+
+/// AD1 at (or near) its rail: the value is not known, only that it is over.
+const AD1_CLIP: f32 = 0.95 * AD1_DIV;
+
 fn acdc_down_ok(known: u8, other: u8) -> bool {
     known & other != 0
 }
@@ -1249,10 +1440,12 @@ fn dc_mode_of(m: u8) -> u8 {
 }
 
 /// The AC mode of a DC V / A mode (1 -> 0, 3 -> 2, 7..9 -> 4..6).
+#[inline(never)] // size
 fn ac_mode_of(dm: u8) -> u8 {
     if dm <= 3 { dm - 1 } else { dm - 3 }
 }
 
+#[inline(never)] // size
 fn part(x: f32, lim: f32, dec: u8, unit: &'static str) -> Val {
     // The value is kept with the OL flag: BT still sends it (bt_meas_v2_6.h:170).
     Val { v: x, dec, unit, ol: x.abs() / lim > 1.04, ext: false }
@@ -1297,6 +1490,7 @@ fn relay_pa(clk: &mut Clock, arg: u8) {
     unsafe { w32(GPIOA + 0x18, (1 << (9 + 16)) | (1 << (10 + 16))) };
 }
 
+#[inline(never)] // size
 fn relay_pe(arg: u8) {
     // Shunt select: 0: PE0=1 PE1=0, 1: PE0=0 PE1=1, 2: both 0.
     let bop = match arg {
@@ -1390,7 +1584,7 @@ pub(crate) fn gate_limit_ms(f_khz: f32, edges: bool) -> u32 {
         return FREQ_GATE_MAX_MS;
     }
     let p = if f_khz > 0.0 { 3.5 / f_khz + 150.0 } else { FREQ_NOEDGE_MS as f32 };
-    (p.min(FREQ_NOEDGE_MS as f32) as u32).max(FREQ_CHECK_MS as u32)
+    (p.fmin(FREQ_NOEDGE_MS as f32) as u32).max(FREQ_CHECK_MS as u32)
 }
 
 /// A counter check (`Dmm::freq_gate`).
@@ -1966,6 +2160,34 @@ pub struct Dmm {
     t_phase: u8,
     t_code_a: i32,
     t_cj: f32,
+    /// Temperature correction (owner 2026-11-28, `tc_apply`): on / off
+    /// (Settings > Multimeter), ppm / C x 10 per range (`tc_idx`: DC mV 60 m,
+    /// 600 m, DC V 6..1000, ohm 60 .. 60 M, 600 M), T0 (C x 100 from 25 C).
+    pub tc_on: bool,
+    /// The status bar's temperature (a tap on it, owner 2026-11-29): on =
+    /// the sensor read once a minute; off = no read (no gap in the
+    /// readings) unless the correction is on.
+    pub bar_t: bool,
+    /// The last reading was OL or a DC voltage of 30 V or more: no sensor
+    /// read (its ~2.5 s without a new reading) while it may be hazardous.
+    ts_hv: bool,
+    /// The external NTC (App::tick from power.rs; NaN = none), its time
+    /// (ms).
+    ntc_t: f32,
+    ntc_at: u64,
+    tc_coef: [i16; TC_N],
+    tc_t0: i16,
+    /// The 10 A shunt's self-heating (owner 2026-11-29, `sh_apply`, with
+    /// `tc_on`; coefficients in tc_coef[TC_SH..]): the fast / slow states,
+    /// the last update (ms).
+    sh_x: [f32; 2],
+    sh_t: u64,
+    /// The HY3131 sensor read inside DC V / mV / ohm (`ts_step`): phase
+    /// (0 = idle), next due, the row's R33 to put back.
+    ts_ph: u8,
+    ts_due: u64,
+    /// The row's TS_REGS values, put back after the read.
+    ts_regs: [u8; TS_REGS.len()],
     freq: Freq,
     seq: u32,
     pa_now: Option<u8>,
@@ -2098,12 +2320,27 @@ pub struct Dmm {
     /// RES:NEG; `poll_ohm`): the factory offset subtracted without the
     /// stock clamp at 0, so shorted leads read e.g. -0.028 ohm.
     pub ohm_neg: bool,
-    /// Ohm null (Resistor Settings "Null", settings p[11] bits 16..31 in
-    /// mohm; `poll_ohm`): the test leads' resistance in ohm, taken off every
-    /// ohm reading of r0..r6, independent of REL. 0 = off.
+    /// Ohm null (Resistor Settings "Null"; `poll_ohm`): the test leads'
+    /// resistance in ohm, taken off every ohm reading of r0..r6, independent
+    /// of REL. 0 = off. The active one of `null_cells` (owner 2026-12-18:
+    /// three lead pairs; persist p[11] bits 16..31 cell 1, p[67] cells 2 /
+    /// 3, p[68] the active cell).
     ohm_null: f32,
+    null_cells: [f32; 3],
+    /// The active cell, 1..3; 0 = off.
+    null_sel: u8,
+    /// The last ohm reading before the null (ohm; a long press on Null
+    /// stores it).
+    ohm_raw: f32,
     /// The experimental 600 Mohm range (r7, `poll_ohm600`).
     pub o6: Ohm600,
+    /// OCOMP (Resistor Settings "OCOMP", SCPI RES:OCOM; persist p[68] bit
+    /// 15): two source levels per reading on r0..r3 (`ocomp_active`,
+    /// ocomp.rs). Its code is in region D: on only with the overlay (the
+    /// app sets it through `set_ocomp` or the settings load, both gated by
+    /// `ovl::ok()`).
+    pub ocomp: bool,
+    oc: ocomp::Ocomp,
 }
 
 /// Fuse check (`Dmm::fuse_start`): what to go back to, start time, ohm
@@ -2384,7 +2621,14 @@ const ENTRY_MS: u64 = 300;
 /// Manual V range change (MF page, SCPI `<f>:RANGe`, `set_range`): the
 /// stock's range-write deadline (0xfa); the first conversion is still vetted.
 const RANGE_MS: u64 = 250;
-const OHM_SINGLE_MS: u64 = 2500;
+/// Ohm entry: single steps down only this long (the stock's window was
+/// 2500 ms, against the leads' / input capacitance charging on the first
+/// conversions). Owner 2026-11-21 (faster autorange): only the entry's
+/// first conversion, the one most likely charging; after it the step size
+/// follows the reading. A range that is too low reads OL and goes back up
+/// to the one it came from (`ohm_down_r`), and the vet (OHM_VET_*) keeps
+/// unsettled conversions provisional.
+const OHM_SINGLE_MS: u64 = 500;
 
 /// Ohm vet (device 6bc494a new bug 1): after every ohm row write (the
 /// entry, each autorange step, a manual range) a conversion is final only
@@ -2513,6 +2757,8 @@ impl AcPhaseDiag {
 }
 
 impl Dmm {
+    #[inline(never)] // size
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn new() -> Self {
         hy::init_pins();
         // Stock rule (docs/model-variants.md): calibration byte 0, clamped to
@@ -2671,6 +2917,18 @@ impl Dmm {
             t_phase: 0,
             t_code_a: 0,
             t_cj: 0.0,
+            tc_on: false,
+            bar_t: true,
+            ts_hv: false,
+            ntc_t: f32::NAN,
+            ntc_at: 0,
+            tc_coef: [0; TC_N],
+            tc_t0: 0,
+            sh_x: [0.0; 2],
+            sh_t: 0,
+            ts_ph: 0,
+            ts_due: 0,
+            ts_regs: [0; TS_REGS.len()],
             freq: Freq { next: 0, src_alt: false, fresh: false, seen: [false; 2], zc: [0; 2], shown: false, last: [0.0; 2], lastd: [0.0; 2], change: [0.0; 2], f_khz: 0.0, duty: 0.0, range: 0, t0: 0, lastn: [0; 2], n: 0, prev: f32::NAN, conf: [false; 2], prov: false, hf_ok: false, hf_t: 0 },
             seq: 0,
             pa_now: None,
@@ -2732,7 +2990,12 @@ impl Dmm {
             burden_show: false,
             ohm_neg: false,
             ohm_null: 0.0,
+            null_cells: [0.0; 3],
+            null_sel: 0,
+            ohm_raw: f32::NAN,
             o6: Ohm600::NEW,
+            ocomp: false,
+            oc: ocomp::Ocomp::NEW,
         }
     }
 
@@ -2755,6 +3018,7 @@ impl Dmm {
     pub fn hy_mode(&self) -> u8 {
         self.mode
     }
+    #[inline(never)] // size
     pub fn range(&self) -> i8 {
         self.cap_disp.unwrap_or(self.range)
     }
@@ -2781,7 +3045,7 @@ impl Dmm {
         self.ohm_var = v & 1;
         // 600 Mohm has its own source: the variant waits for the next range
         // (no row rewrite, no restart of its phases).
-        if self.mode == 10 && self.range != OHM600 {
+        if self.mode == 10 && !is_ohm600(self.mode, self.range) {
             // AUTO on 60 ohm and "ON" chosen: the autorange's floor, 600 ohm.
             let r = self.range.clamp(if self.manual { 0 } else { self.ohm_auto_floor() }, 6);
             self.set(clk, 10, r, 300);
@@ -2790,6 +3054,12 @@ impl Dmm {
 
     pub fn ohm_var(&self) -> u8 {
         self.ohm_var
+    }
+
+    /// The Resistor Settings page's `sub`: the variant (bit 0), OCOMP on
+    /// (bit 1).
+    pub fn ohm_sub(&self) -> u8 {
+        self.ohm_var | (self.ocomp as u8) << 1
     }
 
     /// The buttons' last sub-modes (`submem`), for the settings record.
@@ -2811,786 +3081,11 @@ impl Dmm {
             self.sub_mem = submem::note(self.sub_mem, self.mode, self.sub());
         }
     }
-
-    /// The lowest range of the ohm autorange: r0 (60 ohm) with the default
-    /// variant, r1 (600 ohm) with the "ON" one. r0 always drives the default
-    /// variant's 0.90 mA (`write_config`), so the autorange stays out of it
-    /// when the user chose the 0.28 mA test current; a manual 60 ohm still
-    /// works (at 0.90 mA). The stock autorange never goes below r1.
-    fn ohm_auto_floor(&self) -> i8 {
-        if self.ohm_var == 1 { 1 } else { 0 }
-    }
-    /// Restore m+6 / m+7 / m+8 (settings): only the values the UI / BT can
-    /// set (V, A: 1 = AUTO+, 3 = AUTO; ohm variant 0 / 1); anything else
-    /// keeps the default. Takes effect with the next `select`.
-    pub fn set_auto_flags(&mut self, v: u8, a: u8, ohm: u8) {
-        if matches!(v, 1 | 3) {
-            self.v_auto = v;
-        }
-        if matches!(a, 1 | 3) {
-            self.a_auto = a;
-        }
-        if ohm <= 1 {
-            self.ohm_var = ohm;
-        }
-    }
-
-    /// UF-21: the V autorange is the mV-first AUTO (stock default, `v_auto`
-    /// 3) and V is measured in auto range: the UI shows MV_AUTO_WARN (Range
-    /// page / status line). AUTO+ (1, the opendm40 default) never warns.
-    pub fn mv_auto_warn(&self) -> bool {
-        self.button() == Button::Volt && !self.manual && self.v_auto == 3
-    }
-
-    // ------------------------------------------------- FR-05 rate / timing
-
-    pub fn rate(&self) -> Rate {
-        self.rate
-    }
-
-    /// Set the conversion rate (see the FR-05 table). Takes effect with the
-    /// next conversion: the code window restarts and `osr` / `poll_ohm`
-    /// write the new steady OSR; no settle, no function restart.
-    pub fn set_rate(&mut self, r: Rate) {
-        if r != self.rate {
-            self.rate = r;
-            self.avg.reset();
-            self.t_rd = None;
-            self.period_ms = 0.0;
-        }
-    }
-
-    /// What `rate` gives in the current function and range: (code window
-    /// in conversions, 1 = none; the +1 digit is shown). See the FR-05 and
-    /// +1 digit tables (`rate_window`).
-    pub fn rate_info(&self, rate: Rate) -> (usize, bool) {
-        rate_window(rate, self.acdc, self.mode, self.range)
-    }
-
-    /// The extra digit can appear now (`ext_possible`; not in the power
-    /// meter).
-    pub fn ext_possible(&self) -> bool {
-        !self.pw.on && !self.cpl_auto && ext_possible(self.rate, self.acdc, self.mode, self.range)
-    }
-
-    /// AD1 conversion period of `rate` in the current function, ms
-    /// (`rate_period`).
-    pub fn rate_period_ms(&self, rate: Rate) -> u32 {
-        rate_period(rate, self.mode)
-    }
-
-    /// The rate setting changes something in the current function (DC V /
-    /// mV / A, ohm; not AC+DC): the UI can grey the row out otherwise.
-    pub fn rate_applies(&self) -> bool {
-        // 600 Mohm runs its own fixed 200 ms conversions.
-        !self.acdc && matches!(self.mode, 1 | 3 | 7..=10) && !is_ohm600(self.mode, self.range)
-    }
-
-    /// Measured mean interval between readings (ms, EMA over the last few;
-    /// intervals across a function / range / rate change or a dropped
-    /// conversion are not counted). 0 until two readings were seen. Use for "x readings/s" in the UI and SCPI.
-    pub fn reading_period_ms(&self) -> u32 {
-        // Capacitance ramp ranges: a new value every poll (cc1728f4), so
-        // the measured interval is the rate.
-        self.period_ms as u32
-    }
-
-    /// The AD1 R22 of the rate: DC V / mV / A (`dc_r22`), ohm in range.
-    fn steady_osr(&self) -> u8 {
-        if self.dc_rated() {
-            self.dc_r22()
-        } else if self.rate == Rate::Fast {
-            R22_MED
-        } else {
-            OSR_SLOW
-        }
-    }
-
-    /// DC V / mV / A outside AC+DC: the rate's R22 goes out in the row
-    /// (`write_config`), so no R22 write follows a row write (R22_DROP).
-    fn dc_rated(&self) -> bool {
-        !self.acdc && matches!(self.mode, 1 | 3 | 7..=9)
-    }
-
-    /// The rate's R22 in DC V / mV / A (the FR-05 table).
-    fn dc_r22(&self) -> u8 {
-        match self.rate {
-            Rate::Fast => fastvos::R22_FAST,
-            Rate::Medium => R22_MED,
-            Rate::Slow => OSR_SLOW,
-        }
-    }
-
-    /// DC V / mV / A: a rate changed since the row (`set_rate`) is written
-    /// after the next conversion (an OSR change restarts AD1).
-    fn dc_rate_osr(&mut self) {
-        let want = self.dc_r22();
-        if self.r22 != want {
-            hy::write(0x22, &[want]);
-            self.r22 = want;
-            self.avg_skip = true;
-            self.r22_dropping();
-            if let (fastvos::R22_FAST, Some(k)) = (want, Fast::path(self.mode, self.range)) {
-                self.fast.start(k, self.t_poll);
-            }
-        }
-    }
-
-    /// FAST (R22_FAST) in DC V / mV / A: the conversion with the converter
-    /// offset and the unchopped gain taken out (fastvos.rs), and the
-    /// refresh's AD1CHOP switches; None: a conversion mixed by one. Else
-    /// the code as it is.
-    fn fast_code(&mut self, ad1: i32) -> Option<i32> {
-        if self.r22 != fastvos::R22_FAST || !self.dc_rated() {
-            return Some(ad1);
-        }
-        let (o, w) = self.fast.conv(ad1, self.t_poll, fastvos::THR);
-        if let Some(r) = w {
-            hy::write(0x22, &[r]);
-        }
-        match o {
-            // Not a reading: the interval across it is not counted either,
-            // so the readings/s (`reading_period_ms`, the rate chip) stays
-            // the conversion rate (with the gap, one dropped conversion
-            // read 125 ms and the chip "8.0/s" .. "8.8/s" for ~1 s after
-            // each refresh: device check of 0.2.1, emulator rateprobe).
-            fastvos::Out::Drop => {
-                self.t_rd = None;
-                None
-            }
-            fastvos::Out::Code(c) => Some((c + if c < 0.0 { -0.5 } else { 0.5 }) as i32),
-        }
-    }
-
-    /// FAST's offset refreshes this session: (used, rejected, VOS in codes
-    /// on the current path, AD1 conversion period in ms: EMA over every
-    /// conversion, dropped ones included) (DBG:FAST?).
-    /// DBG:CAP?: range, manual, phase (0 oscillator, 1 discharge, 2 ramp),
-    /// oscillator frequency (EMA), shown C (uF), the last poll's V, dV, dt,
-    /// median dV, per-poll C, oscillator C (`cap_dbg`), ramp class, samples,
-    /// comparator, polls without a ramp, up count, no final value yet (1),
-    /// same-range restarts (`cap_swaps`), the discharge experiment's mode
-    /// in force, its node voltage read (V), the discharge's estimate (uF),
-    /// the experiment's fall-backs to mode 0.
-    #[cfg_attr(target_os = "none", link_section = ".cold")]
-    pub fn cap_info(&self) -> [f32; 22] {
-        let r = &self.ramp;
-        let ph = if self.range < 5 { 0.0 } else if r.discharging { 1.0 } else { 2.0 };
-        let d = &self.cap_dbg;
-        [
-            self.range as f32, self.manual as u8 as f32, ph, self.f_cap, self.cap_c,
-            d[0], d[1], d[2], d[3], d[4], d[5],
-            r.class as f32, r.n as f32, r.cmp.map_or(-1.0, |c| c as u8 as f32), self.cap_idle as f32,
-            self.cap_cnt_up as f32, if self.ramp.first { 1.0 } else { 0.0 }, self.cap_swaps as f32,
-            self.cap_dis_on as f32, if self.cap_dis_v0.is_nan() { 9.91e37 } else { self.cap_dis_v0 }, self.cap_dis_c, self.cap_dis_abort as f32,
-        ]
-    }
-
-    pub fn fast_info(&self) -> (u32, u32, f32, f32) {
-        (self.fast.used, self.fast.rejected, self.fast.vos(), self.conv_ms)
-    }
     fn factor(&self) -> f32 {
         FACTOR[COUNTS_MODEL as usize]
     }
     fn over(&self) -> f32 {
         OVER[COUNTS_MODEL as usize]
-    }
-
-    // ---------------------------------------------------------------- setup
-
-    /// FUN_08012c30: quiesce, relays, 22 config bytes, INTE = 0.
-    fn write_config(&mut self, clk: &mut Clock) {
-        if self.pw.on {
-            return self.pw_write_config(clk);
-        }
-        // AC+DC method B / C (acdcm.rs): the step's row, no sentinel.
-        let am = self.am_on();
-        if am {
-            self.am_mode();
-        }
-        let m = self.mode;
-        let r = self.range.max(0) as usize;
-        let cfg: &[u8; hy::CFG_LEN] = match m {
-            0 => &CFG_F0[r.min(3)],
-            1 => &CFG_F1[r.min(3)],
-            2 => &CFG_F2[r.min(1)],
-            3 => &CFG_F3[r.min(1)],
-            4 => &CFG_F4[r.min(1)],
-            5 | 6 => &CFG_F5_6[r.min(1)],
-            7 => &CFG_F7[r.min(1)],
-            8 | 9 => &CFG_F8_9[r.min(1)],
-            // r0 (60 ohm) always with the higher-current default variant.
-            10 => {
-                if r == OHM600 as usize {
-                    self.o6.restart();
-                    &OHM600_ROW
-                } else if r == 0 { &OHM_R0_ROW } else if self.ohm_var == 1 { &CFG_F10_P8SET[r.min(6)] } else { &CFG_F10_P8CLR[r.min(6)] }
-            }
-            11 => &CFG_F11[0],
-            12 => &CFG_F12[0],
-            13 => {
-                if r == 7 { &CFG_F13_R7 } else { &CFG_F13[r.min(6)] }
-            }
-            14 => &CFG_F14[0],
-            _ if self.t_sensor != 0 => &CFG_F10_P8CLR[r.clamp(1, 6)],
-            _ => &CFG_F15[0],
-        };
-        // DBG:SRC (dbgsrc_dmm.rs): its row in place of the stock one.
-        let src_row = src::row(m, r);
-        let cfg = src_row.as_ref().unwrap_or(cfg);
-        self.avg.reset();
-        self.t_rd = None;
-        self.t_conv = None;
-        self.ac_over_until = 0;
-        let pa = if matches!(m, 0 | 1 | 4..=9) { 0 } else { 1 };
-        let pre = self.precond_ms != 0
-            && self.a_blind
-            && matches!(m, 7..=9)
-            && !am
-            && self.func() != self.sent_mode
-            && self.sent.mask & sentinel::M_VJACK != 0
-            && self.fuse_job.is_none();
-        if pre {
-            self.precondition(clk);
-        } else if m == 15 && self.t_sensor == 0 {
-            self.a_blind = false;
-        } else if pa == 1 || (m == 1 && r > 0) {
-            self.a_blind = true;
-        }
-        hy::quiesce();
-        if self.pa_now == Some(1) && pa == 0 && !pre {
-            self.ohm_exit_t = Some(clk.now_ms());
-        }
-        // AC+DC: the stock pulses the relay on every FUN_08012c30 call, so
-        // every phase switch has this 10 ms pause (AD1 / AD2 off) between the
-        // quiesce and the new row (ACDC_RELAY_PULSE).
-        if self.pa_now != Some(pa) || (ACDC_RELAY_PULSE && self.acdc) {
-            relay_pa(clk, pa);
-            self.pa_now = Some(pa);
-        }
-        // A-jack protection (doc 4.8): a current function ends the latch
-        // (its own shunt switching / OVERLOAD take over); while latched the
-        // other functions keep the A jack on the 10 mohm shunt.
-        if matches!(m, 4..=9) && self.aprot.take().is_some() {
-            self.sent.set_aprot(clk.now_ms(), false);
-        }
-        relay_pe(match m {
-            4 | 7 => 0,
-            5 | 8 => 1,
-            _ if self.aprot.is_some() => 0,
-            _ => 2,
-        });
-        pc7(m == 14);
-        // Misconnect sentinel: the stock row with the idle comparator / AD1
-        // pointed at the A-jack shunt (or the V tap in DC A), sentinel.rs.
-        let mask = if self.fuse_job.is_some() || src_row.is_some() { 0 } else { self.sent.mask };
-        let (row, kind) = if am { (self.am_row(cfg), Kind::Off) } else { sentinel::sentinel_row(m, r as u8, self.acdc, mask, cfg) };
-        // The comparator rows' negative leg (sentinel NEGATIVE LEG): AD2 on
-        // PB1 (not ohm 600 Mohm: its phases write R32 whole).
-        let neg = !am && !is_ohm600(m, self.range) && sentinel::neg_leg(m, r as u8, self.acdc, kind, sentinel::variant());
-        let row = if neg { sentinel::neg_row(&row) } else { row };
-        // The probe (PB2) over the comparator rows after a hit, and while
-        // latched in every DC V / mV / ohm / temperature row (OP2 / AD2 are
-        // unused there; DC V 60 V+ has no comparator but the probe fits).
-        // Ohm / the resistive temperature sensors: the same entry carries the
-        // jack check's row instead (sentinel JACK CHECK), never for A-PROT.
-        let probe_ok = self.probe_ok();
-        let jack = self.jack_mode();
-        self.probe = probe_ok && ((self.probe && kind == Kind::CmpA) || (self.aprot.is_some() && !jack));
-        let row = if !self.probe {
-            row
-        } else if jack {
-            sentinel::jack_row(&row)
-        } else {
-            sentinel::probe_row(&row)
-        };
-        // FR-05: DC V / mV / A at the rate's R22 from the row on. A row at
-        // the R22 the chip runs does not restart AD1, and its decimation
-        // filter keeps samples of the old divider tap (the VET_* device
-        // case: two quick autorange steps at one OSR read 0.77 V for 1 V);
-        // with every DC row at one R22 that is every range step, so such a
-        // row enables AD1 last: ENAD1 0 -> 1 restarts it (emulator
-        // autorangetest from 1000 V: 0.84 V without).
-        let mut row = row;
-        let dc_rows = self.dc_rated() && !am && src_row.is_none();
-        if dc_rows {
-            row[2] = self.dc_r22();
-        }
-        let restart = dc_rows && row[2] == self.r22 && row[3] & 0x80 != 0;
-        self.jwin = 0;
-        if sentinel::ad1_last(kind, &row) || ((self.probe || am || restart) && row[3] & 0x80 != 0) {
-            let mut c = row;
-            c[3] &= !0x80;
-            hy::configure(&c);
-            hy::write(0x23, &[row[3]]);
-        } else {
-            hy::configure(&row);
-        }
-        // A row with the counter on (R20 ENCTR): preset the gate. ENCTR
-        // 0 -> 1 alone starts it from CTA<23:8> as the last gate left it
-        // (~0 after its overflow; 0 after a POR): a ~3.4 s gate. AC+DC is
-        // left alone (its phases keep the stock's 350 ms restarts).
-        let ctr = row[0] & 0x02 != 0 && !self.acdc;
-        if ctr {
-            ctr_restart(row[0]);
-        }
-        self.freq.fresh = ctr;
-        self.freq.hf_ok = false;
-        self.r22 = row[2];
-        if let (true, Some(k)) = (self.r22 == fastvos::R22_FAST && self.dc_rated(), Fast::path(m, self.range)) {
-            self.fast.start(k, clk.now_ms());
-        }
-        self.r29 = row[9];
-        self.r21 = (row[1], cfg[1]);
-        self.chk.copy_from_slice(&row[CHK_AT..CHK_AT + 8]);
-        if tr::ON && self.tr.on != 0 {
-            let h = tr::hash16(&row);
-            self.tr_ev(clk.now_ms(), tr::K_ROW, h as i32, self.dc_val, 0);
-        }
-        // The sentinel's history belongs to the function (AC+DC: both
-        // phases, `func`), so a phase switch or a range change keeps it.
-        let key = self.func();
-        let fresh = self.sent_mode != key;
-        self.sent_mode = key;
-        self.pk_t = clk.now_ms();
-        self.pkh_due = 0;
-        self.sent_arm = true;
-        self.probe_settle = self.probe;
-        self.probe_glitch = 0;
-        self.sent.configured(kind, clk.now_ms(), fresh);
-        self.sent.neg = neg;
-        self.sent.neg_vok = true;
-        self.sent.neg_thr = if m == 1 { sentinel::PK2_NEG_THR_DCV } else { sentinel::PK2_NEG_THR };
-        self.sent.hi_only = kind == Kind::CmpA && row[1] == sentinel::R21_DCV_PB1 && cfg[1] != row[1];
-        self.sent.blank(clk.now_ms(), sentinel::BLANK_ROW_MS);
-        // Leaving the ohm network into a V-JACK? comparator row (sentinel::OHM_EXIT_*).
-        // Every row within OHM_EXIT_MAX_MS of it (DC A, its range steps, the
-        // AC+DC / AUTO phases): the windows count from the exit.
-        let now = clk.now_ms();
-        self.sent.ohm_exit(self.ohm_exit_t.filter(|&t| kind == Kind::CmpV && now < t + sentinel::OHM_EXIT_MAX_MS));
-        // Ohm / temperature: A-JACK needs the V side's word (sentinel V_GATE).
-        // AC mV: its own result says how far beyond the range the input is
-        // (sentinel MV_DRV_K), a block late (MV_VGATE_LAG_MS). AC+DC mV: the
-        // AC phase is that row and its sentinel; both phases share the run
-        // and the AC phase's verdict (doc 4.13). Plain DC mV: its own result
-        // over the range (the readout's OL) = driven, also for A-PROT
-        // (sentinel V_HF_KHZ: a 66 kHz signal on V-COM).
-        let mv = self.mode == 2 || (self.acdc && self.mode == 3);
-        let dcmv = self.mode == 3 && !self.acdc;
-        // Continuity / diode: V_GATE on OL (`CLOSED_HOLD_MS`).
-        self.sent.vgate = matches!(self.mode, 10 | 11 | 12 | 15) || mv || dcmv;
-        self.closed_t = 0;
-        self.sent.vlag = if mv {
-            sentinel::MV_VGATE_LAG_MS
-        } else if dcmv {
-            sentinel::DCMV_VGATE_LAG_MS
-        } else if matches!(self.mode, 11 | 12) {
-            CLOSED_VGATE_LAG_MS
-        } else {
-            0
-        };
-        // The jack check (sentinel JACK CHECK): ohm, continuity, the
-        // resistive temperature sensors.
-        self.sent.jchk = !self.acdc && (matches!(self.mode, 10 | 11) || (self.mode == 15 && self.t_sensor != 0));
-        self.sent.bridge = self.acdc;
-        // A-JACK evidence a driven V-COM can fake (sentinel `soft`): the
-        // ohm-network rows (ohm, continuity, diode, capacitance, the
-        // resistive temperature sensors' ohm rows); frequency (its PB1
-        // follows the input path; its thresholds sit 1.3-2 x over the V-side
-        // levels measured, PK_DC_THR / PK_DC_NEG_THR).
-        self.sent.soft = matches!(self.mode, 10..=14) || (self.mode == 15 && self.t_sensor != 0);
-        self.sent.pk_dc = self.mode == 14;
-        // DC? / AC? hints (doc 4.4): AC V alternates AD1 between PB1 - PB3
-        // and the V tap, DC V 6 V alternates the comparator between PB1 and
-        // SENSE, one 100 ms window each (`poll`, `poll_ac`).
-        self.sent.alt = self.sent.mask & sentinel::M_HINTS != 0
-            && sentinel::variant() & sentinel::VAR_HINTS_OFF == 0
-            && !self.acdc
-            && matches!((m, kind, r), (0, Kind::PeakA, _) | (1, Kind::CmpA, 0));
-        if m == 15 && self.t_sensor != 0 {
-            // Resistive sensor: the stock in-range ohm OSR (32768) for a quiet
-            // reading; the range is fixed, so no fast open-circuit switching.
-            hy::write(0x22, &[0x17]);
-            self.r22 = 0x17;
-        }
-        // AC+DC DC phase: at the row's OSR 8192 (see ACDC_STOCK_OSR); every
-        // result after the settle deadline is used, none dropped
-        // (stock/re/docs/history/acdc-stock-vs-opendm40.md 8.2).
-        if !ACDC_STOCK_OSR && self.acdc && matches!(m, 1 | 3 | 7..=9) {
-            hy::write(0x22, &[0x17]);
-            self.r22 = 0x17;
-        }
-        // AC+DC diagnostic: log the RMS results of an AC phase (plain AC V:
-        // every 4 results as one entry, for comparison).
-        self.diag_on = matches!(m, 0 | 2 | 4..=6) && (self.acdc || m == 0);
-        if self.diag_on {
-            self.diag_k = self.diag_k.wrapping_add(1);
-            self.diag[self.diag_k as usize % ACDC_DIAG_N] = AcPhaseDiag::EMPTY;
-            self.diag_t = clk.now_ms();
-            self.diag_ctr = 0;
-        }
-    }
-
-    /// AC+DC diagnostic: the last AC phases (oldest first) and the number of
-    /// AC phases started so far. The entry for the running phase may hold
-    /// fewer than its 4 (V) / 3 (mV, A) results.
-    #[cfg_attr(not(feature = "dbg-acdc"), allow(dead_code))]
-    pub fn acdc_diag(&self) -> (u32, [AcPhaseDiag; ACDC_DIAG_N]) {
-        let mut d = [AcPhaseDiag::EMPTY; ACDC_DIAG_N];
-        let n = (self.diag_k as usize).min(ACDC_DIAG_N);
-        for (i, e) in d.iter_mut().take(n).enumerate() {
-            *e = self.diag[(self.diag_k as usize + 1 + i + ACDC_DIAG_N - n) % ACDC_DIAG_N];
-        }
-        (self.diag_k, d)
-    }
-
-    /// `acdc_diag` as text for a debug query:
-    /// `phases;late:sq/lpf/dcp/dt/intf,...;...` (oldest phase first, dcp with
-    /// 4 decimals in the phase's unit, dt ms since the previous result, intf
-    /// hex with a `*` when the frequency counter was restarted since the
-    /// previous result), e.g. `41;2:9926/183/0.0891/802/1a,...`. Plain AC V
-    /// logs every 4 results as one entry. Returns the length used; the
-    /// oldest phases are left out when `buf` is too small.
-    #[inline(never)] // .cold (link-native.x): DBG reply
-    #[cfg_attr(not(feature = "dbg-acdc"), allow(dead_code))]
-    pub fn acdc_diag_text(&self, buf: &mut [u8]) -> usize {
-        fn put(buf: &mut [u8], at: &mut usize, b: &[u8]) -> bool {
-            let ok = *at + b.len() <= buf.len();
-            if ok {
-                buf[*at..*at + b.len()].copy_from_slice(b);
-                *at += b.len();
-            }
-            ok
-        }
-        fn num(buf: &mut [u8], at: &mut usize, v: f32, dec: u8) -> bool {
-            let mut t = [0u8; 16];
-            put(buf, at, format(&mut t, v, dec).as_bytes())
-        }
-        fn hex(buf: &mut [u8], at: &mut usize, v: u16) -> bool {
-            const H: &[u8; 16] = b"0123456789abcdef";
-            let b = (v & 0xFF) as usize;
-            put(buf, at, &[H[b >> 4], H[b & 15]]) && (v & 0x100 == 0 || put(buf, at, b"*"))
-        }
-        let (k, d) = self.acdc_diag();
-        let n = d.iter().filter(|e| e.n > 0).count();
-        for skip in 0..=n {
-            let mut at = 0;
-            let mut ok = num(buf, &mut at, k as f32, 0);
-            for e in d.iter().filter(|e| e.n > 0).skip(skip) {
-                ok = ok && put(buf, &mut at, b";") && num(buf, &mut at, e.late_ms as f32, 0) && put(buf, &mut at, b":");
-                for j in 0..e.n as usize {
-                    ok = ok
-                        && (j == 0 || put(buf, &mut at, b","))
-                        && num(buf, &mut at, e.sq[j] as f32, 0)
-                        && put(buf, &mut at, b"/")
-                        && num(buf, &mut at, e.lpf[j] as f32, 0)
-                        && put(buf, &mut at, b"/")
-                        && num(buf, &mut at, e.dcp[j].clamp(-1e9, 1e9), 4)
-                        && put(buf, &mut at, b"/")
-                        && num(buf, &mut at, e.dt[j] as f32, 0)
-                        && put(buf, &mut at, b"/")
-                        && hex(buf, &mut at, e.fl[j]);
-                }
-            }
-            if ok {
-                return at;
-            }
-        }
-        0
-    }
-
-    fn set(&mut self, clk: &mut Clock, mode: u8, range: i8, settle: u64) {
-        self.cap_disp = None;
-        let changed_mode = mode != self.mode || self.pw.on;
-        let old = (self.mode, self.range);
-        // The R22 (AD1 OSR) the chip runs now (R22_DROP).
-        let r22_was = hy::read1(0x22);
-        self.pw_leave();
-        self.mode = mode;
-        self.range = range;
-        self.write_config(clk);
-        // A function / range change: hits before it say nothing about the
-        // new row (sentinel::Sentinel::new_run; an alert in force stays).
-        self.sent.new_run();
-        let now = clk.now_ms();
-        self.deadline = now + settle;
-        self.acv_vet = false;
-        if changed_mode {
-            self.entry = now;
-            self.reset_values();
-            if !matches!(mode, 0 | 2) {
-                self.mv_clip = 0.0;
-            }
-        } else if old != (mode, range) && !self.acdc && !self.cpl_auto {
-            // A plain range step: the AC filters must not carry the other
-            // range's value (device d2aff22: AC A 10 A -> 60 mA read 1 %
-            // of the 10 A value first, the EMA's 0.99 step).
-            self.f_ac = 0.0;
-            self.f_lpf = 0.0;
-            self.ac_raw = 0.0;
-            self.ac_seed = true;
-            self.ac_lead = if mode > 2 { 0 } else { 2 };
-            self.acv_vet = mode == 0;
-        }
-        self.ac_settle_start(now, old);
-        self.vet_start(old);
-        self.r22_drop = if r22_was != self.r22 { R22_DROP_N } else { 0 };
-        self.row_t = now;
-        self.over_prev = false;
-        self.aca_vet_t = now.max(1);
-        self.aca_prev = f32::NAN;
-        self.ohm_prev = f32::NAN;
-        self.ohm_ok = false;
-        self.ohm_agreed = false;
-        self.ohm_t0 = now;
-        self.ohm_down_r = -1;
-        self.ohm_blk_r = -1;
-        self.down_t = 0;
-        self.tr_ev(now, tr::K_SET, (old.0 as i32) << 8 | old.1 as u8 as i32, settle as f32, 0);
-    }
-
-    /// AC+DC parts known since the last reset (`acdc_known`).
-    pub(super) fn parts_known(&mut self) -> u8 {
-        self.acdc_known |= self.acdc_seen;
-        self.acdc_known
-    }
-
-    /// Step down on this DC result (`want`)? Plain DC: at once; AC+DC: once
-    /// the DC results asked for it for ACDC_DOWN_MS in a row, and only with
-    /// the AC part known since the reset (`acdc_down_ok`).
-    fn acdc_down(&mut self, now: u64, want: bool) -> bool {
-        if !self.acdc {
-            return want;
-        }
-        if !acdc_down_ok(self.parts_known(), 1) || !want {
-            self.down_t = 0;
-            return false;
-        }
-        if self.down_t == 0 {
-            self.down_t = now.max(1);
-        }
-        now - self.down_t >= ACDC_DOWN_MS
-    }
-
-    /// AC+DC trace event (acdctr.rs) with the vetting / phase state; a DC
-    /// conversion (`K_DC`) also reads the row back when the trace asks.
-    fn tr_ev(&mut self, now: u64, k: u8, ad1: i32, val: f32, fl: u8) {
-        if !self.acdc || !self.tr.live() {
-            return;
-        }
-        let mut e = TrEnt {
-            t: now as u32,
-            k,
-            mode: self.mode,
-            range: self.range,
-            r22: self.r22,
-            r22c: 0,
-            r24c: 0,
-            r32c: 0,
-            vl: self.vet_left,
-            vh: self.vet_held,
-            pn: self.phase_n,
-            seen: self.acdc_seen,
-            fl,
-            hash: 0,
-            ad1,
-            val,
-        };
-        if self.tr.on == 2 && k == tr::K_DC {
-            let mut b = [0u8; hy::CFG_LEN];
-            hy::read(hy::R_CFG, &mut b);
-            e.r22c = b[2];
-            e.r24c = b[4];
-            e.r32c = b[18];
-            e.hash = tr::hash16(&b);
-        }
-        self.tr.push(e);
-    }
-
-    /// A range or function change from `old` (mode, range; AC+DC: either
-    /// phase of it): vet the next DC conversions (VET_*), and READ? / FETCh?
-    /// have no reading until the first one of the new range.
-    fn vet_start(&mut self, old: (u8, i8)) {
-        if (dc_mode_of(old.0), old.1) != (dc_mode_of(self.mode), self.range) {
-            self.vet_left = if self.acdc { VET_N_ACDC } else { VET_N };
-            self.vet_held = 0;
-            self.vet_prev = i32::MIN;
-            self.rd_pending = true;
-        }
-    }
-
-    /// Vet one DC conversion (`vet_start`): true = use it.
-    fn vet_ad1(&mut self, ad1: i32) -> bool {
-        if self.vet_left == 0 || self.am_on() {
-            return true;
-        }
-        let p = self.vet_prev;
-        self.vet_prev = ad1;
-        if p != i32::MIN && (ad1 - p).abs() <= VET_FLOOR.max(p.abs() / VET_DIV) {
-            self.vet_left -= 1;
-            return true;
-        }
-        self.vet_held += 1;
-        if self.vet_held > VET_HELD_MAX {
-            self.vet_left = 0;
-            return true;
-        }
-        false
-    }
-
-    /// A range or function change happened and no reading of it came yet:
-    /// READ? / FETCh? answer +9.91E37 ("no reading") rather than the last
-    /// reading from before it (main.rs; device decaf60: READ? held a
-    /// transient of 3.39 V for 5 s through an AC+DC range step).
-    pub fn reading_pending(&self) -> bool {
-        self.rd_pending
-    }
-
-    /// `reading_pending` after a range step since the function entry (an
-    /// autorange step, a manual range), not the entry itself: FETCh? then
-    /// answers +9.91E37 at once also before the function's first reading
-    /// (main.rs).
-    pub fn range_moving(&self) -> bool {
-        self.rd_pending && self.row_t > self.entry
-    }
-
-    /// `r` was measured on the row the chip runs now (mode, AC+DC: either
-    /// phase, and range): FETCh? never answers a reading from another
-    /// range or function (device d2aff22: FETC? gave the 10 A value for
-    /// 0.9 s after CONF:CURR:AC 0.06). The power meter and frequency (its
-    /// readings carry the counter's range, not the row's): always.
-    pub fn reading_current(&self, r: &Reading) -> bool {
-        self.pw.on || self.mode == 14 || (dc_mode_of(r.mode) == dc_mode_of(self.mode) && r.range == self.range)
-    }
-
-    /// AC+DC / AUTO: a range or unit change from `old` (mode, range) of the
-    /// same quantity (V or A; not the entry from another function, nor an
-    /// AC <-> DC phase switch) starts the AC part's settle (ACS_STEP).
-    fn ac_settle_start(&mut self, now: u64, old: (u8, i8)) {
-        let q = |m: u8| match m {
-            0..=3 => 1,
-            4..=9 => 2,
-            _ => 0,
-        };
-        let (om, nm) = (dc_mode_of(old.0), dc_mode_of(self.mode));
-        if self.acdc && !self.pw.on && q(om) != 0 && q(om) == q(nm) && (om, old.1) != (nm, self.range) {
-            self.acs_begin(now, false);
-            self.acs_dc = f32::NAN;
-            // AC+DC: no reading until the AC part is back, also in the DC
-            // phase in between (the AC part held from the old range belongs
-            // to a signal that may have moved: an autorange step).
-            if !self.cpl_auto {
-                self.acdc_known |= self.acdc_seen;
-                self.acdc_seen &= !1;
-            }
-        }
-    }
-
-    /// Start (or restart) the AC part's settle (ACS_STEP).
-    fn acs_begin(&mut self, now: u64, step: bool) {
-        self.acs_step = step;
-        self.acs_t0 = now.max(1);
-        self.acs_prev = -1.0;
-        self.acs_d = -1.0;
-        self.acs_flat = 0;
-    }
-
-    /// AC+DC (method A) DC result `x` (vetted), before its autorange: a DC
-    /// part that moved by more than ACS_DC_STEP of the range is an input
-    /// step (the AC part's settle starts). True while such a settle runs:
-    /// no step down then (the magnitude would use the stale AC part; device
-    /// decaf60 / emulator: a DC -> AC current step walked uA -> 10 A -> mA).
-    fn acs_dc_step(&mut self, now: u64, x: f32, lim: f32) -> bool {
-        if !self.acdc || self.am_on() {
-            return false;
-        }
-        if self.acs_t0 == 0 && (x - self.acs_dc).abs() > ACS_DC_STEP * lim {
-            self.acs_begin(now, true);
-        }
-        self.acs_t0 != 0 && self.acs_step
-    }
-
-    /// One AC result `ac` of method A's AC phase while the AC part settles
-    /// after a range change or an input step (`acs_t0` != 0): true =
-    /// discard it. On success the settle ends and this result is used.
-    fn ac_settle_step(&mut self, now: u64, ac: f32, lim: f32) -> bool {
-        if self.acs_t0 == 0 {
-            return false;
-        }
-        let prev = self.acs_prev;
-        if now.saturating_sub(self.acs_t0) >= ACS_MAX_MS && prev >= 0.0 && ac > ACS_JUMP * prev + ACS_JUMP_FLOOR * lim {
-            // The time limit ran out on a jump: an input step that came while
-            // the settle ran (device c8c2f02: 4.0 -> 5.8 V ~4.6 s after a 60 ->
-            // 6 V step; the limit took 0.84 / 2.4 V as the AC part, and 2.4 V
-            // stepped 6 -> 60 V). Its own settle starts here.
-            self.acs_begin(now, true);
-            self.acs_prev = ac;
-            self.acs_tp = now;
-            return true;
-        }
-        let near = prev >= 0.0 && now.saturating_sub(self.acs_tp) <= ACS_NEAR_MS;
-        let flat = acs_flat(prev, self.acs_d, ac, near);
-        self.acs_d = if near { prev - ac } else { -1.0 };
-        self.acs_flat = if flat { self.acs_flat.saturating_add(1) } else { 0 };
-        self.acs_prev = ac;
-        self.acs_tp = now;
-        let done = now.saturating_sub(self.acs_t0) >= ACS_MAX_MS || self.acs_flat >= ACS_FLAT_N || ac < ACS_FLOOR * lim;
-        if done {
-            self.acs_t0 = 0;
-        }
-        !done
-    }
-
-    /// AC+DC DC phase: the settle's time limit ran out with no AC result
-    /// since (the DC phase is ~1 s): the last AC result held is the AC part.
-    fn ac_settle_cap(&mut self, now: u64) {
-        if self.acs_t0 != 0 && now.saturating_sub(self.acs_t0) >= ACS_MAX_MS && self.acs_prev >= 0.0 {
-            self.acs_t0 = 0;
-            self.ac_raw = self.acs_prev;
-            self.f_ac = self.acs_prev;
-            self.acdc_seen |= 1;
-        }
-    }
-
-    fn reset_values(&mut self) {
-        self.acdc_seen = 0;
-        self.acdc_known = 0;
-        self.acs_t0 = 0;
-        self.acs_dc = f32::NAN;
-        self.auto_n = 0;
-        self.auto_votes = 0;
-        self.auto_t0 = 0;
-        self.auto_ac = false;
-        self.dc_val = 0.0;
-        self.ac_raw = 0.0;
-        self.f_ac = 0.0;
-        self.f_lpf = 0.0;
-        self.ac_seed = true;
-        // (AC+DC: its own settle, `ac_settle_step`; set_sub sets `acdc` first.
-        // AC A: its vet. `set` resets again once `mode` is the new one.)
-        self.ac_lead = if self.acdc || self.mode > 2 { 0 } else { 2 };
-        self.f_dc = 0.0;
-        self.f_diode = 0.0;
-        self.f_cap = 0.0;
-        self.cap_c = 0.0;
-        self.ohm_settled = false;
-        self.beep_class = 4;
-        self.beep_on = false;
-        self.t_phase = 0;
-        self.t_votes = 0;
-        // No value before a counter result past the settle: NaN, drawn "--"
-        // (the AC V / A secondary line, the power meter's F).
-        self.freq.f_khz = f32::NAN;
-        self.freq.duty = f32::NAN;
-        self.freq.range = 0;
-        self.freq.n = 0;
-        // No source history from another function (AC+DC's secondary
-        // counter, an earlier frequency session): the first two results
-        // of each source decide afresh.
-        self.freq.last = [0.0; 2];
-        self.freq.restart_sources();
-        self.freq.src_alt = false;
-        self.ramp.first = true;
     }
 
     /// AC+DC phase switch: the other HY3131 mode of the same quantity, values
@@ -3604,40 +3099,6 @@ impl Dmm {
         self.ac_settle_start(clk.now_ms(), old);
         self.vet_start(old);
         self.tr_ev(clk.now_ms(), tr::K_PHASE, (old.0 as i32) << 8 | old.1 as u8 as i32, settle as f32, 0);
-    }
-
-    /// SCPI function code: the stock mode, or 16 = V AC+DC, 17 = A AC+DC,
-    /// FUNC_V_AUTO / FUNC_A_AUTO = the AUTO coupling (the setting: it does
-    /// not change when AUTO switches between DC and AC, `func_shown`).
-    pub fn func(&self) -> u8 {
-        if self.pw.on {
-            return pw::FUNC;
-        }
-        match (self.cpl_auto, self.acdc, self.mode) {
-            (true, _, 0..=3) => FUNC_V_AUTO,
-            (true, _, _) => FUNC_A_AUTO,
-            (_, true, 0..=3) => 16,
-            (_, true, _) => 17,
-            (_, false, m) => m,
-        }
-    }
-
-    /// The function of what is shown: `func`, but in AUTO the plain DC or AC
-    /// mode of the part shown (= `meter::func_of` of its readings; the
-    /// limits slot, the Limits page).
-    pub fn func_shown(&self) -> u8 {
-        if self.cpl_auto && !self.pw.on { self.shown_mode() } else { self.func() }
-    }
-
-    /// The HY3131 mode to draw the function's glyphs / bargraph with: the
-    /// configured one, in AUTO the DC or AC mode of the part shown (the
-    /// alternation's phase does not matter).
-    pub fn shown_mode(&self) -> u8 {
-        if !self.cpl_auto {
-            return self.mode;
-        }
-        let dm = dc_mode_of(self.mode);
-        if self.auto_ac { ac_mode_of(dm) } else { dm }
     }
 
     /// The new function's frame before its first reading (switch-latency.md
@@ -3656,6 +3117,7 @@ impl Dmm {
             4 | 7 => (4 - r.min(1), "A"),
             5 | 8 => (3 - r.min(1), "mA"),
             6 | 9 => (2 - r.min(1), "\u{b5}A"),
+            10 if r == OHMNS as u8 => (2, "nS"),
             10 if r == OHM600 as u8 => (1, "M\u{3a9}"),
             10 => match r {
                 0 | 1 => (3 - r, "\u{3a9}"),
@@ -3698,1027 +3160,6 @@ impl Dmm {
     /// AUTO coupling (sub-mode 3) in force.
     pub fn cpl_auto(&self) -> bool {
         self.cpl_auto && !self.pw.on
-    }
-
-    /// V / A sub-mode (stock m+5): 0 DC, 1 AC, 2 AC+DC; opendm40 3 = AUTO.
-    pub fn sub(&self) -> u8 {
-        if self.cpl_auto {
-            3
-        } else if self.acdc {
-            2
-        } else {
-            matches!(self.mode, 0 | 2 | 4..=6) as u8
-        }
-    }
-
-    /// The sub-mode for the Bluetooth mode byte (2 bits, the stock app knows
-    /// 0..2): AUTO reports the part it shows (0 DC / 1 AC).
-    fn bt_sub(&self) -> u8 {
-        if self.cpl_auto { self.auto_ac as u8 } else { self.sub() }
-    }
-
-    /// Set the V / A sub-mode (FUN_08013262 / FUN_08013134 cycle step, range
-    /// page DC / AC / AC+DC buttons, BT command 06): auto range, V keeps the
-    /// range (mV: r1), A keeps range % 2, values cleared (FUN_0803aad6).
-    /// AC+DC starts in the DC phase, as the stock. 3 = AUTO coupling: the
-    /// AC+DC alternation, showing the part it picks (`auto_eval`).
-    pub fn set_sub(&mut self, clk: &mut Clock, sub: u8) {
-        self.ovl_clear(clk.now_ms());
-        let m = self.mode;
-        let (dc, r, t) = match m {
-            0..=3 => (m | 1, if m >= 2 { 1 } else { self.range }, 450),
-            4..=9 => (if m >= 7 { m } else { m + 3 }, self.range.max(0) % 2, 650),
-            _ => return,
-        };
-        let ac = if dc <= 3 { dc - 1 } else { dc - 3 };
-        // Plain DC / AC: a button / SCPI entry (ENTRY_MS); AC+DC / AUTO
-        // start with their DC phase's own settle.
-        let t = if sub < 2 { ENTRY_MS } else { t };
-        self.manual = false;
-        self.acdc = sub >= 2;
-        self.cpl_auto = sub == 3;
-        self.phase_n = 0;
-        self.reset_values();
-        self.am_enter();
-        self.set(clk, if sub == 1 { ac } else { dc }, r, t);
-        // A coupling change starts the function afresh (`entry_ms`: the
-        // AUTO coupling's SCPI wait counts from it) even on the same mode.
-        self.entry = clk.now_ms();
-        self.note_sub();
-    }
-
-    /// Enter a stock mode directly (SCPI, BT command 06). Auto range.
-    /// 16 / 17 = V / A AC+DC (see `func`).
-    pub fn select(&mut self, clk: &mut Clock, mode: u8) {
-        self.ovl_clear(clk.now_ms());
-        if mode == pw::FUNC {
-            if !self.pw.on {
-                self.pw_enter(clk);
-            }
-            return;
-        }
-        if (32..32 + T_NAMES.len() as u8).contains(&mode) {
-            // 32 + k: temperature with sensor k (SCPI CONF/MEAS:TEMP <type>).
-            self.t_sensor = mode - 32;
-            self.mode = 255;
-            self.select(clk, 15);
-            return;
-        }
-        if mode == FUNC_V_AUTO || mode == FUNC_A_AUTO {
-            self.select(clk, if mode == FUNC_V_AUTO { 1 } else { 8 });
-            self.set_sub(clk, 3);
-            return;
-        }
-        if mode >= 16 {
-            self.select(clk, if mode == 16 { 1 } else { 8 });
-            self.set_sub(clk, 2);
-            return;
-        }
-        self.acdc = false;
-        self.cpl_auto = false;
-        self.manual = false;
-        let (r, settle) = match mode {
-            10 => (6, OHM_ENTRY_MS),
-            11 => (0, 200),
-            12 => (0, 100),
-            13 => (if self.cap_last >= 5 { self.cap_last } else { CAP_R_MIN }, 200),
-            14 => (0, 1000),
-            15 => (self.t_range0(), 500),
-            _ => (0, ENTRY_MS),
-        };
-        self.set(clk, mode.min(15), r, settle);
-        self.note_sub();
-        self.cap_hops = 0;
-        // No grey value or discharge estimate from an earlier visit.
-        self.cap_grey = 0.0;
-        self.cap_dis_c = 0.0;
-        if mode == 13 && r >= 5 {
-            // Back to the last value's ramp range: discharge first, as a
-            // step up from 60 uF does.
-            self.ramp.discharging = true;
-            self.cap_set_range(clk, r);
-        }
-    }
-
-    // ------------------------------------------------------ temperature API
-
-    pub fn t_sensor(&self) -> u8 {
-        self.t_sensor
-    }
-
-    /// Change the temperature sensor; re-enters mode 15 when it is active.
-    pub fn set_t_sensor(&mut self, clk: &mut Clock, k: u8) {
-        self.t_sensor = k.min(T_NAMES.len() as u8 - 1);
-        if self.mode == 15 {
-            self.mode = 255;
-            self.select(clk, 15);
-        }
-    }
-
-    /// The ohm null in ohm (0 = off; `ohm_null` field).
-    pub fn ohm_null(&self) -> f32 {
-        self.ohm_null
-    }
-
-    /// Set the ohm null (ohm; 0 = off), 0..OHM_NULL_MAX in whole mohm (the
-    /// settings word's unit).
-    pub fn set_ohm_null(&mut self, ohm: f32) {
-        let o = if ohm.is_finite() { ohm.clamp(0.0, OHM_NULL_MAX) } else { 0.0 };
-        self.ohm_null = (o * 1000.0 + 0.5) as u32 as f32 * 1e-3;
-    }
-
-    /// Offset of sensor `k` in C (TC: applied to the cold junction).
-    pub fn t_offs(&self, k: u8) -> f32 {
-        self.t_offs[k as usize % 7] as f32 * 0.1
-    }
-
-    pub fn set_t_offs(&mut self, k: u8, c: f32) {
-        self.t_offs[k as usize % 7] = (c.clamp(-20.0, 20.0) * 10.0 + if c < 0.0 { -0.5 } else { 0.5 }) as i16;
-    }
-
-    /// Persisted form: 7 offsets (0.1 C, i16) packed 2 per word.
-    pub fn t_offs_raw(&self) -> [i16; 7] {
-        self.t_offs
-    }
-
-    pub fn set_t_offs_raw(&mut self, o: [i16; 7]) {
-        self.t_offs = o.map(|v| v.clamp(-200, 200));
-    }
-
-    pub fn ntc_user(&self) -> (f32, f32) {
-        self.ntc_user
-    }
-
-    pub fn set_ntc_user(&mut self, r25: f32, beta: f32) {
-        if r25.is_finite() && beta.is_finite() {
-            self.ntc_user = (r25.clamp(100.0, 10.0e6), beta.clamp(1000.0, 10_000.0));
-        }
-    }
-
-    /// Global temperature unit (Settings > Multimeter "Temp unit", SCPI UNIT:TEMP):
-    /// deg F instead of deg C for the main reading and the cold junction.
-    /// Offsets stay in C (0.1 C steps, a calibration trim).
-    pub fn temp_f(&self) -> bool {
-        self.t_f
-    }
-
-    pub fn set_temp_f(&mut self, f: bool) {
-        self.t_f = f;
-    }
-
-    /// A deg C value in the display unit: (value, unit).
-    pub fn t_disp(&self, c: f32) -> (f32, &'static str) {
-        if self.t_f { (c * 1.8 + 32.0, "\u{b0}F") } else { (c, "\u{b0}C") }
-    }
-
-    /// Cold junction (HY3131 internal sensor, C incl. the TC offset) and its
-    /// age in ms; None before the first thermocouple-mode measurement.
-    pub fn t_cj(&self, now: u64) -> Option<(f32, u64)> {
-        if self.t_cj_at == 0 { None } else { Some((self.t_cj, now - self.t_cj_at)) }
-    }
-
-    /// R25 / Beta of a resistive sensor, R0 for an RTD (sensor 1..6).
-    fn t_params(&self) -> (f32, f32) {
-        match self.t_sensor {
-            1 => (100.0, 0.0),
-            2 => (1000.0, 0.0),
-            3 => (10_000.0, 3950.0),
-            4 => (10_000.0, 3435.0),
-            5 => (100_000.0, 3950.0),
-            _ => self.ntc_user,
-        }
-    }
-
-    /// Entry range of mode 15: TC r0; PT100 r1; PT1000 r2; NTC the lowest of
-    /// r2..r6 whose full scale holds R25 (room temperature).
-    fn t_range0(&self) -> i8 {
-        match self.t_sensor {
-            0 => 0,
-            1 => 1,
-            2 => 2,
-            _ => {
-                let r25 = self.t_params().0;
-                (2..6).find(|&r| r25 < 0.95e3 * self.factor() * OHM_DEC[r]).unwrap_or(6) as i8
-            }
-        }
-    }
-
-    /// Resistive sensor excitation estimate: (range, R ohm, I A, P W) from
-    /// the range's measured short-circuit current (OHM_ISC, default variant:
-    /// the p8clr rows) as Isc * Rref / (Rref + R); inferred (see the
-    /// temperature notes). None for the thermocouple and on r6 (no
-    /// measured current).
-    pub fn t_excitation(&self) -> Option<(i8, f32, f32, f32)> {
-        if self.t_sensor == 0 {
-            return None;
-        }
-        let r = self.range.clamp(1, 6);
-        let rref = OHM_RREF[r as usize] * 1e3;
-        let i = ohm_test_current(r, 0)? * rref / (rref + self.t_res.max(0.0));
-        Some((r, self.t_res, i, i * i * self.t_res.max(0.0)))
-    }
-
-    /// DMM analog rail off (true) / back on (false: the HY3131 configuration
-    /// is rewritten RAIL_SETTLE_MS later, by `poll`: the chip lost power and
-    /// ignores writes until its supply is up). The deadline moves at once,
-    /// so a host READ? waits for the first reading after the wake.
-    pub fn set_suspended(&mut self, clk: &mut Clock, off: bool) {
-        if off != self.suspended {
-            self.suspended = off;
-            self.wake_at = 0;
-            if !off {
-                self.wake_at = clk.now_ms() + RAIL_SETTLE_MS;
-                self.deadline = self.wake_at + self.wake_settle();
-            }
-        }
-    }
-
-    /// Settle after a rail wake: the AC node (the AC rows, AC+DC, the power
-    /// meter) starts over from a powered-down front end; device e656df3, AC V
-    /// on a 4.77 V rms square: the first reading +8 %, +0.4 % after 1.1 s.
-    /// A host READ? waits for this.
-    fn wake_settle(&self) -> u64 {
-        if self.pw.on || self.acdc || matches!(self.mode, 0 | 2 | 4..=6) { 2_000 } else { 450 }
-    }
-
-    /// The rail came up and the row is not rewritten yet.
-    pub fn waking(&self) -> bool {
-        self.wake_at != 0
-    }
-
-    pub fn suspended(&self) -> bool {
-        self.suspended
-    }
-
-    /// Wrong-connection alerts enabled (sentinel::M_*; Settings, SCPI
-    /// SYST:ALER:ENAB). A change rewrites the row: a disabled sentinel
-    /// leaves the stock row untouched.
-    pub fn set_alert_mask(&mut self, clk: &mut Clock, mask: u8) {
-        let mask = mask & sentinel::M_ALL;
-        if mask == self.sent.mask {
-            return;
-        }
-        let rows = (mask ^ self.sent.mask) & sentinel::M_JACK != 0;
-        self.sent.set_mask(mask);
-        if rows && !self.suspended && self.mode != 255 {
-            self.write_config(clk);
-            self.deadline = self.deadline.max(clk.now_ms() + 200);
-        }
-    }
-
-    pub fn alert_mask(&self) -> u8 {
-        self.sent.mask
-    }
-
-    /// DBG:SENTinel:VARiant: a device-check variant of the sentinel rows
-    /// (sentinel::VAR_*), applied by rewriting the current row.
-    pub fn set_sent_variant(&mut self, clk: &mut Clock, v: u8) {
-        sentinel::set_variant(v);
-        if !self.suspended && self.mode != 255 {
-            self.write_config(clk);
-            self.deadline = self.deadline.max(clk.now_ms() + 200);
-        }
-    }
-
-    /// Bottom button press (FUN_0803e108..e1a8 -> m+0xf..0x14, consumed by
-    /// FUN_08013262, app_decompile.c:14575): enter the function, or cycle its
-    /// sub-mode when it is already active. The in-function cycle is also what
-    /// the stock does on a PD6 click while the touch lock is on (FUN_08013134).
-    ///   V: DC -> AC -> AC+DC -> DC (`set_sub`), the range is kept, in mV it
-    ///      becomes r1; from elsewhere DC V r0.
-    ///   A: the same cycle in the same unit, range % 2; from elsewhere DC mA
-    ///      (mode 8) with the old range % 2.
-    ///   ohm: again toggles m+8 (range and manual kept); from elsewhere r6 auto.
-    ///   cap: from elsewhere r0 auto; again does nothing.
-    ///   cont/diode: diode first, then 11 <-> 12. Hz/temp: 14 first, 14 <-> 15.
-    // ---------------------------------------------------------- fuse check
-
-    /// Start the fuse check (doc 4.3 / 4.7; SYST:FUSE:TEST, the Current
-    /// Settings page): ohm on the 600 ohm range, manual, the stock row (no
-    /// sentinel: the check drives the ohm current through the A-jack shunt
-    /// on purpose), PE = 2 as every ohm row. The function before comes back
-    /// after FUSE_READINGS readings (the power meter: re-entered, its energy
-    /// restarts; a manual DMM range: kept).
-    pub fn fuse_start(&mut self, clk: &mut Clock) {
-        let now = clk.now_ms();
-        let prev = self.fuse_job.take();
-        self.ovl_clear(now);
-        let job = match prev {
-            Some(j) => FuseJob { t0: now, n: 0, ..j },
-            None => FuseJob {
-                func: self.func(),
-                back: (self.manual && !self.acdc && !self.pw.on).then_some((self.mode, self.range)),
-                t0: now,
-                n: 0,
-            },
-        };
-        self.acdc = false;
-        self.cpl_auto = false;
-        self.fuse_job = Some(job);
-        self.fuse_res = sentinel::FuseRes::Busy;
-        self.manual = true;
-        self.set(clk, 10, 1, 600);
-    }
-
-    /// Abort a running check (the dialog's Cancel / a key): back to the
-    /// function before, the result Idle.
-    pub fn fuse_cancel(&mut self, clk: &mut Clock) {
-        if let Some(j) = self.fuse_job.take() {
-            self.fuse_res = sentinel::FuseRes::Idle;
-            self.fuse_restore(clk, j);
-        }
-    }
-
-    pub fn fuse_state(&self) -> sentinel::FuseRes {
-        self.fuse_res
-    }
-
-    fn fuse_restore(&mut self, clk: &mut Clock, j: FuseJob) {
-        self.select(clk, j.func);
-        if let Some((m, r)) = j.back {
-            self.manual = true;
-            self.set(clk, m, r, 450);
-        }
-    }
-
-    /// Per poll while the check runs: count the final, vetted ohm readings
-    /// (FUSE_READINGS), decide on the last one, or give up after
-    /// FUSE_TIMEOUT_MS.
-    fn fuse_step(&mut self, clk: &mut Clock, now: u64, rd: Option<&Reading>) {
-        let Some(mut j) = self.fuse_job else { return };
-        let res = match rd {
-            Some(r) if self.mode == 10 && !r.prov && self.ohm_agreed => {
-                j.n += 1;
-                (j.n >= FUSE_READINGS).then(|| sentinel::fuse_verdict(r.si, r.main.ol))
-            }
-            _ => None,
-        };
-        let res = res.or_else(|| (now.saturating_sub(j.t0) > FUSE_TIMEOUT_MS).then_some(sentinel::FuseRes::NoReading));
-        match res {
-            Some(v) => {
-                self.fuse_job = None;
-                self.fuse_res = v;
-                self.fuse_restore(clk, j);
-            }
-            None => self.fuse_job = Some(j),
-        }
-    }
-
-    // ------------------------------------------------------------ OVERLOAD
-
-    /// The latch lets the autorange use shunt `unit` (sentinel::shunt_of).
-    fn ovl_allows(&self, unit: u8) -> bool {
-        self.ovl.map_or(true, |o| unit < o.barred)
-    }
-
-    /// A user range / function / AUTO choice ends the latch (the caller
-    /// applies the new choice) and drops a running fuse check (no restore:
-    /// the user chose something else).
-    fn ovl_clear(&mut self, now: u64) {
-        if self.ovl.take().is_some() {
-            self.sent.set_overload(now, false);
-        }
-        // The A-jack protection latch: the user acted; it ends once the
-        // current is gone too (`aprot_poll`).
-        if let Some(a) = &mut self.aprot {
-            a.ack = true;
-        }
-        if self.fuse_job.take().is_some() {
-            self.fuse_res = sentinel::FuseRes::Idle;
-        }
-    }
-
-    /// The OVERLOAD rule (sentinel::overload_trips) after a reading on shunt
-    /// `unit` of the current DMM mode, `over` = above 1.03 x the range:
-    /// manual range -> the 10 A range at once, latched with the alert; AUTO
-    /// / AUTO+ -> a quiet hop to the A shunt (below). True = the row was
-    /// rewritten (the caller drops the reading).
-    fn ovl_trip(&mut self, clk: &mut Clock, unit: u8, over: bool) -> bool {
-        if !sentinel::overload_trips(unit, self.range.max(0) as u8, self.manual, over) {
-            return false;
-        }
-        if !self.manual {
-            // AUTO (owner 2026-10-22; the power meter's rule, doc 3.14): the
-            // uA / mA shunt's top range over is a normal up-range, in one
-            // hop to the A shunt's 6 A range (no stop on the mA shunt after
-            // uA: neither has a fuse of its own), no latch, alert or beep;
-            // the walk down follows as usual (> 6.18 A: one more step to
-            // 10 A). A AUTO coupling enters on DC mA r0 (stock), so AC 1 A
-            // there tripped the red OVERLOAD at once (couptest `iac`).
-            if matches!(self.mode, 4..=6) && !self.acdc {
-                self.set(clk, 4, 0, 650);
-            } else {
-                // DC, and AC+DC from either phase (its DC phase first).
-                self.set(clk, 7, 0, 250);
-            }
-            return true;
-        }
-        let back = match self.ovl {
-            Some(o) => o.back,
-            None => self.manual.then_some((self.mode, self.range)),
-        };
-        let barred = self.ovl.map_or(unit, |o| o.barred.min(unit));
-        let bu = back.and_then(|(m, r)| sentinel::shunt_of(m).map(|u| (u, r.max(0) as u8)));
-        let sticky = self.ovl_sticky(clk.now_ms());
-        self.ovl = Some(Ovl { barred, back, thr: sentinel::overload_release_thr(barred, bu), low_since: None, sticky });
-        // The 10 A range: manual when the user had a manual range (it comes
-        // back on release), else auto with the shunt floor (`ovl_allows`).
-        self.manual = back.is_some();
-        if matches!(self.mode, 4..=6) && !self.acdc {
-            self.set(clk, 4, 1, 650);
-        } else {
-            // DC, and AC+DC from either phase (its DC phase first).
-            self.set(clk, 7, 1, 250);
-        }
-        self.sent.set_overload(clk.now_ms(), true);
-        true
-    }
-
-    /// A new / renewed latch is sticky: tripped again soon after a timed
-    /// release, or an existing latch already was.
-    fn ovl_sticky(&self, now: u64) -> bool {
-        self.ovl.map_or(false, |o| o.sticky) || self.ovl_rel_t.is_some_and(|t| now.saturating_sub(t) < sentinel::OVL_RETRIP_MS)
-    }
-
-    /// Latch release: `i` (A, the reading's magnitude; `ol` = over range)
-    /// below the threshold for OVL_RELEASE_MS -> back to the manual range
-    /// it left, or (auto) the floor goes.
-    fn ovl_release(&mut self, clk: &mut Clock, now: u64, i: f32, ol: bool) {
-        let Some(mut o) = self.ovl else { return };
-        if o.sticky || ol || !(i < o.thr) {
-            o.low_since = None;
-            self.ovl = Some(o);
-            return;
-        }
-        let t0 = *o.low_since.get_or_insert(now);
-        if now.saturating_sub(t0) < sentinel::OVL_RELEASE_MS {
-            self.ovl = Some(o);
-            return;
-        }
-        self.ovl = None;
-        self.ovl_rel_t = Some(now);
-        self.sent.set_overload(now, false);
-        if let Some((m, r)) = o.back {
-            if self.pw.on {
-                self.pw.ik = m.min(5);
-                self.pw.keep = 2;
-                self.pw_apply(clk);
-            } else {
-                self.manual = true;
-                self.set(clk, m, r, if matches!(m, 4..=6) { 650 } else { 250 });
-            }
-        }
-    }
-
-    pub fn press(&mut self, clk: &mut Clock, b: Button) {
-        self.ovl_clear(clk.now_ms());
-        // Power meter: any function button leaves it; A to the DC A mode of
-        // the power meter's current range (a load current may still flow:
-        // not the mA shunt of the usual A entry).
-        let from_pw = self.pw.on.then(|| pw::iu_ir(self.pw.ik));
-        let same = self.button() == b && from_pw.is_none();
-        let m = self.mode;
-        if same && matches!(b, Button::Volt | Button::Amp) {
-            // DC -> AC -> AC+DC -> AUTO -> DC (the stock: DC -> AC ->
-            // AC+DC, skipping AC+DC for model 0; AUTO is opendm40).
-            let next = (self.sub() + 1) % 4;
-            self.set_sub(clk, next);
-            return;
-        }
-        if !same {
-            self.acdc = false;
-            self.cpl_auto = false;
-        }
-        // From another function: the button's last sub-mode (`submem`;
-        // the ohm button its test current, `ohm_var`).
-        let mem = self.sub_mem;
-        match b {
-            Button::Volt => {
-                self.manual = false;
-                self.set(clk, 1, 0, ENTRY_MS);
-                let c = submem::coupling(mem, false);
-                if c != 0 {
-                    self.set_sub(clk, c);
-                }
-            }
-            Button::Amp => {
-                self.manual = false;
-                match from_pw {
-                    // From the power meter: its range's DC A (a load current
-                    // may still flow), whatever A used last.
-                    Some((iu, ir)) => self.set(clk, 7 + iu, ir as i8, 650),
-                    None => {
-                        let r = self.range.max(0) % 2;
-                        self.set(clk, 8, r, ENTRY_MS);
-                        let c = submem::coupling(mem, true);
-                        if c != 0 {
-                            self.set_sub(clk, c);
-                        }
-                    }
-                }
-            }
-            Button::Ohm => {
-                // A second tap toggles the test current ("ON"); 600 Mohm has
-                // its own source (its range page hides the buttons too).
-                if !same {
-                    self.manual = false;
-                    self.set(clk, 10, 6, OHM_ENTRY_MS);
-                } else if !is_ohm600(self.mode, self.range) {
-                    self.set_ohm_var(clk, self.ohm_var ^ 1);
-                }
-            }
-            Button::Cap => {
-                if !same {
-                    self.manual = false;
-                    self.set(clk, 13, 0, 200);
-                }
-            }
-            Button::ContDiode => {
-                self.manual = false;
-                let to = match (same, m) {
-                    (true, 12) => 11,
-                    (true, _) => 12,
-                    _ => submem::cont_diode(mem),
-                };
-                self.set(clk, to, 0, if to == 11 { 200 } else { 100 });
-            }
-            Button::HzTemp => {
-                self.manual = false;
-                let to = match (same, m) {
-                    (true, 14) => 15,
-                    (true, _) => 14,
-                    _ => submem::hz_temp(mem),
-                };
-                let r = if to == 15 { self.t_range0() } else { 0 };
-                self.set(clk, to, r, if to == 14 { 1000 } else { 500 });
-            }
-            // Again in the power meter: the next coupling, as a second tap
-            // on V / A steps DC / AC / AC+DC (the app shows the wiring dialog
-            // first when it was never confirmed).
-            Button::Power => {
-                if self.pw.on {
-                    let c = pw::next_coupling(self.pw.coup);
-                    self.pw_set_coupling(clk, c);
-                } else {
-                    self.pw_enter(clk);
-                }
-            }
-        }
-        self.note_sub();
-    }
-
-    /// AUTO key (FUN_0803ddf4, app_decompile.c:59745-59777): back to auto
-    /// range; only when the range was fixed (manual or REL, m+3 != 0): V in mV
-    /// with AUTO (m+6 == 1) -> V r0, A with AUTO (m+7 == 1) -> mA r0.
-    pub fn auto_key(&mut self, clk: &mut Clock) {
-        self.ovl_clear(clk.now_ms());
-        if self.pw.on {
-            return self.pw_set_ranges(clk, Some(None), Some(None));
-        }
-        let was_manual = self.manual;
-        self.manual = false;
-        if !was_manual {
-            return;
-        }
-        match self.mode {
-            2 | 3 if self.v_auto == 1 => self.set(clk, self.mode - 2, 0, 350),
-            // A manual 60 ohm with the "ON" variant: AUTO continues from
-            // 600 ohm (`ohm_auto_floor`); with the default one from 60 ohm.
-            10 if self.range < self.ohm_auto_floor() => self.set(clk, 10, 1, 150),
-            // 600 Mohm is not in the autorange: AUTO from its top, 60 Mohm.
-            10 if self.range > OHM_AUTO_TOP => self.set(clk, 10, OHM_AUTO_TOP, 150),
-            // Stock: m+5 == 1 (AC) -> 5, else (DC, AC+DC) -> 8.
-            4..=9 if self.a_auto == 1 => {
-                if self.sub() == 1 {
-                    self.set(clk, 5, 0, 650)
-                } else {
-                    self.set(clk, 8, 0, 350)
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// Freeze the current range (REL does this) or release it.
-    pub fn hold_range(&mut self, manual: bool) {
-        if self.pw.on {
-            return; // the power meter's ranges: its own page / SCPI
-        }
-        self.manual = manual;
-    }
-
-    /// Manual range from the MF popup: V items 600 mV, 6, 60, 600, 1000 V
-    /// (0..4), 5 = 60 mV (the DC / AC mV r0 row, OP1 x10; the stock tables
-    /// have it, its UI offers no 60 mV item); A items 600 uA, 6000 uA,
-    /// 60 mA, 600 mA, 6 A, 10 A; ohm 1..6 (DM40C labels, COUNTS_MODEL),
-    /// ohm 0 = the 60 ohm range (the stock has no item for it). `None` = AUTO, `Some(255)` =
-    /// AUTO+ (V/A only).
-    pub fn set_range(&mut self, clk: &mut Clock, item: Option<u8>) {
-        self.ovl_clear(clk.now_ms());
-        match (self.button(), item) {
-            (Button::Volt, None) => {
-                self.manual = false;
-                self.v_auto = 3;
-            }
-            (Button::Volt, Some(255)) => {
-                self.manual = false;
-                self.v_auto = 1;
-                // AUTO+ never steps to mV: leave it at once for the V
-                // autorange's 6 V (device check 2f56ff9: AUTO -> AUTO+ on
-                // 60 mV stayed there until the function was entered again).
-                // AC+DC: into its DC phase, as poll_ac's mV -> V step.
-                if matches!(self.mode, 2 | 3) {
-                    let m = if self.acdc { 1 } else { self.mode - 2 };
-                    self.set(clk, m, 0, 350);
-                }
-            }
-            (Button::Amp, None) => {
-                self.manual = false;
-                self.a_auto = 3;
-            }
-            (Button::Amp, Some(255)) => {
-                self.manual = false;
-                self.a_auto = 1;
-            }
-            (Button::Volt, Some(i)) if i <= 5 => {
-                let ac = self.sub() == 1;
-                self.manual = true;
-                let (m, r) = match i {
-                    0 => (if ac { 2 } else { 3 }, 1),
-                    5 => (if ac { 2 } else { 3 }, 0),
-                    _ => (if ac { 0 } else { 1 }, i as i8 - 1),
-                };
-                if !self.same_row(m, r) {
-                    // The stock's range write (S+7 != m+1: 0xfa, switch-
-                    // latency.md proposal 4); AC+DC keeps its DC phase's 450.
-                    self.set(clk, m, r, if self.acdc { 450 } else { RANGE_MS });
-                }
-            }
-            (Button::Amp, Some(i)) if i <= 5 => {
-                let ac = self.sub() == 1;
-                let unit = 2 - (i / 2); // 0 A, 1 mA, 2 uA
-                let m = if ac { 4 } else { 7 } + unit;
-                self.manual = true;
-                if !self.same_row(m, (i % 2) as i8) {
-                    self.set(clk, m, (i % 2) as i8, 650);
-                }
-            }
-            (Button::Ohm, None) => {
-                self.manual = false;
-                if self.mode == 10 && self.range < self.ohm_auto_floor() {
-                    self.set(clk, 10, 1, 150);
-                } else if self.mode == 10 && self.range > OHM_AUTO_TOP {
-                    self.set(clk, 10, OHM_AUTO_TOP, 150);
-                }
-            }
-            (Button::Cap, None) => {
-                self.manual = false;
-                self.cap_disp = None;
-            }
-            (Button::Cap, Some(i)) if i <= 7 => {
-                let i = (i as i8).max(CAP_R_MIN);
-                self.manual = true;
-                // A manual range measured on a lower row (`cap_disp`): the
-                // new choice is the range shown (owner 2026-10-31: the MF
-                // page kept "6000uF" highlighted after another choice).
-                let sub = self.cap_disp.take().is_some();
-                if self.mode == 13 && (self.range != i || sub) {
-                    self.cap_set_range(clk, i);
-                }
-            }
-            // 7: the experimental 600 Mohm (`OHM600`), only by this choice.
-            (Button::Ohm, Some(i)) if i <= OHM600 as u8 => {
-                self.manual = true;
-                if !self.same_row(10, i as i8) {
-                    self.set(clk, 10, i as i8, 150);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    /// `set_range`: the chip already runs mode `m` (AC+DC: either phase of
-    /// it) on range `r`, so choosing that item again (the highlighted item
-    /// tapped, SCPI `<f>:RANG` with the present range, sigrok `range=`, or
-    /// AUTO -> manual on the range AUTO is on) only makes the range manual.
-    /// Rewriting the row then restarted the conversion behind a 450 ms (then)
-    /// settle that reset nothing (`set` with the mode unchanged): 1-2
-    /// readings of 25-51 % of the input on DC V (device check 540e056).
-    fn same_row(&self, m: u8, r: i8) -> bool {
-        let other = match m {
-            1 | 3 => m - 1,
-            7..=9 => m - 3,
-            _ => m,
-        };
-        !self.pw.on && self.range == r && (self.mode == m || (self.acdc && self.mode == other))
-    }
-
-    /// BT mode byte (bt_meas_v2_6.h section 2, forward FUN_0803c842):
-    /// bits 0-2 group, 3-5 range field, 6-7 sub-mode.
-    pub fn mode_byte(&self) -> u8 {
-        if self.pw.on {
-            return pw::bt_mode_byte(self.pw.v_auto, self.pw.vr);
-        }
-        let m = self.mode;
-        match m {
-            0..=3 => {
-                let sub = self.bt_sub();
-                let r = if self.manual {
-                    if m >= 2 { 0 } else { self.range as u8 + 1 }
-                } else if self.v_auto == 1 {
-                    6
-                } else {
-                    5
-                };
-                sub << 6 | r << 3
-            }
-            4..=9 => {
-                let sub = self.bt_sub();
-                let unit = (m - 4) % 3; // 0 A, 1 mA, 2 uA
-                let r = if self.manual {
-                    [4, 2, 0][unit as usize] + self.range as u8
-                } else if self.a_auto == 1 {
-                    7
-                } else {
-                    6
-                };
-                sub << 6 | r << 3 | 1
-            }
-            10 => {
-                // BT has no 60 ohm or 600 Mohm range: report them as 600
-                // ohm / 60 Mohm.
-                let r = if self.manual { self.range.clamp(1, 6) as u8 - 1 } else { 6 };
-                self.ohm_var << 6 | r << 3 | 2
-            }
-            11 => 0x44,
-            12 => 0x04,
-            13 => 0x03,
-            14 => 0x05,
-            _ => 0x45,
-        }
-    }
-
-    /// BT command 06 (reverse, FUN_0803c6a8 + FUN_0803c3b4). Returns true if
-    /// the function or sub-mode changed (the caller then clears HOLD/REL).
-    pub fn apply_mode_byte(&mut self, clk: &mut Clock, b: u8) -> bool {
-        // The power meter's own byte (the phone echoing what cmd 09
-        // reported) keeps it; any other byte leaves it (`select`).
-        if self.pw.on && b == self.mode_byte() {
-            return false;
-        }
-        // AUTO coupling: the byte it reports (the part shown as DC / AC)
-        // echoed back keeps AUTO; any other byte sets what it says.
-        if self.cpl_auto && b == self.mode_byte() {
-            return false;
-        }
-        // The ohm ranges BT has no code for (60 ohm, 600 Mohm: reported as
-        // 600 ohm / 60 Mohm, `mode_byte`): that byte echoed back keeps them.
-        if self.mode == 10 && self.manual && matches!(self.range, 0 | OHM600) && b == self.mode_byte() {
-            return false;
-        }
-        self.ovl_clear(clk.now_ms());
-        let (g, r, s) = (b & 7, (b >> 3) & 7, b >> 6);
-        let before = (self.button(), self.mode_byte() & 0xC0);
-        match g {
-            0 => {
-                if self.button() != Button::Volt {
-                    self.select(clk, 1);
-                }
-                self.bt_acdc(s);
-                let ac = s == 1;
-                if r <= 4 {
-                    self.manual = true;
-                    if r == 0 {
-                        self.set(clk, if ac { 2 } else { 3 }, 1, 450);
-                    } else {
-                        self.set(clk, if ac { 0 } else { 1 }, r as i8 - 1, 450);
-                    }
-                } else {
-                    self.manual = false;
-                    if r == 5 {
-                        self.v_auto = 3;
-                    } else if r == 6 {
-                        self.v_auto = 1;
-                    }
-                    let mv = self.mode >= 2;
-                    let (m, rr) = if r == 6 && mv { (0, 0) } else { ((mv as u8) * 2, self.range) };
-                    let m = m + (!ac) as u8;
-                    if m != self.mode {
-                        self.set(clk, m, rr, 450);
-                    }
-                }
-            }
-            1 => {
-                if self.button() != Button::Amp {
-                    self.select(clk, 8);
-                }
-                self.bt_acdc(s);
-                let ac = s == 1;
-                if r <= 5 {
-                    self.manual = true;
-                    let m = if ac { 6 } else { 9 } - r / 2;
-                    self.set(clk, m, (r % 2) as i8, 650);
-                } else {
-                    self.manual = false;
-                    if r == 6 {
-                        self.a_auto = 3;
-                    } else {
-                        self.a_auto = 1;
-                    }
-                    let mut unit = (self.mode - 4) % 3;
-                    let mut rr = self.range;
-                    if r == 7 && unit == 2 {
-                        unit = 1;
-                        rr = 0;
-                    }
-                    let m = if ac { 4 } else { 7 } + unit;
-                    if m != self.mode || rr != self.range {
-                        self.set(clk, m, rr, 650);
-                    }
-                }
-            }
-            2 => {
-                if self.mode != 10 {
-                    self.select(clk, 10);
-                }
-                self.ohm_var = s & 1;
-                if r == 6 {
-                    self.manual = false;
-                    // AUTO from 600 Mohm starts at the autorange's top.
-                    let rr = self.range.min(OHM_AUTO_TOP);
-                    self.set(clk, 10, rr, 300);
-                } else {
-                    self.manual = true;
-                    self.set(clk, 10, (r as i8 + 1).min(6), 150);
-                }
-            }
-            3 => self.select(clk, 13),
-            4 => self.select(clk, if s == 1 { 11 } else { 12 }),
-            5 => self.select(clk, if s == 1 { 15 } else { 14 }),
-            _ => {}
-        }
-        self.note_sub();
-        before != (self.button(), self.mode_byte() & 0xC0)
-    }
-
-    /// BT command 06 sub-mode 2 = AC+DC (page+9 = s; AC+DC uses the DC HY
-    /// mode, which the caller then selects for s != 1).
-    fn bt_acdc(&mut self, s: u8) {
-        if s != 2 {
-            self.diag_on = false;
-        }
-        // The stock byte has no AUTO: a byte that is not AUTO's own echo
-        // (apply_mode_byte) ends it.
-        self.cpl_auto = false;
-        if (s == 2) != self.acdc {
-            self.acdc = s == 2;
-            self.phase_n = 0;
-            self.reset_values();
-        }
-    }
-
-    /// Anti-drop: pulse the latching V/A relay again into its current state.
-    pub fn reassert_relay(&mut self, clk: &mut Clock) {
-        if self.suspended {
-            return;
-        }
-        if let Some(pa) = self.pa_now {
-            relay_pa(clk, pa);
-        }
-    }
-
-    /// `precond_ms` (device experiment): the thermocouple row (relay PA 1,
-    /// the rest shunt) for that long, blocking, before the DC A row.
-    #[inline(never)] // .cold (link-native.x): opt-in experiment
-    fn precondition(&mut self, clk: &mut Clock) {
-        hy::quiesce();
-        if self.pa_now != Some(1) {
-            relay_pa(clk, 1);
-            self.pa_now = Some(1);
-        }
-        relay_pe(2);
-        hy::configure(&CFG_F15[0]);
-        clk.delay_ms(self.precond_ms.min(2000) as u32);
-        self.a_blind = false;
-    }
-
-    /// DBG:SENTinel:REG?: R20..R37 read back (48 hex digits), then the
-    /// relay PA state (0 V/A, 1 the ohm network, 255 unknown), the mode,
-    /// the range and `a_blind`.
-    #[inline(never)] // .cold (link-native.x): DBG reply
-    #[cfg_attr(not(feature = "dbg-sent"), allow(dead_code))]
-    pub fn reg_text(&self, buf: &mut [u8; 72]) -> usize {
-        let mut b = [0u8; 24];
-        hy::read(0x20, &mut b);
-        const H: &[u8; 16] = b"0123456789ABCDEF";
-        let mut n = 0;
-        for x in b {
-            buf[n] = H[(x >> 4) as usize];
-            buf[n + 1] = H[(x & 15) as usize];
-            n += 2;
-        }
-        for v in [self.pa_now.unwrap_or(255), self.mode, self.range as u8, self.a_blind as u8] {
-            buf[n] = b',';
-            n += 1;
-            let mut d = [0u8; 3];
-            let mut k = 0;
-            let mut x = v;
-            loop {
-                d[k] = b'0' + x % 10;
-                k += 1;
-                x /= 10;
-                if x == 0 {
-                    break;
-                }
-            }
-            while k > 0 {
-                k -= 1;
-                buf[n] = d[k];
-                n += 1;
-            }
-        }
-        n
-    }
-
-    /// (Re)start measuring in the current mode.
-    pub fn start(&mut self, clk: &mut Clock) {
-        if self.wake_at != 0 && !self.suspended {
-            // The rail came up < RAIL_SETTLE_MS ago and the chip ignores
-            // writes until its supply is up: a row written now is lost (a
-            // logger session started by a host on the Scope / Gen page,
-            // where the DMM rail is off, ran with no samples: fastlogtest
-            // --ui-nav). Wait out the rest of the settle (<= 50 ms).
-            let now = clk.now_ms();
-            if now < self.wake_at {
-                clk.delay_ms((self.wake_at - now) as u32);
-            }
-        }
-        self.wake_at = 0;
-        self.wd_t = clk.now_ms();
-        if self.pw.on {
-            return self.pw_restart(clk);
-        }
-        let (m, r) = (self.mode, self.range);
-        self.mode = 255;
-        // The chip was another's (Wave view, logger), asleep or lost: the
-        // sentinel's history starts over (`write_config` `fresh`).
-        self.sent_mode = 255;
-        self.a_blind = true;
-        // ... and the A rows' SENSE comparator reads 0x70 for seconds after
-        // a restart too (device 469f354 E2: A, Scope page, back).
-        self.ohm_exit_t = Some(clk.now_ms());
-        self.set(clk, m, r, 450);
-    }
-
-    // ----------------------------------------------------------------- poll
-
-    /// The rail wake and the stall watchdog, before each poll; true = it
-    /// (re)started the row (no reading this poll). With no reading for
-    /// WD_CHECK_MS past the deadline it reads R2A..R31 back (every
-    /// WD_CHECK_MS): all 0x00 / 0xFF where the row has other bytes = the chip
-    /// lost power (a POR) after the row went out -> rewrite it. No reading
-    /// for 8 x the reading period (WD_IDLE_MS at least; not in capacitance,
-    /// whose ramp may wait on a discharge) -> restart too. A gap in the polls
-    /// (the logger owns the chip; it restarts the row) restarts the timer.
-    #[inline(always)]
-    fn watchdog(&mut self, clk: &mut Clock, now: u64) -> bool {
-        if self.wake_at != 0 {
-            return self.wd_slow(clk, now, 0);
-        }
-        // (the probe / jack check's row has AD1 off: no reading, no stall)
-        if now.saturating_sub(self.wd_poll) > 500 || self.probe {
-            self.wd_t = now;
-        }
-        self.wd_poll = now;
-        let idle = now.saturating_sub(self.wd_t.max(self.deadline()));
-        idle >= WD_CHECK_MS && now >= self.wd_chk && self.wd_slow(clk, now, idle)
-    }
-
-    /// `watchdog`'s rare part (.cold, link-native.x): the wake (`idle` 0)
-    /// and the read-back.
-    #[inline(never)]
-    fn wd_slow(&mut self, clk: &mut Clock, now: u64, idle: u64) -> bool {
-        if self.wake_at != 0 {
-            if now < self.wake_at {
-                return true;
-            }
-            self.wd_n[0] = self.wd_n[0].wrapping_add(1);
-            self.start(clk);
-            self.deadline = self.deadline.max(now + self.wake_settle());
-            return true;
-        }
-        self.wd_chk = now + WD_CHECK_MS;
-        let mut b = [0u8; 8];
-        hy::read(CHK_AT as u8 + hy::R_CFG, &mut b);
-        let lost = b != self.chk && (b == [0; 8] || b == [0xFF; 8]);
-        let silent = self.mode != 13 && idle > WD_IDLE_MS.max(8 * self.period_ms as u64);
-        if !(lost || silent) {
-            return false;
-        }
-        let k = if lost { 1 } else { 2 };
-        self.wd_n[k] = self.wd_n[k].wrapping_add(1);
-        self.start(clk);
-        true
     }
 
     /// Poll the converter (every ~10 ms). Returns a reading when one is ready.
@@ -4775,6 +3216,11 @@ impl Dmm {
         }
         self.t_poll = now;
         self.avg_n = 0;
+        // With the NTC: no sensor read (the NTC serves the status bar and
+        // the correction).
+        if (self.ts_ph != 0 || (now >= self.ts_due && (self.bar_t || self.tc_on) && self.ntc(now).is_none())) && self.ts_step(now) {
+            return None;
+        }
         if cmp {
             // One byte (CTSTA): CMPHO / CMPLO of the comparator on PB1 /
             // the V tap, on every poll so an AC current is caught whatever
@@ -4905,6 +3351,11 @@ impl Dmm {
             r.avg_n = self.avg_n;
             // OVERLOAD: red for its first seconds, then amber "10A".
             r.alert = self.sent.shown(clk.now_ms());
+            // 30 V and more (or OL): no sensor read until it is gone.
+            self.ts_hv = r.main.ol || (matches!(r.mode, 1 | 3) && !(r.si.abs() < 30.0));
+            if self.tc_on {
+                self.tc_apply(&mut r, now);
+            }
             r
         })
     }
@@ -4939,6 +3390,7 @@ impl Dmm {
         self.sent.v_side(now, drv);
     }
 
+    #[inline(never)] // size
     fn reading(&self, main: Val, si: f32) -> Reading {
         Reading {
             mode: self.mode,
@@ -4996,6 +3448,7 @@ impl Dmm {
     /// An R22 write of `osr` / `poll_ohm` that changed the OSR: within
     /// R22_DROP_WIN_MS of the row write, drop the next R22_DROP_N
     /// conversions.
+    #[inline(never)] // size
     fn r22_dropping(&mut self) {
         if R22_DROP_N != 0 && self.r22_early() {
             self.r22_drop = R22_DROP_N;
@@ -5004,6 +3457,7 @@ impl Dmm {
 
     /// Within R22_DROP_WIN_MS of the row write: an R22 change now would
     /// cost R22_DROP_N conversions (R22_LATE).
+    #[inline(never)] // size
     fn r22_early(&self) -> bool {
         self.t_poll < self.row_t + R22_DROP_WIN_MS
     }
@@ -5023,2637 +3477,11 @@ impl Dmm {
     /// a vetted one, or the second over-range one in a row on the row (a
     /// held one alone can be the bad first conversion after a row write,
     /// OVER_TWICE). AC+DC as before (every conversion).
+    #[inline(never)] // size
     fn over_ok(&mut self, over: bool, vet: bool) -> bool {
         let ok = over && (vet || self.over_prev || self.acdc || !OVER_TWICE);
         self.over_prev = over;
         ok
-    }
-
-    /// AC V 6 V, every AC part `ac` (V): AC mV clipped on this input
-    /// (`mv_clip`), so no step down into it. The reference is the AC part
-    /// MV_CLIP_SETTLE_MS after the row write; a later one more than 10 % + 2 mV
-    /// off it releases the hold (the input changed: a square switched off,
-    /// another signal).
-    #[inline(never)]
-    fn mv_clip_holds(&mut self, now: u64, ac: f32) -> bool {
-        if self.mv_clip < 0.0 {
-            if now >= self.row_t + MV_CLIP_SETTLE_MS {
-                self.mv_clip = ac.max(1e-6);
-            }
-        } else if self.mv_clip > 0.0 && (ac - self.mv_clip).abs() > 0.1 * self.mv_clip + 0.002 {
-            self.mv_clip = 0.0;
-        }
-        self.mv_clip != 0.0
-    }
-
-    /// Plain AC A after a row write (ACA_VET_*): true = use this result.
-    fn aca_vet(&mut self, now: u64, ac: f32, lim: f32) -> bool {
-        if self.aca_vet_t == 0 || !ACA_VET {
-            return true;
-        }
-        let p = core::mem::replace(&mut self.aca_prev, ac);
-        if (ac - p).abs() <= ACA_VET_REL * ac.max(p) + ACA_VET_FS * lim || now >= self.aca_vet_t + ACA_VET_MAX_MS {
-            self.aca_vet_t = 0;
-            return true;
-        }
-        false
-    }
-
-    /// Averaged ranges (see the +1 digit and FR-05 tables): (window,
-    /// restart threshold in codes = ~2 counts, extra digit possible).
-    fn avg_cfg(&self) -> Option<(usize, i32, bool)> {
-        avg_cfg(self.rate, self.acdc, self.mode, self.range)
-    }
-
-    /// Code for the value formula: the moving average in averaged ranges
-    /// (restarted by a moving-OSR conversion), else the raw code. Also
-    /// returns whether the extra digit is shown (`ext_ok`).
-    #[inline(never)]
-    fn avg_code(&mut self, code: i32, slow: bool) -> (f32, bool) {
-        match self.avg_cfg() {
-            Some((n, thr, ext)) => {
-                if !slow {
-                    self.avg.reset();
-                }
-                let mean = self.avg.push(code, n, thr);
-                self.avg_n = self.avg.n as u8;
-                (mean, ext_ok(ext, self.avg_n))
-            }
-            None => (code as f32, false),
-        }
-    }
-
-    fn poll_dcv(&mut self, clk: &mut Clock) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        if self.r22_drop_one() {
-            return None;
-        }
-        let ad1 = self.fast_code(ad1)?;
-        // This conversion ran at the steady OSR of the rate (and not the first
-        // one after the switch, which `osr` flags for the next reading).
-        let slow = self.r22 == self.steady_osr() && !self.avg_skip;
-        self.avg_skip = false;
-        let r = self.range as usize;
-        let (f, ov) = (self.factor(), self.over());
-        let m = self.mode;
-        let before = (m, self.range);
-        // AC+DC: the OSR stays as write_config left it (ACDC_STOCK_OSR).
-        let acdc = self.acdc;
-        if !acdc {
-            self.dc_rate_osr();
-        }
-        // After a range change: a conversion that does not agree with the
-        // one before is held (VET_*; AC+DC: dc_out keeps the phase count).
-        let vet = self.vet_ad1(ad1);
-        let (x, lim, dec, unit, si_k, ext) = if m == 1 {
-            let (code, ext) = if vet { self.avg_code(ad1, slow) } else { (ad1 as f32, false) };
-            let mut v = code * K_ACV[r] * (1.25 / 0.9) / AD1_DIV * cal(0x04 + 4 * r as u32, 1.0)
-                - cal(0x14 + 4 * r as u32, 0.0);
-            if v < 0.0 {
-                v *= DCV_NEGK[r];
-            }
-            if r == 0 && v.abs() / 20000.0 > 3e-5 {
-                v += 1e-4 - v.abs() / 20000.0;
-            }
-            (v, (f * DEC4[r]).min(1000.0), 4 - r as u8, "V", 1.0, ext)
-        } else {
-            let (code, ext) = if vet { self.avg_code(ad1, slow) } else { (ad1 as f32, false) };
-            let mv = code * (1.25 / 0.9) / MV_DIV[r] / (AD1_DIV / 1000.0) * cal(0x24 + 4 * r as u32, 1.0)
-                - cal(0x2C + 4 * r as u32, 0.0);
-            (mv, f * [10.0, 100.0][r], 3 - r as u8, "mV", 1e-3, ext)
-        };
-        // Autorange magnitude S+0x60: |DC|, AC+DC: hypot(AC raw, DC). A held
-        // conversion steps up on an overload (a range too sensitive must not
-        // wait), never down.
-        let mag = if self.acdc { hypot(self.ac_raw, x) } else { x.abs() };
-        let now = clk.now_ms();
-        if m == 1 {
-            // (the negative leg counts only with an open-looking V jack)
-            self.sent.neg_vok = x > -sentinel::NEG_DCV_MAX_V;
-        }
-        if m == 3 && acdc {
-            // (AC+DC mV's V_GATE, `mv_vside`: the magnitude over the range)
-            self.mv_dc_drv = mag > ov * lim;
-        } else if m == 3 {
-            // plain DC mV's V_GATE: over the range (OL) = a source on V-COM;
-            // "free" needs two results in range in a row (`mv_dc_drv` = the
-            // last one was over): one stray conversion (a row rewrite of the
-            // A-PROT probe) read in range among OL ones in the emulator and
-            // let A-PROT trip (loudtest ajack-dcmv-hf, 1 of 3 runs)
-            let ol = mag > ov * lim;
-            self.sent.v_side(now, ol || self.mv_dc_drv);
-            self.mv_dc_drv = ol;
-        }
-        let hold = vet && self.acs_dc_step(now, x, lim);
-        self.tr_dc(now, ad1, x, lim, vet, hold);
-        let up = self.over_ok(mag > ov * lim, vet);
-        if !self.manual {
-            if m == 1 {
-                if up && r < 3 {
-                    self.set(clk, 1, r as i8 + 1, 250);
-                } else if self.acdc_down(now, vet && !hold && mag < 0.1 * lim / ov && !self.am_on()) {
-                    // (not in an AC+DC method's reference step: it is taken at
-                    // the method's range, acdcm.rs)
-                    if r > 0 {
-                        self.set(clk, 1, r as i8 - 1, 250);
-                    } else if self.v_auto & 2 != 0 {
-                        self.set(clk, 3, 1, 450);
-                    }
-                }
-            } else if up {
-                if r == 0 {
-                    self.set(clk, 3, 1, 250);
-                } else if self.v_auto & 1 != 0 {
-                    self.set(clk, 1, 0, 350);
-                }
-            } else if r == 1 && self.acdc_down(now, vet && !hold && mag < 0.1 * lim / ov && !self.am_on()) {
-                // 600 mV -> 60 mV (opendm40; the stock steps mV only up and
-                // leaves 60 mV to a manual choice): the stock's down rule of
-                // every other range, below 0.1 x the range / over (58.3 mV;
-                // back up above over x 60 mV = 61.8 mV).
-                self.set(clk, 3, 0, 250);
-            }
-        }
-        if !vet && !acdc && (self.mode, self.range) != before {
-            return None;
-        }
-        // A held conversion (G2): provisional (dc_out: AC+DC its own way).
-        self.dc_out(clk, x, lim, dec, unit, si_k, before, ext, vet).map(|mut rd| {
-            rd.prov |= !vet;
-            rd
-        })
-    }
-
-    /// Trace a DC conversion (acdctr.rs); the trigger is an accepted DC
-    /// part more than TR_JUMP off the DC part before it.
-    fn tr_dc(&mut self, now: u64, ad1: i32, x: f32, lim: f32, vet: bool, hold: bool) {
-        if !tr::ON || self.tr.on == 0 {
-            return;
-        }
-        let d = self.dc_val;
-        let jump = vet && !self.am_on() && d.abs() > 0.01 * lim && (x - d).abs() > tr::TR_JUMP * d.abs();
-        let fl = vet as u8 * tr::F_VET | jump as u8 * tr::F_TRIG | hold as u8 * tr::F_HOLD;
-        self.tr_ev(now, tr::K_DC, ad1, x, fl);
-    }
-
-    /// End of a DC reading (modes 1, 3, 7..9): plain DC, or the DC phase of
-    /// AC+DC (FUN_08013734 cases 1, 3, 7..9): shown = hypot(AC filtered, DC),
-    /// aux1/aux2 = AC/DC parts; after S+10 + 1 readings back to the AC mode
-    /// (DCV / DCmV 800 ms, DCA 900 ms settle) with S+10 = 3 (ACV: 4 results)
-    /// or 2 (ACmV, ACA: 3 results). A range / unit
-    /// change in AC+DC gives no value this time (stock: OL, m+0xd8 = 0).
-    /// `ext`: the value is averaged and shows the extra digit (not in AC+DC).
-    /// `vet` false (AC+DC, `vet_ad1`): the result is held, it only counts
-    /// for the phase. A DC part that moved by more than ACS_DC_STEP starts
-    /// the AC part's settle (an input step).
-    #[allow(clippy::too_many_arguments)]
-    fn dc_out(
-        &mut self,
-        clk: &mut Clock,
-        x: f32,
-        lim: f32,
-        dec: u8,
-        unit: &'static str,
-        si_k: f32,
-        before: (u8, i8),
-        ext: bool,
-        vet: bool,
-    ) -> Option<Reading> {
-        let ov = self.over();
-        // AC? counts V-tap windows only with a small DC part (sentinel::AC_HINT_DC_MAX).
-        self.sent.ac_dc_ok = x.abs() < sentinel::AC_HINT_DC_MAX;
-        if !self.acdc {
-            let ol = x.abs() / lim > ov;
-            let v = if ol { Val::ol(dec, unit) } else { Val::new(x, dec, unit).with_ext(ext) };
-            return Some(self.reading(v, x * si_k));
-        }
-        if self.am_on() {
-            return self.am_ref(clk, x, lim, dec, unit, si_k, before);
-        }
-        if (self.mode, self.range) != before {
-            return None;
-        }
-        let now = clk.now_ms();
-        if vet {
-            self.acs_dc = x;
-            self.dc_val = x;
-            self.acdc_seen |= 2;
-        }
-        self.ac_settle_cap(now);
-        let rd = if vet && self.acdc_seen == 3 {
-            Some(self.acdc_reading(lim, dec, unit, si_k))
-        } else {
-            // G2 (a held DC result) / G4 (no AC part yet) / G5 (the AC part
-            // settling: its latest result): provisional.
-            if vet && self.cpl_auto {
-                // (as acdc_reading did for every vetted result: AUTO's
-                // part before its first decision, `auto_ac`)
-                self.auto_shows_ac(lim);
-            }
-            let ac = if self.acdc_seen & 1 != 0 {
-                self.f_ac
-            } else if self.acs_t0 != 0 && self.acs_prev >= 0.0 {
-                self.acs_prev
-            } else {
-                f32::NAN
-            };
-            Some(self.acdc_prov(ac, x, lim, dec, unit, si_k))
-        };
-        // A held result leaves no DC part yet (entry, a set from the AC
-        // phase): one more DC result before the AC phase (at most
-        // VET_HELD_MAX), else that phase would autorange on hypot(AC, 0).
-        if self.phase_n == 0 && (vet || self.acdc_seen & 2 != 0) {
-            let (to, settle, n) = match self.mode {
-                1 => (0, 800, 3),
-                3 => (2, 800, 2),
-                dm => (dm - 3, 900, 2),
-            };
-            let r = self.range;
-            self.switch_phase(clk, to, r, settle);
-            self.phase_n = n;
-        } else if self.phase_n > 0 {
-            self.phase_n -= 1;
-        }
-        rd
-    }
-
-    fn poll_dca(&mut self, clk: &mut Clock) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        if self.r22_drop_one() {
-            return None;
-        }
-        let ad1 = self.fast_code(ad1)?;
-        // As in poll_dcv: a conversion at the steady OSR may join the window.
-        let slow = self.r22 == self.steady_osr() && !self.avg_skip;
-        self.avg_skip = false;
-        if !self.acdc {
-            self.dc_rate_osr();
-        }
-        // After a range change (VET_*); the OVERLOAD check below still sees
-        // every conversion.
-        let vet = self.vet_ad1(ad1);
-        // FR-05 SLOW only (MEDIUM: no window in A, as the stock).
-        let (code, _) = if vet { self.avg_code(ad1, slow) } else { (ad1 as f32, false) };
-        let (m, r) = (self.mode, self.range as usize);
-        let before = (m, self.range);
-        let u = (m - 7) as usize; // 0 A, 1 mA, 2 uA
-        let i = u * 2 + r;
-        let raw = code * 1.25 / (SHUNT[u] * MV_DIV[r] * 0.9) / AD1_DIV * cal(0x94 + 4 * i as u32, 1.0)
-            - cal(0xAC + 4 * i as u32, 0.0);
-        let mut a = raw;
-        if m == 7 && r == 1 && vet {
-            ema(0.0007, 0.15, a, &mut self.f_dc);
-            a = self.f_dc;
-        }
-        let lim = (self.factor() * DEC4[u + r]).min(if m == 7 { 10.0 } else { f32::MAX });
-        let ov = self.over();
-        let mag = if self.acdc { hypot(self.ac_raw, raw) } else { a.abs() };
-        // OVERLOAD (doc 4.3): the uA / mA shunt over range -> 10 A at once
-        // (a held conversion only as the second over-range one, `over_ok`).
-        let over = mag > ov * lim;
-        let up = self.over_ok(over, vet);
-        if self.ovl_trip(clk, u as u8, up) {
-            return None;
-        }
-        let hold = vet && self.acs_dc_step(clk.now_ms(), a, lim);
-        self.tr_dc(clk.now_ms(), ad1, raw, lim, vet, hold);
-        if !self.manual {
-            let lowest = if self.a_auto == 3 { 9 } else { 8 };
-            if over {
-                if !up {
-                    // held over-range conversion: no move either way
-                } else if r == 0 {
-                    self.set(clk, m, 1, 250);
-                } else if m > 7 && self.a_auto & 1 != 0 {
-                    self.set(clk, m - 1, 1, 250);
-                }
-            } else if self.acdc_down(clk.now_ms(), vet && !hold && mag < 0.1 * lim / ov) {
-                if r == 1 {
-                    self.set(clk, m, 0, 250);
-                } else if m < lowest && self.ovl_allows(m + 1 - 7) {
-                    self.set(clk, m + 1, 0, 350);
-                }
-            }
-        }
-        if !vet && !self.acdc && (self.mode, self.range) != before {
-            return None;
-        }
-        let (unit, dec, si_k) = match u {
-            0 => ("A", 4 - r as u8, 1.0),
-            1 => ("mA", 3 - r as u8, 1e-3),
-            _ => ("\u{b5}A", 2 - r as u8, 1e-6),
-        };
-        let mut rd = self.dc_out(clk, a, lim, dec, unit, si_k, before, false, vet)?;
-        // A held conversion (G2): provisional.
-        rd.prov |= !vet;
-        if self.burden_show && !self.acdc {
-            // Burden voltage, signed (doc 3.15): aux1 is free in DC A.
-            rd.aux1 = Some(self.burden_val(u, r, a * si_k, rd.main.ol));
-        }
-        if m == 8 && !self.acdc {
-            // 4-20 mA loop percentage.
-            let p = (a.abs() - 4.0) * 6.25;
-            rd.aux2 = Some(if p > 125.0 { Val::ol(1, "%") } else { Val::new(p, 1, "%") });
-        }
-        Some(rd)
-    }
-
-    /// AC+DC reading (either phase): hypot(AC filtered, DC part), parts in
-    /// aux1 / aux2, reported with the DC mode. AUTO coupling: main = the
-    /// part it shows (`auto_shows_ac`), reported with that part's mode.
-    fn acdc_reading(&mut self, lim: f32, dec: u8, unit: &'static str, si_k: f32) -> Reading {
-        let dm = dc_mode_of(self.mode);
-        let t = hypot(self.f_ac, self.dc_val);
-        let (v, mode) = if !self.cpl_auto {
-            (t, dm)
-        } else if self.auto_shows_ac(lim) {
-            (self.f_ac, ac_mode_of(dm))
-        } else {
-            (self.dc_val, dm)
-        };
-        self.auto_total_si = t * si_k;
-        #[cfg(feature = "acdc-meth")]
-        {
-            self.am.n_rd = self.am.n_rd.wrapping_add(1);
-        }
-        let ol = v.abs() / lim > self.over();
-        let mut rd = self.reading(if ol { Val::ol(dec, unit) } else { Val::new(v, dec, unit) }, v * si_k);
-        rd.mode = mode;
-        rd.aux1 = Some(part(self.f_ac, lim, dec, unit));
-        rd.aux2 = Some(part(self.dc_val, lim, dec, unit));
-        // G7: AUTO before its first decision with an AC part above the
-        // floor (auto_eval waits for it to settle on one side): provisional.
-        let fl = if self.mode <= 3 { AUTO_FLOOR_V } else { AUTO_FLOOR_A };
-        rd.prov = self.cpl_auto && self.auto_n == 0 && self.f_ac > fl[0] * lim;
-        self.prov_side = rd.prov;
-        rd
-    }
-
-    /// A provisional AC+DC / AUTO reading (`Reading::prov`) from this AC
-    /// result / DC part (`ac` NaN: not measured yet, dashes in its row);
-    /// changes no state. AUTO shows the part `auto_ac` names.
-    fn acdc_prov(&self, ac: f32, dc: f32, lim: f32, dec: u8, unit: &'static str, si_k: f32) -> Reading {
-        let dm = dc_mode_of(self.mode);
-        let (v, mode) = if !self.cpl_auto {
-            (hypot(if ac.is_nan() { 0.0 } else { ac }, dc), dm)
-        } else if self.auto_ac && !ac.is_nan() {
-            (ac, ac_mode_of(dm))
-        } else {
-            (dc, dm)
-        };
-        let ol = v.abs() / lim > self.over();
-        let mut rd = self.reading(if ol { Val::ol(dec, unit) } else { Val::new(v, dec, unit) }, v * si_k);
-        rd.mode = mode;
-        rd.aux1 = Some(part(ac, lim, dec, unit));
-        rd.aux2 = Some(part(dc, lim, dec, unit));
-        rd.prov = true;
-        rd
-    }
-
-    /// AUTO: the part to show now (true = AC) for range full scale `lim`:
-    /// the decided one, or before the first evaluation of this session the
-    /// DC, AC only above the floor with no DC part (|DC| below the off
-    /// floor: no first AC part's overshoot shown). Sets `auto_ac`.
-    fn auto_shows_ac(&mut self, lim: f32) -> bool {
-        if self.auto_n == 0 {
-            let fl = if self.mode <= 3 { AUTO_FLOOR_V } else { AUTO_FLOOR_A };
-            self.auto_ac = self.f_ac > fl[0] * lim && self.dc_val.abs() < fl[1] * lim;
-        }
-        self.auto_ac
-    }
-
-    /// AUTO: one evaluation per AC+DC cycle (end of the AC phase, both parts
-    /// fresh; constants AUTO_*): the first decides, later ones switch the
-    /// part after AUTO_VOTES cycles in a row wanted the other one.
-    fn auto_eval(&mut self, lim: f32, now: u64) {
-        let fl = if self.mode <= 3 { AUTO_FLOOR_V } else { AUTO_FLOOR_A };
-        let (a, d) = (self.f_ac, self.dc_val.abs());
-        if self.auto_n == 0 {
-            // Wait for the AC part to settle on one side (AUTO_SETTLE_K);
-            // DC when it does not within AUTO_TIE_MS.
-            if a > fl[0] * lim {
-                let settled = self.auto_t0 != 0
-                    && AUTO_SETTLE_K * (a - self.auto_prev).abs() < (a - d).abs()
-                    && (a - d).abs() > AUTO_TIE * d;
-                self.auto_prev = a;
-                if self.auto_t0 == 0 {
-                    self.auto_t0 = now.max(1);
-                }
-                let late = now.saturating_sub(self.auto_t0) >= AUTO_TIE_MS;
-                if !settled && !late {
-                    self.auto_shows_ac(lim);
-                    return;
-                }
-                self.auto_ac = settled && a > d;
-            } else {
-                self.auto_ac = false;
-            }
-            self.auto_t0 = 0;
-            self.auto_n = 1;
-            self.auto_votes = 0;
-            return;
-        }
-        self.auto_n = self.auto_n.saturating_add(1);
-        let want = if self.auto_ac { a >= fl[1] * lim && a >= AUTO_TO_DC * d } else { a > fl[0] * lim && a > AUTO_TO_AC * d };
-        if want == self.auto_ac {
-            self.auto_votes = 0;
-        } else {
-            self.auto_votes += 1;
-            if self.auto_votes >= AUTO_VOTES {
-                self.auto_ac = want;
-                self.auto_votes = 0;
-            }
-        }
-    }
-
-    fn poll_ac(&mut self, clk: &mut Clock, now: u64) -> Option<Reading> {
-        let m = self.mode;
-        let need = if m <= 2 { hy::INTF_RMS | hy::INTF_LPF } else { hy::INTF_RMS };
-        let intf = hy::read1(hy::R_INTF);
-        // Plain AC V / mV after a reset (`ac_lead`): no result latched during
-        // the settle, nor the one integrated across its end; the next seeds.
-        // (AC A: its own vet, ACA_VET_*: two results in a row must agree.)
-        let lead = self.ac_lead;
-        if lead == 2 || (lead == 1 && intf & need == need) {
-            self.ac_lead = lead - 1;
-            return None;
-        }
-        if intf & need != need {
-            return None;
-        }
-        let mut b = [0u8; 20];
-        hy::read(hy::R_AD1, &mut b);
-        if matches!(self.sent.kind, Kind::PeakA | Kind::PeakV) {
-            // A-JACK on AD1's peak hold (PB1 - PB3; V-JACK? in AC A: SENSE
-            // - PB5): PKHMIN / PKHMAX came with this read; restart the hold
-            // for the next result.
-            self.sent.sample_peak(now, hy::s24(&b[14..17]), hy::s24(&b[17..20]));
-            if self.sent.alt {
-                self.dc_hint_window(now);
-            } else if PKH_RESTART {
-                hy::write(0x29, &[self.r29 & !sentinel::R29_ENPKH]);
-                hy::write(0x29, &[self.r29]);
-            }
-        }
-        let rms = (b[9] as u64) | (b[10] as u64) << 8 | (b[11] as u64) << 16 | (b[12] as u64) << 24
-            | ((b[13] & 0x1F) as u64) << 32;
-        let sq = sqrt(rms as f32);
-        let lpf = (((b[6] as u32) << 13 | (b[7] as u32) << 21 | (b[8] as u32) << 29) as i32 >> 13) as f32;
-        let r = self.range as usize;
-        let (f, ov) = (self.factor(), self.over());
-        let (s, ci, g_rms, o_rms, g_lpf, o_lpf) = match m {
-            0 => (K_ACV[r] * 1.25 / 262_144.0, r, 0x34, 0x44, 0x64, 0x74),
-            2 => (1.25 / MV_DIV[r] / 262.144, r, 0x54, 0x5C, 0x84, 0x8C),
-            _ => {
-                let u = (m - 4) as usize;
-                (1.25 / (SHUNT[u] * MV_DIV[r]) / 262_144.0, u * 2 + r, 0xC4, 0xDC, 0xF4, 0x10C)
-            }
-        };
-        let ci = ci as u32;
-        let mut ac = sq * s * cal(g_rms + 4 * ci, 1.0) - cal(o_rms + 4 * ci, 0.0);
-        let dcp = lpf * s * cal(g_lpf + 4 * ci, 1.0) - cal(o_lpf + 4 * ci, 0.0);
-        let over = sq > 262_144.0;
-        if m == 2 && self.sent.vgate {
-            // (over the converter range: NaN, no verdict but the PB1 one)
-            self.mv_vside(now, dcp.abs(), if over { f32::NAN } else { core::f32::consts::SQRT_2 * sq * s });
-        }
-        if over {
-            return None;
-        }
-        if self.diag_on {
-            if !self.acdc && self.diag[self.diag_k as usize % ACDC_DIAG_N].n >= 4 {
-                self.diag_k = self.diag_k.wrapping_add(1);
-                self.diag[self.diag_k as usize % ACDC_DIAG_N] = AcPhaseDiag::EMPTY;
-            }
-            let e = &mut self.diag[self.diag_k as usize % ACDC_DIAG_N];
-            let j = e.n as usize;
-            if j == 0 {
-                e.late_ms = now.saturating_sub(self.deadline).min(u16::MAX as u64) as u16;
-            }
-            if j < 4 {
-                let t0 = self.diag_t;
-                e.sq[j] = sq as u32;
-                e.lpf[j] = lpf as i32;
-                e.dcp[j] = dcp;
-                e.dt[j] = now.saturating_sub(t0).min(u16::MAX as u64) as u16;
-                e.fl[j] = intf as u16 | if self.diag_ctr > 0 { 0x100 } else { 0 };
-                e.n += 1;
-            }
-            self.diag_t = now;
-            self.diag_ctr = 0;
-        }
-        if ac < 0.0 {
-            ac = 0.0;
-        }
-        let (thr, a_rms, a_lpf) = match m {
-            0 => (ACV_WIN[r], 0.25, 0.25),
-            2 => (ACMV_WIN[r], 0.35, 0.35),
-            _ => (ACA_WIN[(m - 4) as usize * 2 + r], 0.15, 0.35),
-        };
-        let lim = match m {
-            0 => (f * DEC4[r]).min(1000.0),
-            2 => f * [10.0, 100.0][r],
-            _ => (f * DEC4[(m - 4) as usize + r]).min(if m == 4 { 10.0 } else { f32::MAX }),
-        };
-        // Plain AC A: over-range results within AC_OVER_HOLD_MS of the
-        // first result after a row write are held back (no reading, no range
-        // move, no OVERLOAD / AUTO hop): device 40728b8, CONF:CURR:AC 10 then
-        // 0.06 with the A jack empty read OL on the first 60 mA result(s)
-        // (the 10 mohm -> 0.5 ohm shunt, PB2 -> PB1 and x1 -> x10 step
-        // through the RMS / LPF blocks) and the OVERLOAD rule fell back to
-        // 10 A. A real over range still reads over after the hold and acts
-        // then; one that starts later acts at once.
-        if m >= 4 && !self.acdc {
-            if self.ac_over_until == 0 {
-                self.ac_over_until = now + AC_OVER_HOLD_MS;
-            }
-            if now < self.ac_over_until && sqrt(ac * ac + 0.25 * dcp * dcp) > ov * lim {
-                return None;
-            }
-        }
-        // Plain AC A after a row write: held (provisional) until two results
-        // in a row agree (ACA_VET_*). Plain AC V after a range step: until
-        // the node's DC has settled (ACV_DC_*).
-        if self.acv_vet && (dcp.abs() <= ACV_DC_K * ac + ACV_DC_FS * lim || now >= self.aca_vet_t + ACA_VET_MAX_MS) {
-            self.acv_vet = false;
-        }
-        let held = !self.acdc && (self.acv_vet || (m >= 4 && !self.aca_vet(now, ac, lim)));
-        // Plain AC after a reset: the first used result seeds the filters.
-        let first = !self.acdc && !held && core::mem::take(&mut self.ac_seed);
-        if first {
-            self.f_lpf = dcp;
-        } else if !held {
-            ema(thr, a_lpf, dcp, &mut self.f_lpf);
-        }
-        let (unit, dec, si_k) = match m {
-            0 => ("V", 4 - r as u8, 1.0),
-            2 => ("mV", 3 - r as u8, 1e-3),
-            4 => ("A", 4 - r as u8, 1.0),
-            5 => ("mA", 3 - r as u8, 1e-3),
-            _ => ("\u{b5}A", 2 - r as u8, 1e-6),
-        };
-        let acdc = self.acdc;
-        // AC+DC after a range change or an input step: the AC part settles
-        // first (ACS_STEP); its results are discarded until then (the first
-        // good one seeds the EMA), and they move no range. A result far
-        // above the AC part (ACS_JUMP) is such a step seen in the AC phase.
-        if acdc && self.acs_t0 == 0 && self.acdc_seen & 1 != 0 && ac > ACS_JUMP * self.f_ac + ACS_JUMP_FLOOR * lim {
-            self.acs_begin(now, true);
-        }
-        let was = self.acs_t0 != 0;
-        let settling = acdc && self.ac_settle_step(now, ac, lim);
-        if tr::ON && self.tr.on != 0 {
-            self.tr_ev(now, tr::K_AC, sq as i32, ac, settling as u8 * tr::F_SETTLING);
-        }
-        let seed = (acdc && was && !settling) || first;
-        // AC+DC: every other result after the settle deadline goes through
-        // the EMA (thr = the plain-AC window, a 0.25 V / 0.35 mV / 0.15 A),
-        // as the stock (stock/re/docs/history/acdc-stock-vs-opendm40.md 8.2).
-        if seed {
-            self.ac_raw = ac;
-            self.f_ac = ac;
-        } else if !settling && !held {
-            self.ac_raw = ac;
-            ema(thr, a_rms, ac, &mut self.f_ac);
-        }
-
-        // AC+DC: hypot(AC, last DC part) for every quantity.
-        let mag = if acdc {
-            hypot(ac, self.dc_val)
-        } else if m <= 2 {
-            ac
-        } else {
-            sqrt(ac * ac + 0.25 * dcp * dcp)
-        };
-        let before = (m, self.range);
-        // OVERLOAD (doc 4.3): the uA / mA shunt over range -> 10 A at once.
-        if m >= 4 && !settling && self.ovl_trip(clk, m - 4, mag > ov * lim) {
-            return None;
-        }
-        if !self.manual && !settling {
-            let up = mag > ov * lim;
-            // AC+DC: no step down here, only in the DC phase (ACDC_DOWN_MS).
-            let down = mag < 0.1 * lim / ov && !acdc && !held;
-            let mv_hold = m == 0 && r == 0 && !acdc && self.mv_clip_holds(now, ac);
-            match m {
-                // AC+DC: a V / mV range change is applied through the DC
-                // phase (600 ms, S+10 = 2); unit changes go to the DC mode.
-                0 => {
-                    if (up && r < 3) || (down && r > 0) {
-                        let to = if up { r as i8 + 1 } else { r as i8 - 1 };
-                        if acdc {
-                            self.switch_phase(clk, 1, to, 600);
-                            self.phase_n = 2;
-                        } else {
-                            self.set(clk, 0, to, 450);
-                        }
-                    } else if down && self.v_auto & 2 != 0 && !mv_hold {
-                        self.set(clk, if acdc { 3 } else { 2 }, 1, 600);
-                    }
-                }
-                2 => {
-                    // The input clipped (MV_CLIP_K): over range whatever
-                    // the RMS says.
-                    let clip = !acdc && dcp.abs() + core::f32::consts::SQRT_2 * ac > MV_CLIP_K * lim;
-                    let up = up || clip;
-                    if clip && r == 1 {
-                        self.mv_clip = -1.0;
-                    }
-                    if up && r == 0 {
-                        if acdc {
-                            self.switch_phase(clk, 3, 1, 600);
-                            self.phase_n = 2;
-                        } else {
-                            self.set(clk, 2, 1, 450);
-                        }
-                    } else if up && self.v_auto & 1 != 0 {
-                        self.set(clk, acdc as u8, 0, 350);
-                    } else if down && r == 1 {
-                        // 600 mV -> 60 mV, as DC mV (poll_dcv); AC+DC steps
-                        // down in its DC phase only (`down` is false here).
-                        self.set(clk, 2, 0, 450);
-                    }
-                }
-                _ => {
-                    if up && r == 0 {
-                        self.set(clk, m, 1, 550);
-                    } else if up && m > 4 && self.a_auto & 1 != 0 {
-                        self.set(clk, m - 1, 0, 650);
-                    } else if down && r == 1 {
-                        self.set(clk, m, 0, 550);
-                    } else if down && r == 0 && m < if self.a_auto == 3 { 6 } else { 5 } && self.ovl_allows(m + 1 - 4) {
-                        self.set(clk, m + 1, 1, 650);
-                    }
-                }
-            }
-        }
-        // A plain autorange step: `set` reset the AC filters (a range step,
-        // or `reset_values` for a unit change), so `f_ac` below would be 0 on
-        // the new range; no reading until the new row's first result.
-        if !acdc && (self.mode, self.range) != before {
-            return None;
-        }
-        if acdc {
-            // AC phase of AC+DC (FUN_08013734 cases 0, 2, 4..6): shown =
-            // hypot(AC filtered, DC part) on every result. After S+10 + 1
-            // results (ACV 4, ACmV / ACA 3) to the DC mode (ACV 600 ms + R32 =
-            // 0x38, ACmV 500 ms, ACA 700 ms) for 3 results (S+10 = 2; the DC
-            // part is not averaged in AC+DC, the last one is shown).
-            if (self.mode, self.range) != before {
-                return None;
-            }
-            // Settling: AC+DC has no reading (`ac_settle_start`); AUTO
-            // shows its part with the AC part held.
-            if !settling {
-                self.acdc_seen |= 1;
-            }
-            if self.acdc_seen != 3 || settling {
-                // No reading before both parts were measured.
-            } else if self.cpl_auto && self.phase_n == 0 {
-                self.auto_eval(lim, now);
-            }
-            let rd = if self.acdc_seen == 3 {
-                Some(self.acdc_reading(lim, dec, unit, si_k))
-            } else if self.acdc_seen & 2 != 0 {
-                // G5: the AC part settling (its latest result), provisional.
-                Some(self.acdc_prov(ac, self.dc_val, lim, dec, unit, si_k))
-            } else {
-                None
-            };
-            if ACDC_FREQ_RESTART && m >= 4 {
-                self.freq_secondary(now, 0xF0);
-            }
-            if self.phase_n == 0 {
-                let r = self.range;
-                self.switch_phase(clk, if m <= 2 { m + 1 } else { m + 3 }, r, match m {
-                    0 => 600,
-                    2 => 500,
-                    _ => 700,
-                });
-                if m == 0 {
-                    hy::write(0x32, &[0x38]);
-                    self.tr_ev(now, tr::K_R32, 0, 0.0, 0);
-                }
-                self.phase_n = 2;
-            } else {
-                self.phase_n -= 1;
-            }
-            return rd;
-        }
-        if held {
-            if (self.mode, self.range) != before {
-                return None;
-            }
-            let mut rd = self.reading(if ac / lim > ov { Val::ol(dec, unit) } else { Val::new(ac, dec, unit) }, ac * si_k);
-            rd.prov = true;
-            return Some(rd);
-        }
-        let ol = self.f_ac / lim > ov;
-        let v = self.f_ac;
-        let mut rd = self.reading(if ol { Val::ol(dec, unit) } else { Val::new(v, dec, unit) }, v * si_k);
-        self.freq_secondary(now, 0xF0);
-        let (fv, dv) = self.freq_vals(true);
-        rd.aux1 = Some(fv);
-        // AC A: the burden voltage (RMS, doc 3.15) instead of the duty cycle.
-        rd.aux2 = Some(if m >= 4 && self.burden_show { self.burden_val((m - 4) as usize, r, v * si_k, ol) } else { dv });
-        Some(rd)
-    }
-
-    /// Burden voltage readout (doc 3.15): `amps` (signed DC / RMS) x the
-    /// R_path of shunt `u` (0 A, 1 mA, 2 uA; the power meter's setting,
-    /// POW:BURD, default the bare shunt) on range `r`. The unit and decimals
-    /// follow the range's burden at the OL limit (stable while the reading
-    /// moves, at most 4 digits: the AC slot's box holds 5 characters):
-    /// < 0.1 V mV x.xx, < 1 V mV x.x, < 10 V V x.xxx, < 100 V V x.xx.
-    fn burden_val(&self, u: usize, r: usize, amps: f32, ol: bool) -> Val {
-        let rp = self.pw.r_path[u.min(2)];
-        let fs = sentinel::current_fs(u as u8, r as u8) * rp * self.over();
-        let (k, dec, unit) = if fs < 0.1 {
-            (1000.0, 2, "mV")
-        } else if fs < 1.0 {
-            (1000.0, 1, "mV")
-        } else if fs < 10.0 {
-            (1.0, 3, "V")
-        } else if fs < 100.0 {
-            (1.0, 2, "V")
-        } else {
-            (1.0, 1, "V")
-        };
-        if ol { Val::ol(dec, unit) } else { Val::new(amps * rp * k, dec, unit) }
-    }
-
-    /// FETC:BURD?: the burden voltage (V) of a reading of a current function
-    /// (DC signed, AC / AC+DC the RMS) with the R_path of its shunt; None
-    /// outside the A functions, in the power meter or over range. AUTO
-    /// coupling: the total RMS (AC+DC) as in AC+DC, not the part shown
-    /// (that is what drops across the shunt; a mixed signal's shown part
-    /// understated it), over range by the total; `auto_total_si` belongs
-    /// to the latest reading, which `r` is (app.rs `last_raw`).
-    #[inline(never)] // .cold (link-native.x): SCPI only
-    pub fn burden_of(&self, r: &Reading) -> Option<f32> {
-        let u = sentinel::shunt_of(r.mode).filter(|_| r.power.is_none() && !r.main.ol)?;
-        let i = if r.cpl_auto {
-            let t = self.auto_total_si;
-            if t > sentinel::current_fs(u, r.range.max(0) as u8) * self.over() {
-                return None;
-            }
-            t
-        } else {
-            r.si
-        };
-        Some(i * self.pw.r_path[u as usize])
-    }
-
-    fn poll_ohm(&mut self, clk: &mut Clock, now: u64) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        if self.r22_drop_one() {
-            return None;
-        }
-        // Autorange r0..r6, r1..r6 with the "ON" variant (`ohm_auto_floor`).
-        let r = self.range.clamp(0, 6) as usize;
-        let r22 = hy::read1(0x22);
-        let steady = self.steady_osr();
-        let slow = r22 == steady && !self.avg_skip;
-        self.avg_skip = false;
-        // LIVE?: a passive Rx never gives a negative code; a source of the
-        // other polarity does (0.24 % of full scale: far above the noise).
-        self.live = ad1 < -LIVE_CODE;
-        let g = ohm_row_gain(r, cal(0x124 + 4 * r as u32, 1.0), cal(0x128, 1.0), cal(0x24, 1.0), cal(0x28, 1.0)) * OHM_RREF[r] / 0.9 / AD1_DIV;
-        let k0 = cal(0x144, 0.0);
-        let lim = self.factor() * OHM_DEC[r];
-        let ov = self.over();
-        // Vet this conversion (OHM_VET_*) on its raw value, before the
-        // average: a provisional one starts the average over.
-        let raw = ad1.unsigned_abs() as i32;
-        let kraw = (raw as f32 * g - k0).max(0.0);
-        let x = if kraw / lim > ov { f32::INFINITY } else { kraw };
-        let p = core::mem::replace(&mut self.ohm_prev, x);
-        if (x.is_infinite() && p.is_infinite()) || (x - p).abs() <= OHM_VET_REL * p.abs() + OHM_VET_CNT * lim / 60000.0 {
-            self.ohm_ok = true;
-            self.ohm_agreed = true;
-        } else if now >= self.ohm_t0 + OHM_VET_MAX_MS {
-            self.ohm_ok = true;
-        }
-        let prov = !self.ohm_ok;
-        let (code, ext) = if prov {
-            self.avg.reset();
-            (raw as f32, false)
-        } else {
-            self.avg_code(raw, slow)
-        };
-        // Below 0 only by the offset k0 at most (`raw` is unsigned), a few
-        // tens of mohm: shown with `ohm_neg`, else clamped as the stock.
-        // The range logic below works on the clamped value.
-        let kneg = code * g - k0;
-        let kohm = kneg.max(0.0);
-        let ol = kohm / lim > ov;
-        if ol {
-            if r22 != 0x13 {
-                hy::write(0x22, &[0x13]);
-                self.r22_dropping();
-            }
-        } else if r22 != steady && !(r22 == OSR_EARLY && self.r22_early()) {
-            // Within R22_DROP_WIN_MS of the row write the in-range OSR is
-            // OSR_EARLY (two dropped conversions of 100 ms, not of 400 ms at
-            // MED / SLOW); the steady one after it (R22_LATE).
-            let steady = if self.r22_early() { OSR_EARLY } else { steady };
-            hy::write(0x22, &[steady]);
-            self.deadline = now + 150;
-            self.avg_skip = true;
-            self.r22_dropping();
-        }
-        if !self.manual {
-            let q = ov * lim / (kohm + 1e-5);
-            // OL on a row a step down reached (OHM_BAND): the next
-            // conversion confirms it (until then it is grey, as any first
-            // one), then back to the range it came from, held there.
-            let back = (self.ohm_down_r > r as i8).then_some((self.ohm_down_r, self.ohm_down_k));
-            let held = self.ohm_blk_r == r as i8 && kohm * OHM_BAND >= self.ohm_blk_k && kohm <= self.ohm_blk_k * OHM_BAND;
-            if q < 1.0 {
-                if let Some((to, k)) = back {
-                    if self.ohm_ok {
-                        self.ohm_settled = false;
-                        self.set(clk, 10, to, 150);
-                        self.ohm_blk_r = to;
-                        self.ohm_blk_k = k;
-                        return None;
-                    }
-                } else if r < 6 {
-                    let to = if self.ohm_settled { 6 } else { r as i8 + 1 };
-                    self.ohm_settled = false;
-                    self.set(clk, 10, to, 150);
-                    return None;
-                }
-            } else if q > 10.0 * ov * ov && r as i8 > self.ohm_auto_floor() && !held {
-                // Down below 0.1 * lim / over, as V / A. The stock tests
-                // q > 10 (R < over * lim / 10), which is exactly the next lower
-                // range's up threshold: no hysteresis band at all. 600 -> 60
-                // ohm (not in the stock autorange) by the same rule: down
-                // below 58.25 ohm, up above 61.8 ohm (DM40C, over 1.03).
-                let step = if now < self.entry + OHM_SINGLE_MS {
-                    1
-                } else if q > 1e5 {
-                    5
-                } else if q > 1e4 {
-                    4
-                } else if q > 1e3 {
-                    3
-                } else if q > 100.0 {
-                    2
-                } else {
-                    1
-                };
-                self.ohm_settled = false;
-                self.set(clk, 10, (r as i8 - step).max(self.ohm_auto_floor()), 150);
-                self.ohm_down_r = r as i8;
-                self.ohm_down_k = kohm;
-                return None;
-            } else {
-                // In range (or held, OHM_BAND). The first such conversion
-                // is the vet's reference (grey), no longer a 150 ms wait
-                // (the vet needs the next conversion anyway).
-                self.ohm_settled = true;
-                self.ohm_down_r = -1;
-            }
-        }
-        let kohm = if self.ohm_neg { kneg } else { kohm };
-        // Ohm null: the leads' resistance off (after the range logic, which
-        // works on what the jack sees); below 0 only as `ohm_neg` allows.
-        let kohm = if self.ohm_null > 0.0 {
-            let k = kohm - self.ohm_null * 1e-3;
-            if self.ohm_neg { k } else { k.max(0.0) }
-        } else {
-            kohm
-        };
-        // Stock formats (r < 2: x1000 ohm, fmt r + 1): r0 60.000 ohm.
-        let (v, dec, unit) = match r {
-            0 | 1 => (kohm * 1000.0, 3 - r as u8, "\u{3a9}"),
-            2..=4 => (kohm, 6 - r as u8, "k\u{3a9}"),
-            _ => (kohm * 1e-3, 9 - r as u8, "M\u{3a9}"),
-        };
-        let val = if ol { Val::ol(dec, unit) } else { Val::new(v, dec, unit).with_ext(ext) };
-        let mut rd = self.reading(val, kohm * 1e3);
-        // Provisional: drawn grey; the sentinel / watchdog still see it
-        // (`prov_side`, as AUTO's G7), only the output is provisional.
-        rd.prov = prov;
-        self.prov_side = prov;
-        Some(rd)
-    }
-
-    /// Ohm r7, the experimental 600 Mohm (`OHM600`): one phase step per AD1
-    /// result, a reading when both phases are in (~2 s at skip 2, keep 3).
-    fn poll_ohm600(&mut self, clk: &mut Clock) -> Option<Reading> {
-        if !self.manual {
-            // Not in the autorange (whatever released the manual range).
-            self.set(clk, 10, OHM_AUTO_TOP, 150);
-            return None;
-        }
-        let code = self.ad1()?;
-        let mut done = None;
-        if let Some(r32) = self.o6.step(code, &mut done) {
-            // OP1's input for the next phase, the conversion restarted.
-            let r23 = OHM600_ROW[3];
-            hy::write(0x23, &[r23 & !0x80]);
-            hy::write(0x32, &[r32]);
-            hy::write(0x23, &[r23]);
-        }
-        let (a, b) = done?;
-        self.o6.learn(a, b);
-        // LIVE?: the jack below COM, or driven above OP3's side of Rref.
-        self.live = a < -LIVE_CODE || b - a < -LIVE_CODE;
-        // Final from the first reading on: each one is already the median of
-        // 3 results per phase after the switch transient (device 2026-10-28:
-        // the first 5.568 Mohm, then 5.569 .. 5.571), and a provisional one
-        // never reaches SCPI (a mains-noisy input restarting the average
-        // would have kept it so).
-        let (val, si, prov) = match self.o6.kohm(a, b, self.over()) {
-            Some(k) => {
-                let v = self.o6.average(k);
-                let dec = self.o6.decimals(v * 1e-3);
-                let ext = self.o6.ext(dec);
-                (Val::new(v * 1e-3, dec, "M\u{3a9}").with_ext(ext), v * 1e3, false)
-            }
-            None => {
-                self.o6.hn = 0;
-                (Val::ol(1, "M\u{3a9}"), 2.0 * OHM600_FS * 1e3, false)
-            }
-        };
-        Some(self.ohm600_reading(val, si, prov))
-    }
-
-    /// DBG:OHM6 (Some: set the fields that are numbers) / DBG:OHM6?.
-    /// Firmware only (the host tests that include dmm.rs have no scpi).
-    #[cfg(target_os = "none")]
-    #[inline(never)] // .cold (link-native.x): one SCPI command
-    #[cfg_attr(not(feature = "dbg-ohm6"), allow(dead_code))]
-    pub fn ohm600_dbg(&mut self, set: Option<[f32; 5]>, out: &mut crate::scpi::Scpi) {
-        let o = &mut self.o6;
-        if let Some(v) = set {
-            if v[0] > 0.5 && v[0] < 2.0 {
-                o.gain = v[0];
-            }
-            if v[1].is_finite() {
-                o.off = v[1] * 1e-6;
-            }
-            if v[2] >= 0.0 && v[2] <= 8.0 {
-                o.skip = v[2] as u8;
-            }
-            if v[3] >= 1.0 && v[3] <= 8.0 {
-                o.keep = v[3] as u8;
-            }
-            // A leak value freezes the learning; a negative one restarts it.
-            if v[4] < 0.0 {
-                o.learn_on = true;
-                o.leak = 0.0;
-                o.leak_n = 0;
-            } else if v[4].is_finite() {
-                o.leak = v[4] * 1e-9;
-                o.leak_n = 1;
-                o.learn_on = false;
-            }
-            // The phase under way starts over (OP1's input stays), the
-            // average too.
-            o.n = 0;
-            o.hn = 0;
-            return;
-        }
-        let (a, b) = o.last;
-        for (i, x) in [o.gain, o.off * 1e6, o.skip as f32, o.keep as f32, o.leak * 1e9, a as f32 * OHM600_V, b as f32 * OHM600_V].into_iter().enumerate() {
-            if i > 0 {
-                out.put_bytes(b",");
-            }
-            out.put_f32(x);
-        }
-    }
-
-    fn ohm600_reading(&mut self, val: Val, si: f32, prov: bool) -> Reading {
-        let mut rd = self.reading(val, si);
-        rd.prov = prov;
-        self.prov_side = prov;
-        rd
-    }
-
-    fn poll_cont(&mut self) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        self.osr(ad1, 0x206, 0x14);
-        // Negative results (a source, a diode the wrong way or a charged
-        // capacitor on the jacks) clamp to 0 as the stock (dmm_v2_6.h m+0x18:
-        // only its raw mode skips the clamp); emulator cross table.
-        let ohm = -(ad1 as f32) * cal(0x15C, 1.0) / 0.9 / (AD1_DIV / 1000.0) - cal(0x160, 0.0);
-        self.live = ohm < -LIVE_CONT_OHM;
-        let ohm = ohm.max(0.0);
-        let ol = ohm > 1000.0;
-        Some(self.reading(if ol { Val::ol(2, "\u{3a9}") } else { Val::new(ohm, 2, "\u{3a9}") }, ohm))
-    }
-
-    fn poll_diode(&mut self, now: u64) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        let g = cal(0x164, 1.0);
-        let mut v = ad1 as f32 * g * 1.25 * 10.0 / 0.9 / AD1_DIV - cal(0x168, 0.0);
-        self.live = v < -LIVE_DIODE_V;
-        if v < 0.0 {
-            v = 0.0;
-        }
-        ema(0.0012, 0.05, v, &mut self.f_diode);
-        let v = self.f_diode;
-        let ol = v / 3.0 > 1.04;
-        let class = if v < 0.022 {
-            0
-        } else if v < 0.45 {
-            1
-        } else if v < 0.75 {
-            2
-        } else if v < 1.5 {
-            3
-        } else {
-            4
-        };
-        if class != self.beep_class {
-            self.beep_class = class;
-            self.beep_e = 0;
-            self.beep_n = 0;
-            self.beep_next = now;
-        } else {
-            self.beep_n = self.beep_n.saturating_add(1);
-        }
-        let mut rd = self.reading(if ol { Val::ol(4, "V") } else { Val::new(v, 4, "V") }, v);
-        // Aux "ohm" readout (stock m+0xdc = V*gain/0.765, shown only below 1.04).
-        let k = v * g / 0.765;
-        rd.aux2 = Some(if k < 1.04 { Val::new(k * 1000.0, 1, "\u{3a9}") } else { Val::ol(1, "\u{3a9}") });
-        Some(rd)
-    }
-
-    /// The continuity / diode beeper sounds now (or would, at volume 0 % /
-    /// `mute`): 1 = a short (continuity's comparator, diode's continuous
-    /// tone below 22 mV), 2 = a diode pattern's on phase, 0 = silent (and
-    /// in every other function, while the source (DBG:SRC) or the power
-    /// meter has the row).
-    pub fn beeping(&self) -> u8 {
-        if !self.beep_on || self.pw.on || src::active() || self.suspended {
-            return 0;
-        }
-        match self.mode {
-            11 => 1,
-            12 if self.beep_class == 0 => 1,
-            12 => 2,
-            _ => 0,
-        }
-    }
-
-    /// Diode beep patterns through the HY3131 CMP pin buffer (R20 0xb4 / 0xb0).
-    fn diode_beep(&mut self, now: u64) {
-        if self.mode != 12 || now < self.beep_next || src::active() {
-            return;
-        }
-        let (on, step, max_e) = match self.beep_class {
-            0 => (true, 50, 0),
-            1 if self.beep_n <= 6 => (self.beep_e & 1 == 0, 50, 4),
-            2 if self.beep_n <= 6 => (self.beep_e & 1 == 0, 100, 2),
-            3 if self.beep_n <= 6 => (self.beep_e & 1 != 0, 25, 7),
-            _ => (false, 100, 0),
-        };
-        hy::write(0x20, &[if on { 0xB4 } else { 0xB0 }]);
-        self.beep_on = on;
-        if self.beep_e < max_e {
-            self.beep_e += 1;
-        }
-        self.beep_next = now + step;
-    }
-
-    /// Read the counter and restart it with `src` (the stock's blind read:
-    /// capacitance, AC+DC).
-    fn read_counters(&mut self, src: u8) -> (f32, f32) {
-        let mut b = [0u8; 9];
-        hy::read(0x15, &mut b);
-        self.diag_ctr = self.diag_ctr.saturating_add(1);
-        ctr_restart(src);
-        counter_vals(u24(&b[0..3]), u24(&b[3..6]), u24(&b[6..9]))
-    }
-
-    /// A counter check (`gate_check`) at most every FREQ_RECHECK_MS from
-    /// FREQ_CHECK_MS after the restart: None while the gate runs; at its end
-    /// or timeout the counts (f kHz, duty %, its SYSCLK ticks, the check:
-    /// `Gate::Done` = a whole gate) and a restart with `src`.
-    ///
-    /// `hf_t`: a gate still open at a check had no input edges since its
-    /// first 53.3 ms (any edge after the CTA overflow ends it), so nothing
-    /// above the AC bandwidth up to the check; a gate given up the same up
-    /// to its end. A whole gate's result holds from the gate's start only
-    /// (it may have ended long before the check).
-    #[inline(never)]
-    fn freq_gate(&mut self, now: u64, src: u8) -> Option<(f32, f32, u32, Gate)> {
-        if now < self.freq.next {
-            return None;
-        }
-        let mut b = [0u8; 9];
-        hy::read(0x15, &mut b);
-        let (ctc, ctb, cta) = (u24(&b[0..3]), u24(&b[3..6]), u24(&b[6..9]));
-        // CTA again: standing still = the counter stopped (a running CTA
-        // moves every 0.2 us; this read takes tens of us).
-        let mut a = [0u8; 3];
-        hy::read(0x1B, &mut a);
-        let el = (now as u32).wrapping_sub(self.freq.t0);
-        let g = gate_check(ctc, ctb, cta, u24(&a), el, self.freq.f_khz);
-        self.freq.hf_ok = true;
-        if g == Gate::Wait {
-            self.freq.hf_t = now as u32;
-            self.freq.next = now + FREQ_RECHECK_MS;
-            return None;
-        }
-        self.freq.hf_t = if g == Gate::Done { self.freq.t0 } else { now as u32 };
-        self.diag_ctr = self.diag_ctr.saturating_add(1);
-        ctr_restart(src);
-        self.freq.t0 = now as u32;
-        self.freq.next = now + FREQ_CHECK_MS;
-        let (f, d) = counter_vals(ctc, ctb, cta);
-        Some((f, d, cta.wrapping_add(0x40000) & 0xFF_FFFF, g))
-    }
-
-    /// The first counter access after a row write (`Freq::fresh`): the gate
-    /// so far spans the switch and the settle, so it is only restarted
-    /// (with `src`); the first result is the gate from now, 350 ms later.
-    /// True = it did (no result this time).
-    fn freq_restart_fresh(&mut self, now: u64, src: u8) -> bool {
-        if !self.freq.fresh {
-            return false;
-        }
-        self.freq.fresh = false;
-        ctr_restart(src);
-        self.freq.t0 = now as u32;
-        self.freq.next = now + FREQ_CHECK_MS;
-        true
-    }
-
-    fn freq_range(&mut self) {
-        self.freq.range = freq_range_for(self.freq.f_khz, self.factor() * self.over(), self.freq.range);
-    }
-
-    /// AC V with the DC? alternation, after a harvest: a V-tap window just
-    /// ended -> the DC? condition; then AD1 to the next window's input with
-    /// the hold off, back on ~3 ms later (`pkh_due`: one 1.6 ms conversion
-    /// of mixed inputs passes unheld).
-    fn dc_hint_window(&mut self, now: u64) {
-        if let Some((mn, mx)) = self.sent.pk_v.take() {
-            // The V tap of AC V r0 / r1 is DC V r1's (K 100), r2 / r3 their
-            // own; AD1<23:5> at IG 3.6 against 1.25 V.
-            let r = self.range.clamp(0, 3) as usize;
-            let k = K_ACV[r.max(1)];
-            let vdc = (mn as f32 + mx as f32) * 0.5 * 32.0 * 1.25 / (3.6 * AD1_DIV) * k;
-            let fs = (self.factor() * DEC4[r]).min(1000.0);
-            // (not with a counter frequency above the AC bandwidth: the AC
-            // reading then misses the AC part, sentinel V_HF_KHZ)
-            let on = vdc.abs() > sentinel::DC_HINT_V.max(0.02 * fs)
-                && self.f_ac < sentinel::DC_HINT_AC * vdc.abs()
-                && !(self.freq.f_khz > sentinel::V_HF_KHZ);
-            self.sent.dc_hint(now, on);
-        }
-        hy::write(0x29, &[self.r29 & !sentinel::R29_ENPKH]);
-        hy::write(0x24, &[if self.sent.alt_v { sentinel::R24_SENSE_PB5 } else { sentinel::R24_PB1_PB3 }]);
-        self.pkh_due = now + 3;
-    }
-
-    /// The first poll past the settle of a new row: the sentinel counts
-    /// samples from sentinel::BLANK_SETTLED_MS on (Sentinel::rearm), and
-    /// the peak hold (on since the row went out, so it holds the switch:
-    /// relays, the converter's first results, the front end settling) is
-    /// cleared. AC+DC: called at sentinel::BLANK_ROW_MS instead (`poll`),
-    /// only the peak hold restarts; the comparator is sampled through the
-    /// phase settles and the hold spans them, so A-JACK / V-JACK? do not
-    /// lapse over a phase (their clear times are 1 s / 0.5 s).
-    fn sent_rearm(&mut self, now: u64) {
-        self.sent_arm = false;
-        if !self.acdc {
-            self.sent.rearm(now);
-        }
-        if (matches!(self.sent.kind, Kind::PeakA | Kind::PeakV | Kind::Ad2A) || self.sent.neg) && !self.pw.on {
-            self.pkh_due = 0;
-            self.pk_t = now;
-            hy::write(0x29, &[self.r29 & !sentinel::R29_ENPKH]);
-            hy::write(0x29, &[self.r29]);
-        }
-    }
-
-    /// A-jack protection (doc 4.8, sentinel::aprot_trips), per poll in the
-    /// DC V / mV / ohm / temperature functions: the probe goes in with the
-    /// first comparator hit window (a row rewrite, AD1 last); every WIN_MS
-    /// its AD2 peak gives the A-jack current. Over the limit -> PE0 = 1 (the
-    /// 10 mohm shunt) at once and the latch (red A-PROT); latched, it ends
-    /// when the user acted and the current stayed below APROT_GONE_A for
-    /// APROT_GONE_MS. Without hits and without the latch the probe leaves.
-    fn aprot_poll(&mut self, clk: &mut Clock, now: u64) {
-        let run = self.sent.run_since();
-        // DC mV's V_GATE (`v_side`, from its AD1 results): the probe holds AD1
-        // off, so it goes in only once the gate has a verdict of this run
-        // (DC mV's A-PROT trip needs one anyway), and that verdict stands
-        // while the probe runs.
-        let mv = self.mode == 3;
-        if self.probe && mv {
-            self.sent.v_side_hold(now);
-        }
-        if !self.probe {
-            // (on a run the comparator saw: one of the negative leg alone
-            // keeps AD2 on PB1, sentinel `cmp_run`)
-            if self.sent.cmp_run().is_some() && self.sent.kind == Kind::CmpA && self.probe_ok() && (!mv || self.sent.v_free()) {
-                self.probe = true;
-                self.probe_rewrite(clk, 120);
-            }
-            return;
-        }
-        if self.aprot.is_none() && run.is_none() && !matches!(self.sent.alert, Alert::AJack) {
-            self.probe = false;
-            self.probe_rewrite(clk, 120);
-            return;
-        }
-        // The row was just written: AD2 restarts (its first results, and a
-        // hold the rewrite did not clear, are not the A-jack current: device
-        // d8e249d latched A-PROT with the A jack open, 15 mA after it, on
-        // the first window's peak). Clear the hold once it settled; the
-        // first window counts from there.
-        if self.probe_settle {
-            if now.saturating_sub(self.pk_t) >= sentinel::PROBE_SETTLE_MS {
-                self.probe_settle = false;
-                self.pk_t = now;
-                hy::write(0x29, &[self.r29 & !sentinel::R29_ENPKH]);
-                hy::write(0x29, &[self.r29]);
-            }
-            return;
-        }
-        if now.saturating_sub(self.pk_t) < sentinel::WIN_MS {
-            return;
-        }
-        self.pk_t = now;
-        let mut b = [0u8; 6];
-        hy::read(0x0E, &mut b);
-        hy::write(0x29, &[self.r29 & !sentinel::R29_ENPKH]);
-        hy::write(0x29, &[self.r29]);
-        if self.jack_mode() {
-            // the jack check's row (ohm / resistive temperature): no A-PROT;
-            // the 6 / 60 Mohm rows' line (sentinel JACK_OWN_V)
-            let line = if self.mode == 10 && self.range >= 5 { sentinel::JACK_OWN_V } else { f32::NEG_INFINITY };
-            self.sent.jack_result(now, true, hy::s24(&b[0..3]), hy::s24(&b[3..6]), line);
-            return;
-        }
-        let amps = sentinel::probe_amps(hy::s24(&b[0..3]), hy::s24(&b[3..6]));
-        self.sent.probe_a = amps;
-        let (skip, g) = sentinel::probe_glitch(self.probe_glitch, amps);
-        self.probe_glitch = g;
-        if skip {
-            return;
-        }
-        match &mut self.aprot {
-            Some(a) => {
-                if amps >= sentinel::APROT_GONE_A {
-                    a.low_since = None;
-                } else if a.ack && now.saturating_sub(*a.low_since.get_or_insert(now)) >= sentinel::APROT_GONE_MS {
-                    self.aprot = None;
-                    self.sent.set_aprot(now, false);
-                    self.probe = false;
-                    self.probe_rewrite(clk, 250);
-                }
-            }
-            // Only while the comparator still sees the current: a real one
-            // through the 47.5 ohm chain is far above its window (5 mA =
-            // 0.24 V at PB1), so a probe reading without hits is not one.
-            // DC mV: not while its own V side says driven or has not said
-            // free since the run began (V_GATE: a 66 kHz signal on V-COM put
-            // the probe on PB2 over APROT_NOW_A with the A jack empty).
-            None if run.is_some() => {
-                let hot = run.map_or(0, |t| now.saturating_sub(t));
-                if sentinel::aprot_trips(amps, hot) && self.sent.v_free() {
-                    relay_pe(0);
-                    self.aprot = Some(AProt { ack: false, low_since: None });
-                    self.sent.aprot_ms = hot.min(u32::MAX as u64) as u32;
-                    self.sent.set_aprot(now, true);
-                }
-            }
-            None => {}
-        }
-    }
-
-    /// The probe goes in / out (`aprot_poll`): the same function, range and
-    /// comparator node (PB1), only OP2 / AD2 change, so the sentinel's
-    /// switch blank (sentinel::BLANK_ROW_MS / BLANK_SETTLED_MS) does not
-    /// apply: it would add ~0.2 s to A-JACK / A-PROT at every probe entry.
-    fn probe_rewrite(&mut self, clk: &mut Clock, settle: u64) {
-        self.write_config(clk);
-        let now = clk.now_ms();
-        self.deadline = now + settle;
-        self.sent.unblank(now);
-        self.sent_arm = false;
-    }
-
-    /// The function can carry the A-jack probe: DC V / mV, not AC+DC (its
-    /// phases rewrite the row), not during the fuse check. Not ohm /
-    /// temperature (device 22c85ba, A jack open): there the probe follows
-    /// the V input, ~0.34 A per volt on V-COM (5 V DC read 1.7 A, 10 V 3.1 A,
-    /// the 0..9.6 V square up to 37 A) and latched A-PROT; those rows keep
-    /// the comparator's A-JACK only (doc 4.8).
-    /// Also the ohm / resistive temperature rows, which carry the jack
-    /// check's row in its place (`jack_mode`; never A-PROT there).
-    fn probe_ok(&self) -> bool {
-        // (not 600 Mohm: its phases toggle ENAD1, and AD1 stays off with
-        // the probe's / jack check's AD2 on, sentinel `ad2_with_ad1`)
-        (matches!(self.mode, 1 | 3) || self.jack_mode()) && !self.acdc && self.fuse_job.is_none() && !is_ohm600(self.mode, self.range)
-    }
-
-    /// V_GATE (AC mV), per result: `dc` = |LPF|, `ac` = sqrt(2) x RMS (mV).
-    /// Driven (a source on V-COM, not the open V jack of an A-jack current):
-    /// - the node's peak estimate dc + ac far beyond the range (MV_DRV_K);
-    /// - a DC level on the node above MV_DC_DRV_MV (the row is DC-coupled;
-    ///   the 0 / 9.5 V square at 66 kHz, clipped by the mV input: 0.51 V,
-    ///   under 1.5 x 600 mV, with an RMS of ~30 mV; device 2026-10-26);
-    /// - plain AC mV: the frequency counter above sentinel::V_HF_KHZ; a
-    ///   "free" verdict is dated where the counter's evidence ends
-    ///   (`Freq::hf_t`: a whole gate's start, or the last check that found
-    ///   the gate open; none yet in this row: no verdict), so a signal that
-    ///   starts within a run is judged by counts taken after it (emulator
-    ///   acmv-hf60). Since the reciprocal gate (#43) an open input's gate
-    ///   runs 2.2 s; its result alone put A-JACK at ~2.8 s after DC V ->
-    ///   AC mV (switchtest real-ajack-pickup);
-    /// - AC+DC mV: its DC phase's last result over the range (`mv_dc_drv`;
-    ///   device 185c066: after a source went off the open input read OL and
-    ///   the AC phase's results "free" while PB1 hit, a false A-JACK).
-    ///
-    /// A one-sided level on PB1 above sentinel::PK_DC_THR and above the
-    /// node's |LPF| (the AD1 hold of this result) = the level sits on PB1,
-    /// not on the V input: a current in A, "free" whatever the above say
-    /// (device 2026-10-26, 20 mA in A, V open: the readout OL, ~50 kHz on
-    /// the open input, no A-JACK; DC mV read +139 mV there). The V-COM
-    /// cases measured put less there (66 kHz: ~28 mV against an LPF of
-    /// 0.51 V; ~5-15 V DC: -89 mV, the node clamped). An A-JACK on this
-    /// verdict is badge only (`soft`). `ac` NaN: a result over the
-    /// converter range, which gives only that verdict.
-    #[inline(never)] // .cold (link-native.x): per AC mV result
-    fn mv_vside(&mut self, now: u64, dc: f32, ac: f32) {
-        let pb1 = sentinel::pk_level(self.sent.pk.0, self.sent.pk.1);
-        let ovr = pb1 > sentinel::PK_DC_THR && pb1 as f32 > dc * sentinel::PK_CODES_PER_MV;
-        // (an A-JACK on this evidence: badge only, no danger alarm: `soft`)
-        self.sent.soft = ovr;
-        if ovr {
-            self.sent.v_side(now, false);
-            return;
-        }
-        if ac.is_nan() {
-            return;
-        }
-        let lim = self.factor() * if self.range > 0 { 100.0 } else { 10.0 };
-        let drv = dc + ac > sentinel::MV_DRV_K * lim
-            || dc > sentinel::MV_DC_DRV_MV
-            || (self.acdc && self.mv_dc_drv)
-            || (!self.acdc && self.freq.f_khz > sentinel::V_HF_KHZ);
-        if drv || self.acdc {
-            self.sent.v_side(now, drv);
-        } else if self.freq.hf_ok {
-            // (dated where the counter's evidence ends: `Freq::hf_t`)
-            let t = now.saturating_sub((now as u32).wrapping_sub(self.freq.hf_t) as u64);
-            self.sent.v_side_at(now, t, false);
-        }
-    }
-
-    /// The probe's row is the jack check's (sentinel `jack_row`): ohm and
-    /// the resistive temperature sensors.
-    fn jack_mode(&self) -> bool {
-        self.mode == 10 || (self.mode == 15 && self.t_sensor != 0)
-    }
-
-    /// Continuity's jack check (sentinel JACK CHECK), per poll while the
-    /// AD2 sentinel's window is due: AD2 is switched to OP1O - PB3 at IG 0.5
-    /// (R25 / R27; AD2 stays on, AD1 untouched), the hold cleared
-    /// PROBE_SETTLE_MS later, read one WIN_MS after that, then AD2 goes back
-    /// to PB1 and its hold is cleared PROBE_SETTLE_MS later. True = the
-    /// window belongs to the check (no PB1 sample).
-    #[inline(never)] // .cold (link-native.x): only while PB1 hits (a fault)
-    fn cont_jack(&mut self, now: u64) -> bool {
-        if self.jwin == 0 {
-            self.r25 = hy::read1(0x25);
-            hy::write(0x25, &[self.r25 & sentinel::JACK_R25_MASK]);
-            hy::write(0x27, &[sentinel::R27_OP1O_PB3]);
-            self.jwin = 1;
-            self.pk_t = now;
-            return true;
-        }
-        let dt = now.saturating_sub(self.pk_t);
-        match self.jwin {
-            1 | 3 if dt >= sentinel::PROBE_SETTLE_MS => {
-                hy::write(0x29, &[self.r29 & !sentinel::R29_ENPKH]);
-                hy::write(0x29, &[self.r29]);
-                self.pk_t = now;
-                self.jwin = if self.jwin == 1 { 2 } else { 0 };
-            }
-            2 if dt >= sentinel::WIN_MS => {
-                let mut b = [0u8; 6];
-                hy::read(0x0E, &mut b);
-                hy::write(0x25, &[self.r25]);
-                hy::write(0x27, &[sentinel::R27_OP2O_PB3]);
-                self.sent.jack_result(now, false, hy::s24(&b[0..3]), hy::s24(&b[3..6]), f32::NEG_INFINITY);
-                self.pk_t = now;
-                self.jwin = 3;
-            }
-            _ => {}
-        }
-        true
-    }
-
-    /// The peak-hold sentinel is harvested in `poll` (no AC result carries
-    /// it): frequency (AD1 peak) and the AD2 kinds.
-    fn peak_in_poll(&self) -> bool {
-        self.sent.kind == Kind::Ad2A || (self.sent.kind == Kind::PeakA && self.mode == 14)
-    }
-
-    /// AC+DC: R20 for the frequency counter restart of a DC phase - the
-    /// comparator stays on the sentinel's node (PB1 / SENSE; the counter
-    /// then counts that node, AC+DC shows no frequency), else the stock's
-    /// PB4 (0xF0).
-    fn acdc_src(&self) -> u8 {
-        match self.sent.kind {
-            Kind::CmpA => sentinel::R20_PB1,
-            Kind::CmpV => sentinel::R20_SENSE,
-            _ => 0xF0,
-        }
-    }
-
-    /// FUN_08013450 as the secondary readout in V/A modes, every 350 ms.
-    /// Outside AC+DC it waits for the gate's end as the Hz function
-    /// (`freq_gate`): low frequencies read too; a gate given up reads 0 Hz.
-    /// AC+DC keeps the stock's blind 350 ms read and restart (its phases
-    /// change the counter's source).
-    fn freq_secondary(&mut self, now: u64, src: u8) {
-        if self.freq_restart_fresh(now, src) || now < self.freq.next {
-            return;
-        }
-        let (f, d) = if self.acdc {
-            self.freq.next = now + FREQ_CHECK_MS;
-            self.read_counters(src)
-        } else {
-            match self.freq_gate(now, src) {
-                None => return,
-                Some((f, d, _, Gate::Done)) => (f, d),
-                Some(_) => (0.0, 0.0),
-            }
-        };
-        self.freq.f_khz = f;
-        self.freq.duty = d;
-        self.freq_range();
-    }
-
-    /// Frequency / duty readouts. `aux`: the secondary format of V/A modes.
-    fn freq_vals(&self, aux: bool) -> (Val, Val) {
-        (freq_val(self.freq.f_khz, self.freq.range, aux), Val::new(self.freq.duty, 1, "%"))
-    }
-
-    fn poll_freq_mode(&mut self, now: u64) -> Option<Reading> {
-        if self.freq_restart_fresh(now, 0x08) {
-            // The first gate is source 1's (0x08): source 0 (0xf0) counted
-            // nothing in its first gates after every Hz entry on the device
-            // (d2aff22; 40728b8's clean first readings at 1.37 s were source
-            // 1's too). The sources start over.
-            self.freq.src_alt = true;
-            self.freq.restart_sources();
-            return None;
-        }
-        // The counter's gate ran with the source selected last time; at its
-        // end (or timeout) restart it with the other one (0xf0 comparator /
-        // 0x08 ENCNTI).
-        let i = self.freq.src_alt as usize;
-        let next_src = if self.freq.src_alt { 0xF0 } else { 0x08 };
-        let (f, d, n, g) = self.freq_gate(now, next_src)?;
-        self.freq.src_alt = !self.freq.src_alt;
-        match self.freq.take(i, f, d, n, g) {
-            // Nothing valid yet: no reading (the display keeps "--", READ?
-            // and the statistics wait).
-            FreqPick::None => return None,
-            FreqPick::NoSignal => {
-                self.freq.f_khz = 0.0;
-                self.freq.duty = 0.0;
-                self.freq.n = 0;
-            }
-            FreqPick::Src(best) => {
-                self.freq.f_khz = self.freq.last[best];
-                self.freq.duty = self.freq.lastd[best];
-                self.freq.n = self.freq.lastn[best];
-            }
-        }
-        if !self.manual {
-            self.freq_range();
-        }
-        let r = self.freq.range as usize;
-        let fs = FREQ_DEC[r] * self.factor();
-        let ol = self.freq.f_khz / fs > self.over();
-        let (fv, dv) = self.freq_vals(false);
-        let fv = fv.with_ext(freq_ext(fv.v, fv.dec, self.freq.n));
-        let mut rd = self.reading(if ol { Val::ol(fv.dec, fv.unit) } else { fv }, self.freq.f_khz * 1e3);
-        rd.range = r as i8;
-        rd.aux2 = Some(dv);
-        rd.prov = self.freq.prov;
-        Some(rd)
-    }
-
-    fn poll_temp(&mut self, now: u64) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        match self.t_phase {
-            0 => {
-                self.t_code_a = ad1;
-                hy::write(0x33, &[0xAE]);
-                self.t_phase = 1;
-                self.deadline = now + 700;
-                None
-            }
-            1 => {
-                // User offset of the thermocouple sensor on the cold junction:
-                // T = Tcj - 26 + T_tc(Vtc), so it shifts T by the same amount
-                // and also corrects the CJ readout (community: the internal
-                // sensor itself reads 3.6..6 C low on early units).
-                self.t_cj = (self.t_code_a - ad1) as f32 / 640_000.0 * 314.15 - 289.15 + cal(0x194, 0.0) + self.t_offs(0);
-                self.t_cj_at = now.max(1);
-                hy::write(0x33, &[0xAC]);
-                self.t_phase = 2;
-                self.deadline = now + 800;
-                None
-            }
-            _ => {
-                let vtc = ad1 as f32 * cal(0x24, 1.0) * 1.25 / 0.9 * 100.0 / AD1_DIV - cal(0x2C, 0.0);
-                let mut i = 1;
-                while i < 14 && TC_K_MV[i + 1] < vtc {
-                    i += 1;
-                }
-                let t_tc = (i as f32 - 2.0 + (vtc - TC_K_MV[i]) / (TC_K_MV[i + 1] - TC_K_MV[i])) * 100.0;
-                let t = self.t_cj - 26.0 + t_tc;
-                self.sent.v_side(now, vtc.abs() > sentinel::T_VDRV_MV);
-                hy::write(0x33, &[0xAF]);
-                self.t_phase = 0;
-                self.deadline = now + 700;
-                let ol = !(-40.0..=1000.0).contains(&t);
-                // One unit everywhere (owner: no second deg F readout).
-                let (td, u) = self.t_disp(t);
-                let mut rd = self.reading(if ol { Val::ol(1, u) } else { Val::new(td, 1, u) }, td);
-                rd.aux1 = Some(Val::new(self.t_disp(self.t_cj).0, 1, u));
-                Some(rd)
-            }
-        }
-    }
-
-    /// Resistive temperature sensor on the ohm path (see the T_NAMES notes).
-    fn poll_rtd(&mut self, clk: &mut Clock, now: u64) -> Option<Reading> {
-        let ad1 = self.ad1()?;
-        let r = self.range.clamp(1, 6) as usize;
-        let ohm = ((ad1.unsigned_abs() as f32) * cal(0x124 + 4 * r as u32, 1.0) * OHM_RREF[r] / 0.9 / AD1_DIV
-            - cal(0x144, 0.0))
-            * 1e3;
-        self.t_res = ohm;
-        // V_GATE (sentinel.rs): the ohm path's LIVE? sign says V-COM is driven.
-        self.sent.v_side(now, ad1 < -LIVE_CODE);
-        let lim = self.factor() * OHM_DEC[r] * 1e3;
-        let (r0, beta) = self.t_params();
-        if self.t_sensor >= 3 {
-            // NTC range policy: up at 95 % of full scale (before OL at 103 %),
-            // down below 8.5 % (= 85 % of the lower range), two readings in a
-            // row; r2..r6. Every candidate range keeps the sensor power far
-            // below 0.1 mW, so the choice is about resolution (t_excitation).
-            let to = if ohm > 0.95 * lim && r < 6 {
-                r + 1
-            } else if ohm < 0.085 * lim && r > 2 {
-                r - 1
-            } else {
-                r
-            };
-            if to != r {
-                self.t_votes += 1;
-                if self.t_votes >= 2 {
-                    self.t_votes = 0;
-                    self.range = to as i8;
-                    self.write_config(clk);
-                    self.deadline = now + 300;
-                    return None;
-                }
-            } else {
-                self.t_votes = 0;
-            }
-        }
-        let t = if ohm > self.over() * lim {
-            None
-        } else if self.t_sensor <= 2 {
-            pt_temp(ohm / r0)
-        } else {
-            ntc_temp(ohm, r0, beta)
-        };
-        let t = t.map(|t| t + self.t_offs(self.t_sensor));
-        if let Some(t) = t {
-            if self.t_phase == 0 {
-                self.t_phase = 1;
-                self.t_ema = t;
-            } else {
-                ema(0.5, 0.3, t, &mut self.t_ema);
-            }
-        } else {
-            self.t_phase = 0;
-        }
-        let (tv, c) = self.t_disp(self.t_ema);
-        let mut rd = self.reading(if t.is_some() { Val::new(tv, 2, c) } else { Val::ol(2, c) }, tv);
-        rd.aux1 = Some(if ohm > self.over() * lim {
-            Val::ol(2, "\u{3a9}")
-        } else if ohm < 1e3 {
-            Val::new(ohm, 2, "\u{3a9}")
-        } else if ohm < 1e6 {
-            Val::new(ohm * 1e-3, 3, "k\u{3a9}")
-        } else {
-            Val::new(ohm * 1e-6, 3, "M\u{3a9}")
-        });
-        Some(rd)
-    }
-
-    fn cap_val(&self, c_uf: f32, ol: bool) -> Reading {
-        let r = self.cap_disp.unwrap_or(self.range) as usize;
-        let (v, dec, unit) = match r {
-            // The 60 nF range (CAP_R_MIN): 3 decimals below 6 nF, as r0.
-            1 if c_uf < 0.006 && !ol => (c_uf * 1000.0, 3, "nF"),
-            0..=2 => (c_uf * 1000.0, 3 - r as u8, "nF"),
-            // 6 / 60 mF in uF too (owner 2026-10-30: "1000 uF", not
-            // "1 mF"): 4700 uF on 6 mF, 47000 uF on 60 mF (10 uF steps).
-            3..=5 => (c_uf, 6 - r as u8, "\u{b5}F"),
-            _ => (c_uf, 0, "\u{b5}F"),
-        };
-        let dec = dec.min(3);
-        self.reading(if ol { Val::ol(dec, unit) } else { Val::new(v, dec, unit) }, c_uf * 1e-6)
-    }
-
-    /// A ramp range's reading: provisional (grey, no statistics) until the
-    /// range's first ramp result; before it `cap_c` is the last range's
-    /// (or 0: MIN 0.0 after every step onto 600 uF, emulator).
-    /// Write the ramp comparator's threshold class (1..3, R21).
-    fn cap_class_write(&mut self, class: u8) {
-        self.ramp.class = class;
-        // Comparator threshold by the REAL model byte (dmm_v2_6.h:164,326):
-        // an HY3131 analog setting, not a counts limit, so not COUNTS_MODEL.
-        let v = CAP_R21[class as usize - 1] - if self.model == 2 { 0 } else { 1 };
-        hy::write(0x21, &[v]);
-        // The comparator period from this class on (`cap_ctr`).
-        self.cap_ct_b = 0;
-        self.cap_ct_n = 0;
-        cap_ctr_restart();
-    }
-
-    /// The discharge before a ramp range: dashes, and the node voltage in
-    /// the aux row (`CAP_DIS_UNIT`; `CAP_CHG_UNIT` at the AD1 clamp). The node's scale is the ramp
-    /// row's (INFERRED: the discharge row's AD1 input is not traced).
-    fn cap_discharge_val(&self, v_mv: f32, now: u64) -> Reading {
-        let mut rd = if self.cap_dis_fin {
-            self.cap_ramp_val(self.cap_c, false)
-        } else {
-            let mut rd = if self.cap_cand > 0.0 { self.cap_ramp_val(self.cap_cand, false) } else { self.cap_dash() };
-            rd.prov = true;
-            rd
-        };
-        // At the AD1 clamp (the node above ~1.2 V, device 1bc12c03: 4.7 s
-        // from 3 V): ">1.2 V" (`ui::cap_discharge_label`).
-        let _ = now;
-        let chg = v_mv.abs() >= CAP_DIS_HI_MV;
-        let unit = if chg { CAP_CHG_UNIT } else { CAP_DIS_UNIT };
-        rd.aux2 = Some(Val::new(v_mv * 1e-3, 2, unit));
-        rd
-    }
-
-    /// The full-poll dV: the second largest of the last CAP_DVH polls' (a
-    /// turn only makes a poll's dV smaller; one noisy poll is not it).
-    fn cap_dv_ref(&self) -> f32 {
-        let n = (self.cap_dvh_n as usize).min(CAP_DVH);
-        let mut b = self.cap_dvh;
-        sort_f32(&mut b[..n]);
-        b[n.saturating_sub(2)]
-    }
-
-    /// A value from the 50 ms fit (`CapSeg`): final ones set the value (not
-    /// over the range, not far off a final one: the poll's rules step the
-    /// range or start again); before the first final the running ones are
-    /// the grey value (near the discharge's estimate, `CAP_DIS_AGREE`).
-    fn cap_seg_use(&mut self, c: f32, fin: bool, lim: f32, ov: f32) -> Option<Reading> {
-        if fin {
-            let off = !self.ramp.first && !self.cap_dis_fin && (c - self.cap_c).abs() > CAP_SWAP * self.cap_c;
-            if c / lim > ov || off {
-                return None;
-            }
-            self.cap_c = c;
-            self.cap_hops = 0;
-            self.cap_dis_fin = false;
-            self.cap_seg_ok = true;
-            if self.ramp.first {
-                self.ramp.first = false;
-                self.cap_last = self.range;
-                self.cap_dis_c = 0.0;
-                self.cap_dis_chg = false;
-            }
-            return Some(self.cap_ramp_val(c, false));
-        }
-        if !self.ramp.first || c / lim > ov {
-            return None;
-        }
-        if self.cap_dis_c > 0.0 && (c - self.cap_dis_c).abs() > CAP_DIS_AGREE * self.cap_dis_c {
-            return None;
-        }
-        self.cap_cand = c;
-        Some(self.cap_ramp_val(c, false))
-    }
-
-    /// The ramp's comparator frequency (kHz) from the counter, summed since
-    /// the row / class began (ENCTR is on in the ramp rows: CTB counts the
-    /// comparator periods, CTA the gate's 4.9 MHz ticks), restarted before
-    /// CTA wraps.
-    fn cap_ctr(&mut self) -> (f32, u32) {
-        let mut b = [0u8; 9];
-        hy::read(0x15, &mut b);
-        let (ctb, cta) = (u24(&b[3..6]), u24(&b[6..9]));
-        let (acc, restart, khz, tb) = cap_ctr_rate((self.cap_ct_b, self.cap_ct_n), ctb, cta);
-        if restart {
-            (self.cap_ct_b, self.cap_ct_n) = acc;
-            cap_ctr_restart();
-            self.diag_ctr = self.diag_ctr.saturating_add(1);
-        }
-        (khz, tb)
-    }
-
-    /// No value yet: dashes, provisional.
-    fn cap_dash(&self) -> Reading {
-        let mut rd = self.cap_val(f32::NAN, false);
-        rd.prov = true;
-        rd
-    }
-
-    fn cap_ramp_val(&self, c_uf: f32, ol: bool) -> Reading {
-        // An over-range in AUTO below 60 mF is a range step on its way
-        // (device 37304252: a final "OL" after the grey 505 uF on 600 uF):
-        // dashes; a final OL only on 60 mF or a manual range.
-        if ol && !self.manual && self.range < 7 {
-            return self.cap_dash();
-        }
-        let mut rd = self.cap_val(c_uf, ol);
-        rd.prov = self.ramp.first && !ol;
-        rd
-    }
-
-    /// The discharge's mode `m` on the discharge row (R31, index 0x11 of
-    /// CFG_F13_DISCHARGE).
-    fn cap_dis_set(&mut self, m: u8) {
-        let r31 = CFG_F13_DISCHARGE[0x11];
-        hy::write(0x31, &[if m == 1 { (r31 & 0xF0) | cap_disref() as u8 } else { r31 }]);
-        self.cap_dis_on = m;
-        // The slope estimate (mode 0 only) from a new anchor.
-        self.cap_dis_pv = 0.0;
-    }
-
-    fn cap_set_range(&mut self, clk: &mut Clock, r: i8) {
-        let now = clk.now_ms();
-        let ramp_on = self.range >= 5 && !self.ramp.discharging && self.cap_dbg[0].abs() < CAP_SHORT_MV;
-        self.range = r;
-        self.cap_pre = false;
-        self.cap_dis_on = 0;
-        if r >= 5 && ramp_on {
-            // From one ramp range to another with the node still near 0 V
-            // (~1 s of ramp on 600 uF leaves 4 mV on 1 mF): the ramp goes
-            // on at the new current, no second discharge (device: 0.5 s
-            // per step).
-            self.write_config(clk);
-            // The comparator counter from this row on (`cap_ctr`; the class
-            // write that restarts it comes with the next poll).
-            cap_ctr_restart();
-            self.ramp.prev_t = now;
-            self.ramp.prev_v = self.cap_dbg[0];
-            self.ramp.n = 0;
-            self.ramp.med_i = 0;
-            self.ramp.class = 0;
-            self.ramp.cmp = None;
-            self.ramp.first = true;
-            self.cap_row_new = true;
-            self.deadline = now + CAP_SEG_MS;
-        } else if r >= 5 {
-            // Discharge first, then start the ramp when |V| < 30 mV.
-            self.cap_dis_v0 = f32::NAN;
-            self.cap_dis_last = 0.0;
-            self.cap_pre_done = false;
-            self.cap_dis_low = 0;
-            self.cap_dis_chg = false;
-            self.cap_stall_t = 0;
-            self.cap_dis_res = false;
-            hy::quiesce();
-            hy::configure(&CFG_F13_DISCHARGE);
-            self.ramp.discharging = true;
-            self.ramp.n = 0;
-            self.ramp.med_i = 0;
-            self.ramp.class = 0;
-            self.ramp.cmp = None;
-            self.ramp.first = true;
-            // The first sample 255 ms after the row write, then every
-            // `cap_dis_ms` (a first sample at 50 ms ended the discharge at
-            // once: 1 mF with absorption hunted 600 uF <-> 6 mF, emulator).
-            self.deadline = now + 255;
-        } else {
-            self.write_config(clk);
-            self.deadline = now + if r < 4 { 120 } else { 320 };
-        }
-        self.cap_cnt_up = 0;
-        self.cap_cnt_dn = 0;
-        self.cap_cnt_small = 0;
-        self.cap_idle = 0;
-        self.cap_over = 0;
-        self.cap_cand = 0.0;
-        self.cap_prev_raw = 0.0;
-        self.cap_over_n = 0;
-        self.cap_under = 0;
-        self.cap_inst_n = 0;
-        self.cap_pair = [None; 2];
-        self.cap_ring_n = 0;
-        self.cap_half_n = 0;
-        self.cap_half_prev = 0;
-        self.cap_first_v = 0.0;
-        self.cap_ratio = [1.0; 2];
-        self.cap_ratio_ok = false;
-        self.cap_dis_t = now;
-        self.cap_dis_pv = 0.0;
-        self.cap_cand = 0.0;
-        if r >= 5 && ramp_on {
-            // A ramp range step: the discharge's estimate stays the grey
-            // value.
-            self.cap_cand = self.cap_dis_c;
-        } else {
-            self.cap_dis_c = 0.0;
-        }
-        if r < 5 {
-            // The oscillator: from the start (open leads, another
-            // capacitor), no grey value kept.
-            self.cap_grey = 0.0;
-            self.cap_dis_chg = false;
-            self.cap_dis_res = false;
-        }
-        self.cap_chg_prev = 0.0;
-        self.cap_agree = 0;
-        self.cap_cls2 = false;
-        self.cap_cls_min = 0;
-        self.cap_dvh_n = 0;
-        *self.cap_seg = CapSeg::new();
-        self.cap_dis_fin = false;
-        self.cap_seg_ok = false;
-        self.cap_ct_b = 0;
-        self.cap_ct_n = 0;
-        self.cap_dis_e1 = 0.0;
-        self.cap_vext_n = 0;
-        self.cap_idle_flips = 0;
-    }
-
-    /// `poll_cap_in`, and once a grey value was shown, that value instead
-    /// of dashes until a final one (owner 2026-10-30, device 1bc12c03:
-    /// "~900, then --, then ~900 again, then orange": a range step / the
-    /// discharge-to-ramp hand-over blanked it).
-    fn poll_cap(&mut self, clk: &mut Clock, now: u64) -> Option<Reading> {
-        let mut rd = self.poll_cap_in(clk, now)?;
-        if !rd.prov {
-            self.cap_grey = 0.0;
-        } else if rd.si.is_finite() && rd.si > 0.0 && !rd.main.ol {
-            self.cap_grey = rd.si * 1e6;
-        } else if self.cap_grey > 0.0 {
-            let aux2 = rd.aux2;
-            rd = self.cap_val(self.cap_grey, false);
-            rd.prov = true;
-            rd.aux2 = aux2;
-        }
-        Some(rd)
-    }
-
-    fn poll_cap_in(&mut self, clk: &mut Clock, now: u64) -> Option<Reading> {
-        let r = self.range.max(0) as usize;
-        let (f_dec, ov) = (self.factor(), self.over());
-        let lim = f_dec * CAP_DEC[r];
-        if r < 5 {
-            let (f, _) = self.read_counters(0x50);
-            self.deadline = now + 420;
-            if r == 4 {
-                // 60 uF: its 0.1 Hz window let every gate through (~5 uF:
-                // 4.77 .. 4.97 uF, device bc205357): a quarter of each gate
-                // within 3 %, a jump at once.
-                ema((0.03 * self.f_cap).max(CAP_WIN[r]), 0.25, f, &mut self.f_cap);
-            } else {
-                ema(CAP_WIN[r], 0.05, f, &mut self.f_cap);
-            }
-            self.cap_over = self.cap_over.saturating_add(1);
-            let fk = self.f_cap.max(1e-9);
-            // Negative results are clamped to 0 as in the stock (m+0x18 == 0).
-            let c = (cal(0x170 + 4 * r as u32, 1.0) * 0.72135 / (CAP_K[r] * fk) - cal(0x190, 0.0)).clamp(0.0, 1.06 * lim);
-            self.cap_dbg[5] = c;
-            let ol = c / lim > ov;
-            if self.manual && self.cap_disp.is_some_and(|d| d > r as i8) && ol {
-                // A manual ramp range measured here: back up a row.
-                self.cap_set_range(clk, r as i8 + 1);
-                return Some(self.cap_dash());
-            }
-            if !self.manual {
-                // Straight to the range that fits (owner 2026-10-30: a rough
-                // value fast, the range from it, then refine), not one range
-                // per poll: the smallest oscillator range whose 0.9 x full
-                // scale holds the estimate, the ramp from 600 uF.
-                let fit = |cu: f32| {
-                    let mut t = CAP_R_MIN as usize;
-                    while t < 5 && cu > 0.9 * f_dec * CAP_DEC[t] {
-                        t += 1;
-                    }
-                    t as i8
-                };
-                if r as i8 > CAP_R_MIN && c < CAP_OSC_DOWN * lim {
-                    // Under the range for 2 polls: down to the fitting one
-                    // (was: back to 60 nF only above 2 kHz, then up range
-                    // by range).
-                    self.cap_cnt_small += 1;
-                    if self.cap_cnt_small >= 2 {
-                        self.cap_set_range(clk, fit(c).min(r as i8 - 1));
-                        return None;
-                    }
-                } else {
-                    self.cap_cnt_small = 0;
-                }
-                // (Below 60 uF not on the first gate with no count: it spans
-                // the switch; ~5 uF hunted 60 uF -> 6 uF -> 60 uF on it.)
-                if c > ov * lim && (r == 4 || f > 0.0 || self.cap_over >= 2) {
-                    // This poll's own count (the average is the last
-                    // range's): no oscillation in the gate at all (a large C
-                    // on a small range) goes to 60 uF, the oscillator's top.
-                    let est = if f > 0.0 { cal(0x170 + 4 * r as u32, 1.0) * 0.72135 / (CAP_K[r] * f) - cal(0x190, 0.0) } else { f32::INFINITY };
-                    // None at all on 60 uF: 6 mF (a 600 uF step on the way
-                    // cost ~0.5 s for ~1 mF; a smaller one steps down from
-                    // there).
-                    let t = if est.is_finite() { fit(est) } else if r == 4 { 6 } else { 4 };
-                    self.cap_set_range(clk, t.max(r as i8 + 1));
-                    return Some(self.cap_dash());
-                }
-                if c > ov * lim {
-                    // (Over, the step waits a gate: dashes, not a final OL.)
-                    return Some(self.cap_dash());
-                }
-            }
-            if !ol {
-                self.cap_c = c;
-                self.cap_last = r as i8;
-            }
-            return Some(self.cap_val(self.cap_c, ol));
-        }
-
-        // r5..r7: constant-current ramp on AD1.
-        if self.cap_pre {
-            // The second conversion of the DC V row (the first may span the
-            // switch).
-            let code = self.ad1()?;
-            self.cap_pre_n += 1;
-            let v0 = code as f32 * K_ACV[1] * (1.25 / 0.9) / AD1_DIV;
-            // Two conversions in a row that agree, the first left out (it may
-            // span the switch); at most 8 (device 4c31e6da: -37.1 V read for
-            // a ~1.2 V capacitor, the slow discharge chosen; INFERRED: the
-            // row not settled).
-            let same = (v0 - self.cap_pre_v).abs() <= 0.05 * v0.abs() + 0.05;
-            self.cap_pre_v = v0;
-            if self.cap_pre_n < 3 || (!same && self.cap_pre_n < 8) {
-                return None;
-            }
-            self.cap_pre = false;
-            self.cap_dis_v0 = v0;
-            hy::quiesce();
-            relay_pa(clk, 1);
-            self.pa_now = Some(1);
-            hy::configure(&CFG_F13_DISCHARGE);
-            let m = if v0.abs() <= CAP_DIS_SAFE_V { cap_dismode() as u8 } else { 0 };
-            self.cap_dis_set(m);
-            self.cap_dis_last = 0.0;
-            self.cap_dis_low = 0;
-            // The row settles before its first sample.
-            self.deadline = now + 255;
-            return Some(self.cap_discharge_val(v0 * 1000.0, now));
-        }
-        let ad1 = self.ad1()?;
-        let v_mv = ad1 as f32 * 1000.0 * 1.25 / 0.9 / AD1_DIV;
-        if self.ramp.discharging {
-            self.cap_dbg[0] = v_mv;
-            // A rough C from the discharge (owner 2026-10-30): it runs at a
-            // constant current (device c4aea8d0, ~0.996 mF pre-charged:
-            // -98.4 mV per 255 ms poll from 1185 to 42 mV, a straight line;
-            // an RC fit read it 2 .. 5x off; c4aea8d0 from ~3 V: 0.381 V/s,
-            // the clamped part at the same rate), so C = I / (dV / dt) from
-            // the first sample below the AD1 clamp to this one (a longer
-            // baseline with each sample), above CAP_DIS_LO_MV; grey only.
-            // I: DBG:CAP:IDIS (INFERRED, one capacitor).
-            let a = v_mv.abs();
-            if a >= CAP_DIS_HI_MV {
-                // At the clamp: the slope's anchor from below it again (device
-                // 4c31e6da, ~1 mF charged: one ~0.2 V sample right after the
-                // DC V read, then 5 s at the clamp, read 22.9 mF and took
-                // the range to 60 mF).
-                self.cap_dis_pv = 0.0;
-                self.cap_dis_chg = true;
-                if cap_dismode() != 0 && !self.cap_pre_done {
-                    // Charged: its voltage first, on the DC V 60 V row
-                    // through the 10 M divider (relay to DC V and back),
-                    // then the faster discharge if it is within
-                    // CAP_DIS_SAFE_V.
-                    self.cap_pre_done = true;
-                    hy::quiesce();
-                    relay_pa(clk, 0);
-                    self.pa_now = Some(0);
-                    hy::configure(&CFG_F1[1]);
-                    self.cap_pre = true;
-                    self.cap_pre_n = 0;
-                    self.deadline = now + 120;
-                    return Some(self.cap_discharge_val(v_mv, now));
-                }
-            }
-            if self.cap_dis_on != 0 {
-                // Back to the stock row when the node rises (below the
-                // clamp) or after CAP_DIS_EXP_MS.
-                let rising = a < CAP_DIS_HI_MV && self.cap_dis_last > 0.0 && a > self.cap_dis_last + 20.0;
-                if rising || now.saturating_sub(self.cap_dis_t) > CAP_DIS_EXP_MS {
-                    self.cap_dis_abort = self.cap_dis_abort.wrapping_add(1);
-                    self.cap_dis_set(0);
-                }
-            }
-            self.cap_dis_last = a;
-            if a > CAP_DIS_LO_MV && a < CAP_DIS_HI_MV {
-                if self.cap_dis_pv == 0.0 {
-                    if a >= CAP_DIS_ANCHOR_MV {
-                        self.cap_dis_pv = a;
-                        self.cap_dis_pt = now;
-                        self.cap_dis_ls = [1.0, 0.0, a, 0.0, 0.0];
-                        self.cap_dis_e1 = 0.0;
-                    }
-                } else if self.cap_dis_pv - a >= CAP_DIS_SPAN_MV && now > self.cap_dis_pt {
-                    let slope = (self.cap_dis_pv - a) / (now - self.cap_dis_pt) as f32; // mV / ms = V / s
-                    let i = if self.cap_dis_on == 1 { CAP_IDIS_REF[cap_disref() as usize - 2] } else { cap_idis() as f32 };
-                    let cest = i / slope; // uA / (V / s) = uF
-                    if cest.is_finite() && cest > 0.0 {
-                        self.cap_cand = cest;
-                        let b = now - self.cap_dis_pt;
-                        if b >= CAP_DIS_BASE_MS {
-                            self.cap_dis_c = cest;
-                        }
-                        // Final from the discharge (audit 2026-10-31: device
-                        // r2-ch, ~1 mF from 2.9 V, 1017 .. 1064 uF here, the
-                        // ramp after it +22 % from absorption): the estimates
-                        // over CAP_DIS_FIN_MS and twice that agree. The ramp's
-                        // own final replaces it (`cap_seg`).
-                        // The fit's C (the two-point one above read +-3 % per
-                        // sample on the device).
-                        let tb = b as f32;
-                        let l = &mut self.cap_dis_ls;
-                        l[0] += 1.0;
-                        l[1] += tb;
-                        l[2] += a;
-                        l[3] += tb * tb;
-                        l[4] += tb * a;
-                        let den = l[0] * l[3] - l[1] * l[1];
-                        let sl = if den > 0.0 { (l[1] * l[2] - l[0] * l[4]) / den } else { 0.0 };
-                        let cfit = if sl > 0.0 { i / sl } else { 0.0 };
-                        if self.ramp.first && !self.cap_dis_fin && cfit > 0.0 {
-                            let cest = cfit;
-                            let step = b >= CAP_DIS_FIN_MS && (self.cap_dis_e1 == 0.0 || now >= self.cap_dis_et + CAP_DIS_FIN_STEP_MS);
-                            let agree = self.cap_dis_e1 > 0.0 && (cest - self.cap_dis_e1).abs() <= CAP_DIS_FIN_AGREE * cest;
-                            if step && !agree {
-                                self.cap_dis_e1 = cest;
-                                self.cap_dis_et = now;
-                            } else if step {
-                                if !self.manual {
-                                    let mut t = 5;
-                                    while t < 7 && cest > 0.9 * f_dec * CAP_DEC[t] {
-                                        t += 1;
-                                    }
-                                    if t as i8 > self.range {
-                                        self.range = t as i8;
-                                    }
-                                }
-                                let lim_t = f_dec * CAP_DEC[self.range.max(0) as usize];
-                                if cest / lim_t <= ov {
-                                    self.cap_c = cest;
-                                    self.cap_dis_fin = true;
-                                    self.ramp.first = false;
-                                    self.cap_last = self.range;
-                                    self.cap_hops = 0;
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            // The end: two samples in a row below cap_dis_end (one may be
-            // the last row's).
-            self.cap_dis_low = if a < cap_dis_end() as f32 { self.cap_dis_low.saturating_add(1) } else { 0 };
-            let mut stalled = false;
-            if a < CAP_STALL_MV {
-                if self.cap_stall_t == 0 || self.cap_stall_v - a >= CAP_STALL_DV_MV {
-                    self.cap_stall_v = a;
-                    self.cap_stall_t = now;
-                } else if now - self.cap_stall_t >= CAP_STALL_MS {
-                    stalled = true;
-                }
-            } else {
-                self.cap_stall_t = 0;
-            }
-            if self.cap_dis_low >= 2 || stalled || now.saturating_sub(self.cap_dis_t) > CAP_DIS_MAX_MS {
-                self.cap_dis_res = stalled && self.cap_dis_low == 0;
-                self.ramp.discharging = false;
-                self.cap_dis_on = 0;
-                if !self.manual && self.cap_dis_c > 0.0 {
-                    // The ramp range from the discharge's estimate (the
-                    // smallest whose 0.9 x full scale holds it), up only:
-                    // down is the ramp's own rule.
-                    let mut t = 5;
-                    while t < 7 && self.cap_dis_c > 0.9 * f_dec * CAP_DEC[t] {
-                        t += 1;
-                    }
-                    if t as i8 > self.range {
-                        self.range = t as i8;
-                    }
-                }
-                self.write_config(clk);
-                self.cap_row_new = true;
-                if cap_class() != CAP_CLASS_STOCK {
-                    let k = if cap_class() == 0 { CAP_CLASS_FAST } else { cap_class() };
-                    self.cap_class_write(k);
-                }
-                self.ramp.prev_t = now;
-                self.ramp.prev_v = v_mv;
-                *self.cap_seg = CapSeg::new();
-            }
-            self.deadline = now + if self.ramp.discharging { cap_dis_ms() as u64 } else { CAP_SEG_MS };
-            return Some(self.cap_discharge_val(v_mv, now));
-        }
-        // Every 50 ms sample to the half ramps' fit; the poll's rules below
-        // every CAP_POLL_MS.
-        // A ramp too fast for the 50 ms samples (the comparator's counter:
-        // ~5 uF on 6 mF turned 50 times a second and its samples aliased
-        // into 1.2 .. 5.4 mF, on 600 uF 7 times a second into 190 .. 240
-        // uF; device bc205357): the row below, in AUTO as the range, on a
-        // manual range for the value only (shown in that range's units).
-        let (cf, cn) = self.cap_ctr();
-        if cn >= 3 && cf > CAP_FAST_KHZ {
-            if self.manual && self.cap_disp.is_none() {
-                self.cap_disp = Some(self.range);
-            }
-            self.cap_set_range(clk, r as i8 - 1);
-            return Some(self.cap_dash());
-        }
-        let seg = {
-            let k = cal(0x170 + 4 * r as u32, 1.0) * CAP_K[r];
-            let ev = self.cap_seg.add(now, v_mv, k);
-            self.cap_dbg[5] = self.cap_seg.last;
-            self.cap_dbg[0] = v_mv;
-            ev.and_then(|(c, fin)| self.cap_seg_use(c, fin, lim, ov))
-        };
-        // On 6 mF (the oscillator's 60 uF went straight there) a half ramp
-        // under 600 uF: down to it at once, the ramp going on (emulator:
-        // 470 uF waited ~8 s for the poll's rule).
-        if r == 6 && self.cap_seg.done && self.ramp.first && !self.manual && self.cap_seg.last.abs() < 0.9 * f_dec * CAP_DEC[5] {
-            self.cap_set_range(clk, 5);
-            return Some(self.cap_dash());
-        }
-        if now.saturating_sub(self.ramp.prev_t) < CAP_POLL_MS {
-            self.deadline = now + CAP_SEG_MS;
-            return seg;
-        }
-        let dv = (self.ramp.prev_v - v_mv).abs();
-        let dt = now.saturating_sub(self.ramp.prev_t) as f32;
-        self.ramp.prev_v = v_mv;
-        self.ramp.prev_t = now;
-        self.deadline = now + CAP_SEG_MS;
-        self.cap_dbg[0] = v_mv;
-        self.cap_dbg[1] = dv;
-        self.cap_dbg[2] = dt;
-        // No ramp (#74): open leads hold the node at its clamp, a short at
-        // 0 V, so dV is 0 (emulator) or noise (device: "0L mF" / "0.0 mF"
-        // stayed for good, as nothing below ran). A capacitor in range
-        // moves >= ~1.7 mV per poll (full scale: I / C x 255 ms); 0.05 mV
-        // is a capacitor ~30x over the range.
-        if dv < CAP_DV_MIN {
-            self.cap_idle = self.cap_idle.saturating_add(1);
-            // The comparator across these polls: a short never reaches its
-            // threshold (no turn); a capacitor far too small for this
-            // range's current turns many times a poll, sampled at random
-            // (100 nF after 1 mF on 60 mF stayed "a short", OL, emulator;
-            // INFERRED to be the same on the device).
-            let cmp = hy::read1(0x14) & 0x40 != 0;
-            if self.ramp.cmp.is_some_and(|p| p != cmp) {
-                self.cap_idle_flips = self.cap_idle_flips.saturating_add(1);
-            }
-            self.ramp.cmp = Some(cmp);
-            if self.cap_idle < CAP_IDLE_N || self.manual {
-                // (No value yet: dashes, not a grey 0.)
-                if self.cap_c <= 0.0 && self.ramp.first {
-                    return Some(self.cap_dash());
-                }
-                return Some(self.cap_ramp_val(self.cap_c, self.cap_idle >= CAP_IDLE_N));
-            }
-            self.cap_c = 0.0;
-            // A resistor on the leads (device 138d145f: 50 ohm held the
-            // node at ~34 mV, the discharge stalled there, then the ramp
-            // range cycled 600 uF -> 60 uF -> 60 nF -> 600 uF): a short too.
-            if self.cap_dis_res || (v_mv.abs() < CAP_SHORT_MV && self.cap_idle_flips < 2) {
-                // Near 0 V: a capacitor too large for this range's current
-                // (47 mF on 600 uF moves 0.02 mV per poll) or a short: the
-                // next range up; on 60 mF a short, OL, looked at again
-                // every poll (open leads or a capacitor in its place go on
-                // from there).
-                if r < 7 {
-                    self.cap_set_range(clk, r as i8 + 1);
-                }
-                return Some(if r < 7 { self.cap_dash() } else { self.cap_val(0.0, true) });
-            }
-            // Open leads, or a capacitor far below the range (the
-            // comparator turning): the oscillator's smallest range, which
-            // steps up by itself.
-            self.cap_set_range(clk, CAP_R_MIN);
-            return Some(self.cap_dash());
-        }
-        self.cap_idle = 0;
-        self.cap_idle_flips = 0;
-        // A part of a poll's dV (a comparator turn in it, `CAP_PART`): not
-        // a slope sample. Its reference, the full-poll dV, from every poll
-        // (rejected ones too: a larger capacitor's smaller dV takes over
-        // within CAP_DVH polls); the row's first poll is the last row's.
-        let part = !self.cap_row_new && self.cap_dvh_n >= 3 && dv < CAP_PART * self.cap_dv_ref();
-        if !self.cap_row_new {
-            self.cap_dvh[self.cap_dvh_n as usize % CAP_DVH] = dv;
-            self.cap_dvh_n = ring_inc(self.cap_dvh_n);
-            // The ramp's V extremes in this half ramp.
-            let e = &mut self.cap_vext;
-            if self.cap_vext_n == 0 {
-                e[0] = v_mv;
-                e[1] = v_mv;
-                self.cap_vext_n = 1;
-            }
-            e[0] = e[0].max(v_mv);
-            e[1] = e[1].min(v_mv);
-        }
-        if !part || self.ramp.med_i == 0 {
-            if self.ramp.med_i == 0 {
-                self.ramp.med = [dv; 5];
-            } else {
-                self.ramp.med[self.ramp.med_i % 5] = dv;
-            }
-            self.ramp.med_i += 1;
-        }
-        let mut s = self.ramp.med;
-        sort_f32(&mut s);
-        let dvm = s[2];
-        let stock = if dvm < 2.5 {
-            1
-        } else if dvm < 9.0 {
-            2
-        } else {
-            3
-        };
-        let class = match cap_class() {
-            CAP_CLASS_STOCK => stock,
-            0 => (if self.cap_cls2 { CAP_CLASS_AUTO } else { CAP_CLASS_FAST }).max(self.cap_cls_min),
-            k => k,
-        };
-        if class != self.ramp.class {
-            self.cap_class_write(class);
-            if cap_class() == CAP_CLASS_STOCK {
-                // The stock's choice from the slope: this poll is no slope
-                // sample (kept, it showed a grey 558 uF for ~1 mF on the
-                // device, 40c25e2b).
-                self.ramp.med_i = 0;
-                self.deadline = now + 255;
-                return Some(self.cap_dash());
-            }
-        }
-        let craw = cal(0x170 + 4 * r as u32, 1.0) * CAP_K[r] * dt / dvm;
-        let c = craw.clamp(0.0, 1.06 * lim);
-        self.cap_dbg[3] = dvm;
-        self.cap_dbg[4] = c;
-        if self.ramp.n < 35 && !part {
-            self.ramp.buf[self.ramp.n] = c;
-            self.ramp.n += 1;
-        }
-        // This poll's own slope (not the running median of 5 dV, which
-        // repeats the range's first sample for its first polls: a falling
-        // slope looked steady, and an odd first sample after a range change
-        // gave 3 "agreeing" first values 8 % high, emulator).
-        let craw_i = cal(0x170 + 4 * r as u32, 1.0) * CAP_K[r] * dt / dv;
-        let cinst = craw_i.clamp(0.0, 1.06 * lim);
-        let row_new = core::mem::take(&mut self.cap_row_new);
-        if !row_new {
-            self.cap_inst[self.cap_inst_n as usize % 3] = cinst;
-            self.cap_inst_n = ring_inc(self.cap_inst_n);
-        }
-        // The range from the slope (device: 1 mF took 7.5 s on 600 uF,
-        // waiting for 5 over-range results of the full ramp): one poll
-        // clearly over (CAP_JUMP), or CAP_EARLY_N steady slope samples in a
-        // row over the range: up. Right after the discharge an
-        // electrolytic's slope reads it high (dielectric absorption; device
-        // 832f89a4: ~1 mF went to 60 mF and read 1.52 mF there): the jump's
-        // target allows for it (CAP_JUMP_DA), the next range's current
-        // re-checks.
-        // The comparator through this poll (a turn: the poll's dV is part
-        // up, part down).
-        let cmp = hy::read1(0x14) & 0x40 != 0;
-        let flip = self.ramp.cmp.map(|p| p != cmp).unwrap_or(false);
-        self.ramp.cmp = Some(cmp);
-        if self.ramp.first && !self.manual && !part {
-            // Clearly over the range in this poll's own slope (not the
-            // range's first sample, not across a turn; 600 uF only, from
-            // its CAP_JUMPN-th poll): up at once, by as
-            // many ranges as the slope says (CAP_JUMP_DA: not past the
-            // range an absorption's high reading would pick).
-            if r == 5 && !row_new && !flip && self.cap_inst_n as u32 >= cap_jumpn() && craw_i > CAP_JUMP * lim {
-                let est = craw_i / CAP_JUMP_DA;
-                let mut t = r + 1;
-                while t < 7 && est > 0.9 * f_dec * CAP_DEC[t] {
-                    t += 1;
-                }
-                self.cap_hops += 1;
-                self.cap_set_range(clk, t as i8);
-                return Some(self.cap_dash());
-            }
-            // Counted only while the slope holds still (CAP_STEADY from the
-            // poll before): the absorption's early slope falls for ~1 s.
-            // Falling (the absorption) blocks; noise up or down by less
-            // does not. Over the range for CAP_OVER_MAX polls steps anyway.
-            let steady = self.cap_prev_raw > 0.0 && craw_i >= (1.0 - CAP_STEADY) * self.cap_prev_raw;
-            self.cap_prev_raw = craw_i;
-            self.cap_over = if craw_i > ov * lim && craw > ov * lim && steady { self.cap_over.saturating_add(1) } else { 0 };
-            self.cap_over_n = if craw > ov * lim { self.cap_over_n.saturating_add(1) } else { 0 };
-            // Up and down between two ramp ranges without a value (the
-            // emulator's open leads after a short: 6 <-> 60 mF every ~2 s):
-            // nothing measurable, the oscillator's smallest range.
-            // On 60 mF over the range for CAP_OVER_MAX polls without a value:
-            // above 60 mF, or a ramp far too fast for 400 uA (100 nF after
-            // 1 mF stayed OL on 60 mF, emulator): from 60 nF again.
-            if self.cap_hops >= CAP_HOPS_MAX || (r == 7 && self.cap_over_n >= CAP_OVER_MAX) {
-                self.cap_hops = 0;
-                self.cap_set_range(clk, CAP_R_MIN);
-                return Some(self.cap_dash());
-            }
-            if r < 7 && (self.cap_over as usize >= CAP_EARLY_N || self.cap_over_n >= CAP_OVER_MAX) {
-                self.cap_hops += 1;
-                self.cap_set_range(clk, r as i8 + 1);
-                return Some(self.cap_dash());
-            }
-            // Under the range (AUTO started on the last value's range, a
-            // smaller capacitor now: 470 uF after 47 mF stayed grey on 60
-            // mF): one range down. The absorption reads high, not low.
-            let dn = if r == 5 { CAP_R5_DOWN * lim } else { 0.1 * lim / ov };
-            self.cap_under = if craw < dn { self.cap_under.saturating_add(1) } else { 0 };
-            if self.cap_under as usize >= CAP_EARLY_N {
-                self.cap_hops += 1;
-                self.cap_set_range(clk, r as i8 - 1);
-                return Some(self.cap_dash());
-            }
-        }
-        // Before the first value: the grey candidate, the median of the
-        // last 3 polls' own slopes (the range's first sample left out: a
-        // range change's step), shown from CAP_FIRST_N samples on.
-        let early = false;
-        // Every poll's own slope C with its direction (the comparator state
-        // through the poll); not across a turn (a part of the poll each way:
-        // 6.07 mV of 10.5 on the device).
-        if !flip && !row_new && !part {
-            let i = self.cap_ring_n as usize % CAP_RING;
-            self.cap_ring[i] = cinst;
-            if cmp { self.cap_ring_up |= 1 << i } else { self.cap_ring_up &= !(1 << i) }
-            self.cap_ring_n = ring_inc(self.cap_ring_n);
-            // The last two half ramps' polls, for the first value.
-            let k = self.cap_half_n as usize;
-            if k < CAP_HALF_MAX {
-                self.cap_half[k] = cinst;
-                if cmp { self.cap_half_up |= 1 << k } else { self.cap_half_up &= !(1 << k) }
-                self.cap_half_n += 1;
-            }
-        }
-        // A result per half ramp (a comparator flip), or after CAP_LONG_N
-        // polls of one long ramp (was 35, a single sample: 4.7 mF on 6 mF
-        // gave one value per 9 s).
-        let fresh = flip || self.ramp.n >= CAP_LONG_N;
-        if flip && !row_new {
-            // Adaptive class: the full-poll dV against the ramp's swing over
-            // the last two half ramps (the V samples miss the turns by up to
-            // a poll's dV each side: a clean class-1 1 mF on 6 mF read 40 ..
-            // 60 mV of swing for 10.5 mV per poll).
-            let e = self.cap_vext;
-            let widen = self.cap_vext_n >= 2 && cap_class() == 0 && self.ramp.class < 3 && self.cap_dvh_n >= 3 && {
-                let span = e[0].max(e[2]) - e[1].min(e[3]);
-                self.cap_dv_ref() >= CAP_WIDEN * span
-            };
-            self.cap_vext = [v_mv, v_mv, e[0], e[1]];
-            self.cap_vext_n = 2;
-            if widen {
-                // The next poll writes the class. The polls' own slopes do
-                // not depend on it (the turns' partial polls are left out):
-                // the ring, the pairs and the ratio stay (a restart cost
-                // ~2 s per step on the device, 4b79378d).
-                self.cap_cls_min = self.ramp.class + 1;
-                self.cap_vext_n = 0;
-            }
-        }
-        if fresh {
-            let n = self.ramp.n;
-            let mean = if n > 4 {
-                let mut b = self.ramp.buf;
-                sort_f32(&mut b[..n]);
-                b[2..n - 2].iter().sum::<f32>() / (n - 4) as f32
-            } else {
-                c
-            };
-            if !self.ramp.first && !early && !self.manual && !self.cap_dis_fin && r > 5 && (mean - self.cap_c).abs() > CAP_SWAP * self.cap_c {
-                // Another capacitor on the leads: a ramp too fast for this
-                // range's current aliases into a plausible value (emulator:
-                // 470 uF after 47 mF read 23 mF on 60 mF for good). From
-                // 600 uF again: the slope picks the range (`CAP_EARLY_N`).
-                self.cap_set_range(clk, 5);
-                return Some(self.cap_dash());
-            }
-            // The ramp runs up and down between the comparator thresholds,
-            // and the two directions read differently (device 40c25e2b, ~1
-            // mF: 1227 / 974 / 1044 / 982 uF in turn): every value is the
-            // mean of the last up and the last down result (the comparator
-            // state through the half ramp tells which; a long ramp's
-            // CAP_LONG_N results are one direction, two of them averaged
-            // kept the bias: 1.158 mF spikes in the emulator). The first
-            // value waits for both.
-            let up = if flip { !cmp } else { cmp };
-            // Only a result of more than 4 polls (a trimmed mean): a short
-            // rest after a long ramp's CAP_LONG_N result moved the ratio by
-            // 3 % for one half ramp (emulator).
-            if n > 4 {
-                self.cap_pair[up as usize] = Some(mean);
-            }
-            let pair = match self.cap_pair {
-                [Some(a), Some(b)] => Some(0.5 * (a + b)),
-                _ => None,
-            };
-            if let (Some(p), [Some(d), Some(u)]) = (pair, self.cap_pair) {
-                // The two directions' share of their mean: the per-poll
-                // values below are corrected with it (device 2b46e895, ~1
-                // mF: up 1008 .. 1016, down 991 .. 1007 uF per poll).
-                if d > 0.0 && u > 0.0 {
-                    // Within CAP_RATIO_MAX: the device's two directions differ by ~1 %;
-                    // a pair across a drift (an electrolytic's absorption, emulator:
-                    // 5.31 then 4.36 mF for 4.7 mF) is not that.
-                    self.cap_ratio = [(p / d).clamp(1.0 - CAP_RATIO_MAX, 1.0 + CAP_RATIO_MAX), (p / u).clamp(1.0 - CAP_RATIO_MAX, 1.0 + CAP_RATIO_MAX)];
-                    if !self.cap_ratio_ok && self.ramp.first {
-                        // The first value: the median of every poll of the
-                        // two half ramps just finished (one up, one down),
-                        // each corrected for its direction, not the last 6
-                        // (device 37304252: first values 1007.5 / 966.3 uF
-                        // for ~1 mF in two runs).
-                        let n = self.cap_half_n as usize;
-                        let mut b = [0.0f32; CAP_HALF_MAX];
-                        for i in 0..n {
-                            b[i] = self.cap_half[i] * self.cap_ratio[(self.cap_half_up >> i & 1) as usize];
-                        }
-                        if n >= 3 {
-                            sort_f32(&mut b[..n]);
-                            self.cap_first_v = if n % 2 == 1 { b[n / 2] } else { 0.5 * (b[n / 2 - 1] + b[n / 2]) };
-                        }
-                    }
-                    self.cap_ratio_ok = true;
-                }
-            }
-            // Keep only the half ramp just finished.
-            let n = self.cap_half_n as usize;
-            let keep = n.saturating_sub(self.cap_half_prev as usize);
-            for i in 0..keep {
-                self.cap_half[i] = self.cap_half[n - keep + i];
-            }
-            self.cap_half_up >>= n - keep;
-            self.cap_half_n = keep as u8;
-            self.cap_half_prev = keep as u8;
-            self.ramp.n = 0;
-        }
-        // The value every poll (owner 2026-10-30: a new value per ramp
-        // result was every ~3 s): the median of the last CAP_RING polls'
-        // own slopes, each corrected for its direction. Final once the
-        // directions' ratio is known (a result each way), or after
-        // CAP_NORATIO_N polls of one long ramp; grey before.
-        let n = (self.cap_ring_n as usize).min(CAP_RING);
-        if n >= 3 && !part {
-            let mut b = [0.0f32; CAP_RING];
-            for i in 0..n {
-                let k = if self.cap_ratio_ok { self.cap_ratio[(self.cap_ring_up >> i & 1) as usize] } else { 1.0 };
-                b[i] = self.cap_ring[i] * k;
-            }
-            sort_f32(&mut b[..n]);
-            let v_ring = if n % 2 == 1 { b[n / 2] } else { 0.5 * (b[n / 2 - 1] + b[n / 2]) };
-            let mut v = v_ring;
-            if self.ramp.first && self.cap_first_v > 0.0 && !self.cap_dis_chg {
-                v = self.cap_first_v;
-            }
-            // Or a full ring of polls both ways within CAP_RING_AGREE (half
-            // ramps too short for a direction pair, > 4 polls each: device
-            // 4c31e6da, ~1 mF on 6 mF, class 2 swung ~35 mV, 3 polls per half
-            // ramp, polls 976 .. 992 uF, the final only with class 3 at 11 ..
-            // 13 s); the two directions differ by ~1 % per poll.
-            let full = ((1u16 << CAP_RING) - 1) as u8;
-            let ups = self.cap_ring_up & full;
-            let agree = n == CAP_RING && ups != 0 && ups != full && b[n - 2] - b[1] <= CAP_RING_AGREE * v_ring;
-            let ready = self.cap_ratio_ok || agree || self.cap_ring_n as usize >= CAP_NORATIO_N;
-            // After a charged capacitor's discharge: the first final value
-            // once two results in a row agree (CAP_CHG_AGREE).
-            let wait = ready && self.ramp.first && self.cap_dis_chg && {
-                let ok = self.cap_chg_prev > 0.0 && (v_ring - self.cap_chg_prev).abs() <= CAP_CHG_AGREE * v_ring;
-                self.cap_chg_prev = v_ring;
-                !ok
-            };
-            if ready && !wait && !self.cap_dis_fin {
-                // Adaptive class (owner 2026-10-30): CAP_CLASS_FAST for a fast
-                // first value; once CAP_AGREE_N final values in a row agree
-                // within 2 % (the same capacitor), CAP_CLASS_AUTO. The value
-                // stays final; the directions' ratio is learned again.
-                if !self.ramp.first && !self.manual && (v - self.cap_c).abs() > CAP_SWAP * self.cap_c {
-                    // Another capacitor on the same range (a 470 uF after a
-                    // 100 uF on 600 uF showed 290 .. 480 uF as final values,
-                    // emulator): the range again from the start, class 1.
-                    self.cap_swaps = self.cap_swaps.wrapping_add(1);
-                    self.cap_set_range(clk, r as i8);
-                    return Some(self.cap_dash());
-                }
-                if !self.ramp.first && (v - self.cap_c).abs() <= 0.02 * v {
-                    self.cap_agree = self.cap_agree.saturating_add(1);
-                } else {
-                    self.cap_agree = 0;
-                }
-                if cap_class() == 0 && !self.cap_cls2 && self.cap_agree >= CAP_AGREE_N {
-                    // The new threshold makes the polls around it partial
-                    // ones: the ring starts over (the value stays as it is
-                    // until 3 class-2 polls are in), the ratio is learned
-                    // again (1 meanwhile: one class's ratio is not another's).
-                    // Nothing to do when the class stays (CAP_CLASS_FAST ==
-                    // CAP_CLASS_AUTO, or widened to it already).
-                    self.cap_cls2 = true;
-                    if CAP_CLASS_AUTO.max(self.cap_cls_min) != self.ramp.class {
-                        self.cap_pair = [None; 2];
-                        self.cap_ring_n = 0;
-                        self.cap_ratio = [1.0; 2];
-                        return Some(self.cap_ramp_val(self.cap_c, self.cap_c / lim > ov));
-                    }
-                }
-                if !self.cap_seg_ok {
-                    self.cap_c = v;
-                }
-                self.cap_hops = 0;
-                if self.ramp.first {
-                    self.ramp.first = false;
-                    self.cap_last = r as i8;
-                    self.cap_dis_c = 0.0;
-                    self.cap_dis_chg = false;
-                }
-            } else if self.cap_dis_c <= 0.0 || (v - self.cap_dis_c).abs() <= CAP_DIS_AGREE * self.cap_dis_c {
-                self.cap_cand = v;
-            }
-        }
-        let cc = self.cap_c;
-        let ol = cc / lim > ov;
-        if self.manual && self.cap_disp.is_some_and(|d| d > r as i8) {
-            // A manual range measured on this lower row: back up a row when
-            // over it.
-            self.cap_cnt_up = if craw > ov * lim { self.cap_cnt_up + 1 } else { 0 };
-            if self.cap_cnt_up >= 3 {
-                self.cap_set_range(clk, r as i8 + 1);
-                return Some(self.cap_dash());
-            }
-        }
-        // The steps below look at this range's own values only (before its
-        // first one the slope's jump above decides).
-        if !self.manual && !self.ramp.first {
-            if cc > ov * lim {
-                // On 60 mF: above 60 mF, or another, small capacitor whose
-                // ramp is far too fast for 400 uA (100 nF after 10 mF stayed
-                // OL there, emulator): from 60 nF again after CAP_OVER_MAX.
-                self.cap_cnt_up += 1;
-                if r < 7 && self.cap_cnt_up >= 5 {
-                    self.cap_set_range(clk, r as i8 + 1);
-                } else if r == 7 && self.cap_cnt_up >= CAP_OVER_MAX {
-                    self.cap_set_range(clk, CAP_R_MIN);
-                }
-            } else if r >= 5 && cc < if r == 5 { CAP_R5_DOWN * lim } else { 0.1 * lim / ov } {
-                // r5 steps down too, to the oscillator's 60 uF range (r4,
-                // which falls to r0 on a small C): without it a small
-                // capacitor after a large one stayed on 600 uF, read from
-                // the ramp (emulator: 100 nF read 3 .. 44 uF, final).
-                // r5 below 42 uF (`CAP_R5_DOWN`), not 58 uF: r4 steps up
-                // above 61.8 uF, so a 50 .. 60 uF capacitor's noise would
-                // hunt between the two.
-                // Only from this range's first value on (the `ramp.first`
-                // gate above): before it `cap_c` is the last range's (1 mF
-                // hunted 600 uF <-> 6 mF on it after the slope's jump).
-                self.cap_cnt_dn += 1;
-                if self.cap_cnt_dn >= 3 {
-                    self.cap_set_range(clk, r as i8 - 1);
-                }
-            } else {
-                self.cap_cnt_up = 0;
-                self.cap_cnt_dn = 0;
-            }
-        }
-        // Before the range's first value: the slope's candidate, grey;
-        // dashes until there is one.
-        if self.ramp.first {
-            if self.cap_cand <= 0.0 {
-                return Some(self.cap_dash());
-            }
-            let g = self.cap_cand;
-            return Some(self.cap_ramp_val(g, g / lim > ov));
-        }
-        Some(self.cap_ramp_val(cc, ol))
     }
 
     /// Time (ms) before which `poll` gives no reading: the settle after a
@@ -8031,748 +3859,5 @@ fn sort_f32(v: &mut [f32]) {
 
 // Host tests: tools/meter-test/run.sh (pure logic only; no register access).
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The buttons' last sub-modes: each button keeps its own, the default
-    /// (0, an older record) is the stock's entries.
-    #[test]
-    fn submem_per_button() {
-        assert_eq!((submem::coupling(0, false), submem::coupling(0, true)), (0, 0));
-        assert_eq!((submem::cont_diode(0), submem::hz_temp(0)), (12, 14));
-        // VAC, then continuity: both kept.
-        let m = submem::note(0, 0, 1);
-        let m = submem::note(m, 11, 0);
-        assert_eq!((submem::coupling(m, false), submem::cont_diode(m)), (1, 11));
-        // mV AC+DC (mode 3, sub 2), A AUTO, temperature.
-        let m = submem::note(m, 3, 2);
-        let m = submem::note(m, 8, 3);
-        let m = submem::note(m, 15, 0);
-        assert_eq!((submem::coupling(m, false), submem::coupling(m, true), submem::hz_temp(m)), (2, 3, 15));
-        assert_eq!(submem::cont_diode(m), 11);
-        // Ohm, capacitance, the power meter code: nothing changes.
-        for f in [10, 13, pw::FUNC] {
-            assert_eq!(submem::note(m, f, 1), m);
-        }
-        // Back to diode / Hz / DC.
-        let m = submem::note(submem::note(submem::note(m, 12, 0), 14, 0), 1, 0);
-        assert_eq!((submem::coupling(m, false), submem::cont_diode(m), submem::hz_temp(m)), (0, 12, 14));
-        assert!(m <= 0x3F);
-    }
-
-    /// A steady ramp at 7 Hz (5 uF on 600 uF) for 1 h of 1.6 s counter
-    /// windows: the rate stays 7 Hz past the old u32 tick sum's wrap
-    /// (~874 s) and the sums stay bounded.
-    #[test]
-    fn cap_ctr_rate_steady_past_wrap() {
-        let tick = 4_915_280.0f64; // CTA, per s
-        let (hz, win) = (7.0f64, 8_000_100u32);
-        let ctb = (hz * win as f64 / tick).round() as u32;
-        let want = ctb as f32 / win as f32 * 4915.28;
-        let mut acc = (0u32, 0u32);
-        for i in 0..(3600.0 * tick / win as f64) as u32 {
-            // Mid-window (half the ticks), then the window's end.
-            let (_, rs, k, _) = cap_ctr_rate(acc, ctb / 2, win / 2);
-            assert!(!rs);
-            // (11 periods a window: the half window counts 5 of them.)
-            assert!((k - want).abs() < 0.1 * want, "mid {i}: {k}");
-            let (a, rs, k, n) = cap_ctr_rate(acc, ctb, win);
-            assert!(rs && n >= 3);
-            assert!((k - want).abs() < 1e-3 * want, "end {i}: {k}");
-            acc = a;
-            assert!(acc.1 <= (1 << 30) + win, "{acc:?}");
-        }
-        assert!(want < CAP_FAST_KHZ * 10.0 && want > CAP_FAST_KHZ);
-        // A slow ramp (0.5 Hz: ~1 mF on 6 mF) stays under CAP_FAST_KHZ.
-        let ctb = (0.5 * win as f64 / tick).round() as u32;
-        let mut acc = (0u32, 0u32);
-        for _ in 0..3000 {
-            let (a, _, k, _) = cap_ctr_rate(acc, ctb, win);
-            assert!(k < CAP_FAST_KHZ, "{k}");
-            acc = a;
-        }
-    }
-
-    /// A triangle ramp (2 mV / 50 ms, 30 mV swing, up 1 % steeper) with
-    /// noise: the pair value is final within 1 % in under 2 s.
-    #[test]
-    fn cap_seg_triangle() {
-        let mut g = CapSeg::new();
-        let k = 1000.0 * 0.04; // C 1000 uF at 0.04 mV / ms
-        let (mut v, mut up, mut fin_t) = (0.0f32, false, None);
-        for i in 0..200u64 {
-            let s = if up { 2.02 } else { 2.0 };
-            v += if up { s } else { -s };
-            if v <= -30.0 { up = true }
-            if v >= 0.0 { up = false }
-            let noise = (((i * 7919) % 13) as f32 - 6.0) * 0.03;
-            if let Some((c, fin)) = g.add(i * 50, v + noise, k) {
-                if fin {
-                    assert!((c - 995.0).abs() < 10.0, "{c} at {i}");
-                    fin_t.get_or_insert(i * 50);
-                }
-            }
-        }
-        assert!(fin_t.is_some_and(|t| t < 2000), "{fin_t:?}");
-    }
-
-    #[test]
-    fn ring_inc_keeps_turning() {
-        let mut n = 0u8;
-        for i in 1..2000u32 {
-            let p = n;
-            n = ring_inc(n);
-            assert_eq!((p as usize + 1) % CAP_RING, n as usize % CAP_RING, "poll {i}");
-            assert_eq!((p as usize + 1) % 3, n as usize % 3);
-            assert!(i < 24 || n as usize >= CAP_NORATIO_N);
-        }
-    }
-
-    #[test]
-    fn format_never_overruns() {
-        let mut b = [0u8; 16];
-        assert_eq!(format(&mut b, 1.5, 3), "1.500");
-        assert_eq!(format(&mut b, -0.25, 2), "-0.25");
-        assert_eq!(format(&mut b, 12345.0, 0), "12345");
-        // Too long for 16 bytes (a limit of 1E20 set over SCPI): all nines.
-        assert_eq!(format(&mut b, 1e20, 3), "99999999999.999");
-        assert_eq!(format(&mut b, -1e20, 3), "-99999999999.999");
-        assert_eq!(format(&mut b, 9.9e37, 0), "999999999999999");
-        assert_eq!(format(&mut b, f32::INFINITY, 1), "9999999999999.9");
-        assert_eq!(format(&mut b, f32::NEG_INFINITY, 0), "-999999999999999");
-        assert_eq!(format(&mut b, f32::NAN, 2), "0.00");
-    }
-
-    #[test]
-    fn format_no_negative_zero() {
-        let mut b = [0u8; 16];
-        // #113: open DC V leads, a few uV below 0 at 4 decimals.
-        assert_eq!(format(&mut b, -0.000_04, 4), "0.0000");
-        assert_eq!(format(&mut b, -0.000_06, 4), "-0.0001");
-        // The extra digit (dec + 1): -10 uV keeps its sign.
-        assert_eq!(format(&mut b, -0.000_01, 5), "-0.00001");
-        assert_eq!(format(&mut b, -0.4, 0), "0");
-        assert_eq!(format(&mut b, -1.25, 1), "-1.3");
-        assert_eq!(format(&mut b, 0.0, 3), "0.000");
-    }
-
-    #[test]
-    fn ohm_r0_gain_from_r1() {
-        // The dumped unit's record: r0 slot 1.005 (never calibrated), r1
-        // 1.002732, the DC mV x10 / x1 gain ratio 0.9895.
-        let (g0, g1, m10, m1) = (1.005f32, 1.002_732f32, 0.9895f32, 1.0f32);
-        assert_eq!(ohm_row_gain(1, g1, g1, m10, m1), g1);
-        assert_eq!(ohm_row_gain(3, 0.993751, g1, m10, m1), 0.993751);
-        assert_eq!(ohm_row_gain(0, g0, g1, m10, m1), ohm_row_gain(0, 1.0, g1, m10, m1));
-        // Device 2026-10-26, PA2 open: (r1, r0 as read with r1's gain x
-        // 1.0291) at 10 / 20 / 50 ohm. With the record's ratio r0 is within
-        // 0.2 % of r1.
-        for (r600, r60) in [(9.1141f32, 9.4608f32), (19.0848, 19.8285), (49.4137, 51.3537)] {
-            let fixed = r60 / (g1 * 1.0291) * ohm_row_gain(0, g0, g1, m10, m1);
-            assert!((fixed / r600 - 1.0).abs() < 0.002, "{fixed} vs {r600}");
-        }
-        // No record: the plain stock scale.
-        assert_eq!(ohm_row_gain(0, 1.0, 1.0, 1.0, 1.0), 1.0);
-        // The r0 row: the r1 row with OPS1 (R25 bit 0).
-        let mut r1 = CFG_F10_P8CLR[1];
-        r1[5] |= 1;
-        assert_eq!(OHM_R0_ROW, r1);
-    }
-
-    #[test]
-    fn ohm600_row_and_cycle() {
-        // The r5 row with R22 200 ms, R28 PB6 - AGND and R31 AGNDP9; phase
-        // A's R32 (OP1 on PB0) is the row's own.
-        let r5 = CFG_F10_P8CLR[5];
-        let d: Vec<usize> = (0..hy::CFG_LEN).filter(|&i| OHM600_ROW[i] != r5[i]).collect();
-        assert_eq!(d, vec![0x02, 0x08, 0x11]);
-        assert_eq!(OHM600_ROW[0x11] & 0x0F, 3);
-        assert_eq!(OHM600_ROW[0x12], OHM600_R32[0]);
-        let code = |v: f32| (v / OHM600_V) as i32;
-        // Device 2026-10-28, 5.5693 Mohm on another meter: Vx 0.374876 V,
-        // Vfb 1.047889 V. Per phase 2 results dropped (a switch transient
-        // first), the median of 3 (one spike in it).
-        let mut o = Ohm600::NEW;
-        let mut done = None;
-        let mut sw = vec![];
-        for v in [0.30, 0.3749, 0.374876, 0.3790, 0.374870] {
-            sw.extend(o.step(code(v), &mut done));
-        }
-        assert_eq!(sw, vec![0x39]);
-        assert!(done.is_none());
-        for v in [1.04, 1.0478, 1.047889, 1.047880, 1.047895] {
-            sw.extend(o.step(code(v), &mut done));
-        }
-        assert_eq!(sw, vec![0x39, 0x3C]);
-        let (a, b) = done.unwrap();
-        let k = o.kohm(a, b, 1.03).unwrap();
-        assert!((k / 5570.12 - 1.0).abs() < 2e-4, "{k}");
-        // 600 Mohm: Vx = Vfb * 600 / 610; above 1.03 x 600 Mohm, no drop
-        // and a jack driven above FB are OL.
-        let vf = 1.0475f32;
-        let k = o.kohm(code(vf * 600.0 / 610.0), code(vf), 1.03).unwrap();
-        assert!((k / 600_000.0 - 1.0).abs() < 1e-3, "{k}");
-        assert!(o.kohm(code(vf * 700.0 / 710.0), code(vf), 1.03).is_none());
-        assert!(o.kohm(code(vf), code(vf), 1.03).is_none());
-        assert!(o.kohm(code(1.06), code(vf), 1.03).is_none());
-        // The offset is taken off the drop: +17 uV at 600 Mohm is +0.1 %.
-        o.off = 17e-6;
-        let k2 = o.kohm(code(vf * 600.0 / 610.0), code(vf), 1.03).unwrap();
-        assert!((k2 / k - 1.001).abs() < 2e-4, "{k2} {k}");
-        // keep 1, skip 0: every result ends a phase.
-        let mut o = Ohm600 { skip: 0, keep: 1, ..Ohm600::NEW };
-        assert_eq!(o.step(1, &mut done), Some(0x39));
-        assert_eq!(o.step(2, &mut done), Some(0x3C));
-        assert_eq!(done, Some((1, 2)));
-    }
-
-    #[test]
-    fn ohm600_average() {
-        let mut o = Ohm600::NEW;
-        assert_eq!(o.average(100_000.0), 100_000.0);
-        assert_eq!(o.average(101_000.0), 100_500.0);
-        // A step over 2 %: the mean starts over.
-        assert_eq!(o.average(110_000.0), 110_000.0);
-        assert_eq!(o.hn, 1);
-        for k in [110_100.0, 110_200.0, 110_300.0, 110_400.0] {
-            o.average(k);
-        }
-        // The last OHM600_AVG (4) only.
-        assert_eq!(o.hn as usize, OHM600_AVG);
-        assert!((o.average(110_500.0) - 110_350.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn ohm600_digits() {
-        // The decade's 6000-count format; 3 % hysteresis at 6 / 60 Mohm once
-        // two readings are in.
-        let mut o = Ohm600 { hn: 2, ..Ohm600::NEW };
-        assert_eq!(o.decimals(5.57), 3);
-        assert_eq!(o.decimals(6.1), 3);
-        assert_eq!(o.decimals(6.2), 2);
-        assert_eq!(o.decimals(5.9), 2);
-        assert_eq!(o.decimals(5.8), 3);
-        assert_eq!(o.decimals(412.3), 1);
-        assert_eq!(o.decimals(59.0), 1);
-        assert_eq!(o.decimals(58.0), 2);
-        // The first reading of a window takes its decade at once.
-        let mut o = Ohm600 { dec: 1, hn: 1, ..Ohm600::NEW };
-        assert_eq!(o.decimals(5.9), 3);
-        // The extra digit at 3 decimals is 0.0001 Mohm = 0.1 kohm. Device
-        // 2026-10-28: 5.5705 Mohm with a reading sd of 0.0002 Mohm, so a
-        // mean of 4 at 0.1 kohm: shown.
-        let mut o = Ohm600::NEW;
-        for k in [5570.5, 5570.7, 5570.4, 5570.6] {
-            o.average(k);
-        }
-        assert!(o.ext(3));
-        // Twice that spread: not at 3 decimals, at 2 (1 kohm).
-        let mut o = Ohm600::NEW;
-        for k in [5570.0, 5570.6, 5569.8, 5570.9] {
-            o.average(k);
-        }
-        assert!(!o.ext(3));
-        assert!(o.ext(2));
-        // Not before the window is full.
-        let mut o = Ohm600::NEW;
-        o.average(5570.0);
-        assert!(!o.ext(1));
-        // Hysteresis: a mean sd of 1.0 digit keeps it on, does not turn it on.
-        let mut o = Ohm600::NEW;
-        for k in [5570.0, 5570.2, 5569.8, 5570.0] {
-            o.average(k);
-        }
-        // sd 0.163 kohm, of the mean 0.082: 0.82 digit at 3 decimals.
-        assert!(!o.ext(3));
-        o.ext_on = true;
-        assert!(o.ext(3));
-    }
-
-    #[test]
-    fn ohm600_learn_guards() {
-        let code = |v: f32| (v / OHM600_V) as i32;
-        let vf = 1.0479f32;
-        // The jack above FB (a charged capacitor, a source): never learned.
-        let mut o = Ohm600::NEW;
-        for _ in 0..4 {
-            o.learn(code(1.30), code(vf));
-        }
-        assert_eq!(o.leak, 0.0);
-        // A row write restarts the open run: the first open pair after it
-        // is skipped again.
-        let (a, b) = (code(vf - 485e-6), code(vf));
-        o.learn(a, b);
-        o.restart();
-        o.learn(a, b);
-        assert_eq!(o.leak, 0.0);
-        o.learn(a, b);
-        assert!(o.leak > 0.0);
-        // Frozen (a DBG:OHM6 leak value): open readings leave it.
-        o.leak = 1e-11;
-        o.learn_on = false;
-        o.learn(a, b);
-        o.learn(a, b);
-        assert_eq!(o.leak, 1e-11);
-    }
-
-    #[test]
-    fn ohm600_leak() {
-        let code = |v: f32| (v / OHM600_V) as i32;
-        let vf = 1.0479f32;
-        // Device 2026-10-28, open leads: Vfb - Vx = 485 uV (48.5 pA at
-        // 1.0474 V). The first open pair is skipped, then it is learned.
-        let mut o = Ohm600::NEW;
-        let (a, b) = (code(vf - 485e-6), code(vf));
-        o.learn(a, b);
-        assert_eq!(o.leak, 0.0);
-        o.learn(a, b);
-        let r_leak = 1.0 / o.leak;
-        assert!((r_leak / 21.6e9 - 1.0).abs() < 0.01, "{r_leak}");
-        // 600 Mohm in parallel with that leak: the drop carries both
-        // currents; the reading is the 600 Mohm.
-        let rx = 600e6f32;
-        let rp = rx * r_leak / (rx + r_leak);
-        let a = code(vf * rp / (rp + 1e7));
-        let k = o.kohm(a, code(vf), 1.03).unwrap();
-        assert!((k / 600_000.0 - 1.0).abs() < 1e-3, "{k}");
-        // Without the leak it reads ~2.7 % low.
-        let k0 = Ohm600::NEW.kohm(a, code(vf), 1.03).unwrap();
-        assert!((k0 / 600_000.0 - 0.973).abs() < 0.003, "{k0}");
-        // A resistor on the jacks (a drop far above the threshold) leaves it
-        // and restarts the open run.
-        let l = o.leak;
-        o.learn(code(0.3749), code(vf));
-        assert_eq!(o.leak, l);
-        o.learn(a, b);
-        assert_eq!(o.leak, l);
-    }
-
-    #[test]
-    fn ohm600_test_current() {
-        assert_eq!(ohm_test_current(OHM600, 0), Some(OHM600_ISC));
-        assert_eq!(ohm_test_current(OHM600, 1), Some(OHM600_ISC));
-        assert_eq!(ohm_test_current(6, 0), None);
-    }
-
-    #[test]
-    fn freq_glitch_source_loses() {
-        // Clean 40 Hz on one source, 13.334 / 26.668 Hz at 100 % duty on the
-        // other (device, AC+DC -> Hz): the clean source wins every time.
-        let f = 0.040002;
-        assert!(!freq_glitch(f, 50.0));
-        assert!(freq_glitch(0.013334, 100.0) && freq_glitch(0.026668, 99.96) && !freq_glitch(0.04, 0.2) && !freq_glitch(0.04, 99.9));
-        assert!(!freq_glitch(0.0, 100.0)); // no signal: 0 Hz, not a glitch
-        let clean = freq_change(f, 50.0, f);
-        for (g, d) in [(0.013334f32, 100.0f32), (0.026668, 100.0)] {
-            assert!(freq_change(g, d, g) > clean);
-            assert!(freq_change(g, d, 0.0) > clean);
-        }
-        // No history after a function change: a clean first result (change
-        // from 0) still beats a glitch.
-        assert!(freq_change(f, 50.0, 0.0) < freq_change(0.013334, 100.0, 0.013334));
-    }
-
-    /// `Freq::take`'s gate kinds besides Gate::Done: quiet (no edge for
-    /// FREQ_NOEDGE_MS), empty (no edge within the limit), late (counts, no end).
-    const Q: Gate = Gate::Quiet;
-    const E: Gate = Gate::Empty;
-    const L: Gate = Gate::Late;
-
-    fn freq0() -> Freq {
-        Freq { next: 0, src_alt: false, fresh: false, seen: [false; 2], zc: [0; 2], shown: false, last: [0.0; 2], lastd: [0.0; 2], change: [1e6; 2], f_khz: f32::NAN, duty: f32::NAN, range: 0, t0: 0, lastn: [0; 2], n: 0, prev: f32::NAN, conf: [false; 2], prov: false, hf_ok: false, hf_t: 0 }
-    }
-
-    #[test]
-    fn freq_take_zero_is_no_result() {
-        let f = 0.0400017f32;
-        // Device d2aff22: source 0 reads 0 Hz / 0 % in its first gates,
-        // source 1 the signal. Entry order as poll_freq_mode: 1, 0, 1, 0.
-        let mut q = freq0();
-        assert_eq!(q.take(1, f, 50.0, 1, Gate::Done), FreqPick::Src(1));
-        assert_eq!(q.take(0, 0.0, 0.0, 1, E), FreqPick::Src(1));
-        assert_eq!(q.take(1, f, 50.0, 1, Gate::Done), FreqPick::Src(1));
-        assert_eq!(q.take(0, 0.0, 0.0, 1, Gate::Done), FreqPick::Src(1)); // f 0: no result even when "whole"
-        assert_eq!(q.lastd[1], 50.0);
-        // Source 0 first with 0, then source 1 with 0 too: nothing (not 0.000 Hz).
-        let mut q = freq0();
-        assert_eq!(q.take(0, 0.0, 0.0, 1, E), FreqPick::None);
-        assert_eq!(q.take(1, 0.0, 0.0, 1, E), FreqPick::None);
-        assert_eq!(q.take(0, 0.0, 0.0, 1, E), FreqPick::None);
-        // ... no signal: both counted nothing twice -> 0.000 Hz.
-        assert_eq!(q.take(1, 0.0, 0.0, 1, E), FreqPick::NoSignal);
-        // A signal comes: shown at once.
-        assert_eq!(q.take(0, f, 50.0, 1, Gate::Done), FreqPick::Src(0));
-        // It goes away: one empty gate each is enough now.
-        assert_eq!(q.take(1, 0.0, 0.0, 1, E), FreqPick::Src(0));
-        assert_eq!(q.take(0, 0.0, 0.0, 1, E), FreqPick::NoSignal);
-        // An incomplete gate (`ok` false) with a value is no result either.
-        let mut q = freq0();
-        assert_eq!(q.take(1, 0.013, 30.0, 1, E), FreqPick::None);
-        // A glitch is no result, and does not count as "no signal".
-        assert_eq!(q.take(0, 0.013334, 100.0, 1, Gate::Done), FreqPick::None);
-        assert_eq!(q.take(1, 0.0, 0.0, 1, E), FreqPick::None);
-        assert_eq!(q.take(0, 0.013334, 100.0, 1, Gate::Done), FreqPick::None);
-        assert_eq!(q.take(1, 0.0, 0.0, 1, E), FreqPick::None);
-        // Both clean and equal: the tie stays with one of them (source 0).
-        let mut q = freq0();
-        q.take(1, f, 50.0, 1, Gate::Done);
-        assert_eq!(q.take(0, f, 50.0, 1, Gate::Done), FreqPick::Src(0));
-    }
-
-    /// A simulated reciprocal gate (DS-HY3131 14, the emulator's model): the
-    /// restart at t = 0, the gate opens on the first rising edge at `ph` s,
-    /// CTA counts SYSCLK from 0xfc0000 and stops on the first edge after the
-    /// overflow. Checks as `Dmm::freq_gate` (350 ms, then every 20 ms) until
-    /// a result or a timeout: (time ms, Gate, f kHz).
-    fn sim_gate(hz: f32, ph: f32, shown_khz: f32) -> (u32, Gate, f32) {
-        const CLK: f64 = 4_915_280.0;
-        let (hz, ph) = (hz as f64, ph as f64);
-        let periods = if hz > 0.0 { (0.0533333 * hz).ceil().max(1.0) } else { 0.0 };
-        let stop = ph + periods / hz.max(1e-9);
-        let mut t = FREQ_CHECK_MS as u32;
-        loop {
-            let ts = t as f64 / 1000.0;
-            let (ctb, ctc, cta) = if hz <= 0.0 || ts < ph {
-                (0, 0, 0xFC_0000)
-            } else {
-                let te = ts.min(stop);
-                let ticks = ((te - ph) * CLK) as u32;
-                let cyc = if ts >= stop { periods } else { ((ts - ph) * hz).floor() };
-                (cyc as u32, ticks / 2, (0xFC_0000 + ticks) & 0xFF_FFFF)
-            };
-            // The second CTA read, 50 us later.
-            let cta2 = if hz <= 0.0 || ts < ph || ts >= stop { cta } else { cta + 245 };
-            let g = gate_check(ctc, ctb, cta, cta2, t, shown_khz);
-            if g != Gate::Wait {
-                let (f, _) = counter_vals(ctc, ctb, cta);
-                return (t, g, f);
-            }
-            t += FREQ_RECHECK_MS as u32;
-        }
-    }
-
-    #[test]
-    fn freq_gate_low_frequencies() {
-        // 0.5 .. 50 Hz, the opening edge anywhere in the first period: a
-        // whole gate, within two periods + 53.3 ms (+ a recheck), at most
-        // 350 ms above ~6.7 Hz; f to 10 ppm.
-        for hz in [0.5f32, 1.0, 2.0, 5.0, 10.0, 50.0, 1000.0] {
-            for k in 0..8 {
-                let ph = k as f32 / 8.0 / hz;
-                for shown in [f32::NAN, 0.0, hz / 1000.0] {
-                    let (t, g, f) = sim_gate(hz, ph, shown);
-                    assert_eq!(g, Gate::Done, "{hz} Hz ph {ph} shown {shown}");
-                    assert!((f * 1000.0 - hz).abs() <= hz * 1e-5, "{hz} Hz: {f} kHz");
-                    let worst = (2000.0 / hz + 53.4).max(FREQ_CHECK_MS as f32) + FREQ_RECHECK_MS as f32;
-                    assert!(t as f32 <= worst, "{hz} Hz: {t} ms > {worst}");
-                    if hz > 6.8 {
-                        assert_eq!(t, FREQ_CHECK_MS as u32, "{hz} Hz");
-                    }
-                }
-            }
-        }
-        // No signal: given up after FREQ_NOEDGE_MS, quiet (no signal at
-        // once); with a 1 kHz value shown, at the first check (as before).
-        assert_eq!(sim_gate(0.0, 0.0, f32::NAN).1, Gate::Quiet);
-        assert!((FREQ_NOEDGE_MS..FREQ_NOEDGE_MS + FREQ_RECHECK_MS as u32).contains(&sim_gate(0.0, 0.0, f32::NAN).0));
-        assert_eq!(sim_gate(0.0, 0.0, 1.0), (FREQ_CHECK_MS as u32, Gate::Empty, 0.0));
-        // Below the range (0.2 Hz): no whole gate, given up.
-        assert!(matches!(sim_gate(0.2, 1.0, f32::NAN).1, Gate::Empty | Gate::Quiet | Gate::Late));
-    }
-
-    #[test]
-    fn freq_gate_limits() {
-        assert_eq!(gate_limit_ms(f32::NAN, false), FREQ_NOEDGE_MS);
-        assert_eq!(gate_limit_ms(f32::NAN, true), FREQ_GATE_MAX_MS);
-        assert_eq!(gate_limit_ms(0.0, true), FREQ_GATE_MAX_MS);
-        // With counts the gate opened: the input may have slowed down.
-        assert_eq!(gate_limit_ms(1.0, true), FREQ_GATE_MAX_MS);
-        assert_eq!(gate_limit_ms(1.0, false), FREQ_CHECK_MS as u32); // 1 kHz
-        assert!((1899..=1900).contains(&gate_limit_ms(0.002, false))); // 2 Hz: 3.5 x 500 + 150
-        assert_eq!(gate_limit_ms(0.0005, true), FREQ_GATE_MAX_MS); // 0.5 Hz: 7.15 s capped
-        assert_eq!(gate_limit_ms(0.0005, false), FREQ_NOEDGE_MS);
-        // A gate still counting below the limit waits; past the overflow
-        // but CTA moving is not over.
-        assert_eq!(gate_check(5, 1, 0x00_1000, 0x00_1100, 400, f32::NAN), Gate::Wait);
-        assert_eq!(gate_check(5, 1, 0x00_1000, 0x00_1000, 400, f32::NAN), Gate::Done);
-        assert_eq!(gate_check(5, 1, 0xFD_0000, 0xFD_0000, 400, f32::NAN), Gate::Wait);
-        assert_eq!(gate_check(5, 0, 0x00_1000, 0x00_1100, 4400, f32::NAN), Gate::Late);
-    }
-
-    #[test]
-    fn freq_take_step() {
-        // Device 2026-10-26, 1 Hz -> 0.5 Hz: a gate across the step read
-        // 1.402781 Hz (an input period cut short), then the slower gates
-        // were given up. Poll order as poll_freq_mode (sources 1, 0, ...);
-        // `f_khz` as poll_freq_mode sets it.
-        let mut q = freq0();
-        let mut show = |q: &mut Freq, i: usize, f: f32, g: Gate| -> (FreqPick, bool) {
-            let p = q.take(i, f, 50.0, 1, g);
-            match p {
-                FreqPick::Src(b) => q.f_khz = q.last[b],
-                FreqPick::NoSignal => q.f_khz = 0.0,
-                FreqPick::None => {}
-            }
-            (p, q.prov)
-        };
-        // Entry: the first value is final at once.
-        assert_eq!(show(&mut q, 1, 0.001, Gate::Done), (FreqPick::Src(1), false));
-        assert_eq!(show(&mut q, 0, 0.001, Gate::Done), (FreqPick::Src(0), false));
-        // The step: 1.4 Hz wins on change (source 0 had no earlier value),
-        // grey.
-        assert_eq!(show(&mut q, 1, 0.0014028, Gate::Done), (FreqPick::Src(1), true));
-        assert_eq!(show(&mut q, 0, 0.0, L), (FreqPick::Src(1), true));
-        // A late gate (counts, no end) is not "no signal".
-        assert_eq!(show(&mut q, 1, 0.0, L), (FreqPick::None, true));
-        // 0.5 Hz: grey until a second gate agrees.
-        assert_eq!(show(&mut q, 0, 0.0005, Gate::Done), (FreqPick::Src(0), true));
-        assert_eq!(show(&mut q, 1, 0.000500011, Gate::Done).1, false);
-        // No edge within 3.5 periods of the shown value: no signal, grey;
-        // the next one (quiet, or empty again) is final.
-        let mut q = freq0();
-        show(&mut q, 1, 0.01, Gate::Done);
-        assert_eq!(show(&mut q, 0, 0.0, E), (FreqPick::Src(1), false));
-        assert_eq!(show(&mut q, 1, 0.0, E), (FreqPick::NoSignal, true));
-        assert_eq!(show(&mut q, 0, 0.0, Q), (FreqPick::NoSignal, false));
-        // The signal back: its first value is final.
-        assert_eq!(show(&mut q, 1, 0.01, Gate::Done), (FreqPick::Src(1), false));
-        // A quiet gate (2.2 s without an edge) right after a value: grey too.
-        let mut q = freq0();
-        show(&mut q, 1, 0.001, Gate::Done);
-        assert_eq!(show(&mut q, 0, 0.0, Q), (FreqPick::Src(1), false));
-        assert_eq!(show(&mut q, 1, 0.0, Q), (FreqPick::NoSignal, true));
-        assert_eq!(show(&mut q, 0, 0.0, Q), (FreqPick::NoSignal, false));
-        // After a grey no signal the next value is final at once.
-        let mut q = freq0();
-        show(&mut q, 1, 0.001, Gate::Done);
-        show(&mut q, 0, 0.0, Q);
-        show(&mut q, 1, 0.0, Q);
-        assert_eq!(show(&mut q, 1, 0.0005, Gate::Done), (FreqPick::Src(1), false));
-    }
-
-    #[test]
-    fn freq_extra_digit() {
-        // One tick of the gate against one count of the extra digit.
-        assert!(freq_ext(10.0, 3, 491_520)); // 10 Hz, 100 ms: 0.00002 Hz
-        assert!(!freq_ext(50.0, 3, 294_912)); // 50 Hz, 60 ms: 0.00017 Hz
-        assert!(freq_ext(2.0, 3, 2_457_640)); // 2 Hz, 500 ms
-        assert!(freq_ext(1.0, 4, 262_400)); // 1 kHz (kHz, 4 decimals): 0.0000038 kHz
-        assert!(!freq_ext(5.0, 4, 262_400)); // 5 kHz: 0.000019 kHz
-        assert!(!freq_ext(10.0, 3, 0)); // no gate
-    }
-
-    #[test]
-    fn freq_take_quiet_gate() {
-        // One quiet gate (2.2 s without counts) is no signal at once after
-        // an entry; a source with a clean value keeps showing it.
-        let mut q = freq0();
-        assert_eq!(q.take(1, 0.0, 0.0, 0, Q), FreqPick::NoSignal);
-        let mut q = freq0();
-        assert_eq!(q.take(1, 0.04, 50.0, 300_000, Gate::Done), FreqPick::Src(1));
-        assert_eq!(q.take(0, 0.0, 0.0, 0, Q), FreqPick::Src(1));
-        let mut q = freq0();
-        q.take(1, 0.002, 50.0, 2_457_640, Gate::Done);
-        assert_eq!(q.lastn[1], 2_457_640);
-    }
-
-    #[test]
-    fn ctr_valid_gate() {
-        assert!(ctr_valid(3, 0x01_2000)); // whole gate: CTA past the overflow
-        assert!(!ctr_valid(0, 0x01_2000)); // no edges
-        assert!(!ctr_valid(2, 0xFD_0000)); // the 53.3 ms not run out
-    }
-
-    #[test]
-    fn freq_best_source() {
-        let c = [1e6f32; 2];
-        // No clean result yet: nothing; one source alone: that one.
-        assert_eq!(freq_best([false, false], [0.0; 2], c), None);
-        assert_eq!(freq_best([true, false], [0.04, 0.0], c), Some(0));
-        assert_eq!(freq_best([false, true], [0.0, 0.04], c), Some(1));
-        // Both: the smaller change (ties: source 0).
-        assert_eq!(freq_best([true; 2], [0.04, 0.0401], [1e-5, 1e-4]), Some(0));
-        assert_eq!(freq_best([true; 2], [0.04, 0.0401], [1e-4, 1e-5]), Some(1));
-        assert_eq!(freq_best([true; 2], [0.04, 0.04], c), Some(0));
-        // A source at 1/2, 1/3, 2/3 of the other loses, however steady.
-        for lo in [0.02f32, 0.013334, 0.026668] {
-            assert_eq!(freq_best([true; 2], [lo, 0.040002], [0.0, 1e-3]), Some(1), "{lo}");
-            assert_eq!(freq_best([true; 2], [0.040002, lo], [1e-3, 0.0]), Some(0), "{lo}");
-        }
-        // Not near a ratio, or no signal on one: by the change.
-        assert_eq!(freq_best([true; 2], [0.03, 0.04], [0.0, 1e-3]), Some(0));
-        assert_eq!(freq_best([true; 2], [0.0, 0.04], [1e6, 1e-3]), Some(1));
-        assert_eq!(freq_best([true; 2], [0.0, 0.0], c), Some(0));
-    }
-
-    #[test]
-    fn code_window_per_rate() {
-        // MEDIUM = the stock-plus-+1-digit windows of before.
-        assert_eq!(avg_cfg(Rate::Medium, false, 1, 0), Some((8, 120, true)));
-        assert_eq!(avg_cfg(Rate::Medium, false, 3, 1), Some((8, 120, true)));
-        assert_eq!(avg_cfg(Rate::Medium, false, 10, 2), Some((16, 150, true)));
-        assert_eq!(avg_cfg(Rate::Medium, false, 10, 0), Some((16, 150, false)));
-        assert_eq!(avg_cfg(Rate::Medium, false, 1, 3), None);
-        assert_eq!(avg_cfg(Rate::Medium, false, 8, 0), None);
-        assert_eq!(avg_cfg(Rate::Medium, false, 10, 5), None);
-        // SLOW: every AD1 DC range, longer.
-        assert_eq!(avg_cfg(Rate::Slow, false, 1, 0), Some((16, 120, true)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 1, 3), Some((16, 120, false)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 8, 1), Some((16, 60, false)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 9, 0), Some((16, 57, false)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 10, 3), Some((32, 150, true)));
-        assert_eq!(avg_cfg(Rate::Slow, false, 10, 6), Some((16, 240, false)));
-        // FAST, AC+DC, other functions: none.
-        for m in [1, 3, 7, 8, 9, 10] {
-            assert_eq!(avg_cfg(Rate::Fast, false, m, 1), None);
-            assert_eq!(avg_cfg(Rate::Medium, true, m, 1), None);
-        }
-        for m in [0, 2, 4, 11, 12, 13, 14, 15] {
-            assert_eq!(avg_cfg(Rate::Slow, false, m, 1), None);
-        }
-    }
-
-    #[test]
-    fn extra_digit_only_with_a_full_window() {
-        assert!(!ext_ok(true, 1));
-        assert!(!ext_ok(true, AVG_FULL - 1));
-        assert!(ext_ok(true, AVG_FULL));
-        assert!(ext_ok(true, 32));
-        assert!(!ext_ok(false, 32));
-    }
-
-    #[test]
-    fn extra_digit_layout_where_the_digit_can_appear() {
-        // Every averaged range with the +1 digit, 600 Mohm and Hz keep the
-        // layout; FAST, AC+DC and the ranges without the digit do not.
-        for rate in Rate::ALL {
-            for mode in 0..16u8 {
-                for range in 0..8i8 {
-                    let can = rate_window(rate, false, mode, range).1 || is_ohm600(mode, range) || mode == 14;
-                    assert_eq!(ext_possible(rate, false, mode, range), can);
-                    assert!(!ext_possible(rate, true, mode, range));
-                }
-            }
-        }
-        assert!(ext_possible(Rate::Medium, false, 1, 2));
-        assert!(!ext_possible(Rate::Fast, false, 1, 0));
-        assert!(!ext_possible(Rate::Slow, false, 1, 3));
-        assert!(!ext_possible(Rate::Slow, false, 3, 0));
-        assert!(ext_possible(Rate::Slow, false, 10, 3));
-        assert!(!ext_possible(Rate::Slow, false, 10, 4));
-    }
-
-    #[test]
-    fn code_window_step_reset_and_convergence() {
-        let mut a = Avg::new();
-        // Noise of +-3 codes around 1000: the mean is exact once full.
-        let mut m = 0.0;
-        for i in 0..20 {
-            m = a.push(if i % 2 == 0 { 1003 } else { 997 }, 8, 120);
-        }
-        assert_eq!(a.n, 8);
-        assert_eq!(m, 1000.0);
-        // Sub-code resolution: 1/n steps.
-        let mut a = Avg::new();
-        for x in [1000, 1001, 1001] {
-            m = a.push(x, 8, 120);
-        }
-        assert!((m - 1000.6667).abs() < 1e-3);
-        // A step of more than the threshold restarts the window at once.
-        let mut a = Avg::new();
-        for _ in 0..8 {
-            a.push(1000, 8, 120);
-        }
-        assert_eq!(a.push(1200, 8, 120), 1200.0);
-        assert_eq!(a.n, 1);
-        // Within the threshold it is averaged in.
-        assert_eq!(a.push(1300, 8, 120), 1250.0);
-        // A window length change (rate change) restarts it.
-        assert_eq!(a.push(1250, 16, 120), 1250.0);
-        assert_eq!(a.n, 1);
-        // 32 full-scale codes do not overflow.
-        let mut a = Avg::new();
-        for _ in 0..40 {
-            m = a.push(8_388_607, 32, 120);
-        }
-        assert_eq!(m, 8_388_607.0);
-    }
-
-    #[test]
-    fn fr05_conversion_periods() {
-        // The FR-05 table's times (datasheet: OSR * 30 / SYSCLK, x2 chopped).
-        assert_eq!(hy::ad1_period_us_r22(OSR_EARLY), 100_000);
-        assert_eq!(hy::ad1_period_us_r22(crate::fastvos::R22_FAST), 100_000);
-        assert_eq!(hy::ad1_period_us_r22(crate::fastvos::R22_FAST_B), 100_000);
-        assert_eq!(hy::ad1_period_us_r22(R22_MED), 200_000);
-        assert_eq!(hy::ad1_period_us_r22(OSR_SLOW), 400_000);
-        // Window spans (one reading per conversion in every rate): MEDIUM
-        // V r0 8 (1.6 s), ohm r1 16 (6.4 s at 0x17); SLOW 16 (6.4 s), SLOW
-        // ohm r0..r3 32 (12.8 s).
-        let span = |r, m, g, r22| avg_cfg(r, false, m, g).unwrap().0 as u32 * hy::ad1_period_us_r22(r22);
-        assert_eq!(span(Rate::Medium, 1, 0, R22_MED), 1_600_000);
-        assert_eq!(span(Rate::Medium, 10, 1, OSR_SLOW), 6_400_000);
-        assert_eq!(span(Rate::Slow, 1, 0, OSR_SLOW), 6_400_000);
-        assert_eq!(span(Rate::Slow, 10, 3, OSR_SLOW), 12_800_000);
-    }
-
-    #[test]
-    fn rate_names_and_codes() {
-        for (i, r) in Rate::ALL.iter().enumerate() {
-            assert_eq!(Rate::from_u8(i as u8), Some(*r));
-            assert_eq!(*r as usize, i);
-        }
-        assert_eq!(Rate::from_u8(3), None);
-        assert_eq!(RATE_NAMES[Rate::Medium as usize], "MED");
-    }
-
-    /// The AC settle's flat test on the device's 40 Hz square tail (decaf60,
-    /// 600 -> 60 V: 4.821 / 4.790 V shown for 4.768 V; the 1 % step took
-    /// them) and on a steady AC part.
-    #[test]
-    fn acs_flat_tail_and_steady() {
-        // the old rule took a 0.64 % fall as flat; now it is not
-        assert!(!acs_flat(4.821, -1.0, 4.790, true));
-        // the next AC phase: a 0.46 % fall over the DC phase gap
-        assert!(!acs_flat(4.790, -1.0, 4.76784, false));
-        // steady within the phase: rose, then fell 0.001 %
-        assert!(acs_flat(4.76784, 0.022, 4.76786, true));
-        assert!(acs_flat(4.76786, -0.00002, 4.76781, true));
-        // a slow decay: falls of 0.04 % then 0.035 % (q 0.875): 0.25 % left
-        assert!(!acs_flat(4.80, 0.0019, 4.7983, true));
-        // a fast one: 0.04 % then 0.008 % (q 0.2): 0.002 % left
-        assert!(acs_flat(4.80, 0.0019, 4.79962, true));
-        // no previous result
-        assert!(!acs_flat(-1.0, -1.0, 4.8, true));
-        // the RMS window filling after an input step (device ad97fd7): rising is not flat
-        assert!(!acs_flat(1.16636, -1.0, 2.38393, true));
-        assert!(!acs_flat(0.07952, -1.0, 1.16636, true));
-    }
-
-    #[test]
-    fn interval_mean() {
-        let (mut acc, mut last) = (0.0, None);
-        ema_ms(&mut acc, &mut last, 1000);
-        assert_eq!(acc, 0.0);
-        ema_ms(&mut acc, &mut last, 1107);
-        assert_eq!(acc, 107.0);
-        for i in 2..40 {
-            ema_ms(&mut acc, &mut last, 1000 + 107 * i);
-        }
-        assert!((acc - 107.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn acdc_down_needs_the_other_part() {
-        // After a reset nothing is known: no step down on one part (the DC
-        // phase's hypot(0, DC) of a pure AC signal).
-        assert!(!acdc_down_ok(0, 1));
-        assert!(!acdc_down_ok(0, 2));
-        // The DC part alone does not let the DC phase step down; the AC
-        // part does (bit 0), and vice versa for an AC-phase step (bit 1).
-        assert!(!acdc_down_ok(2, 1));
-        assert!(acdc_down_ok(1, 1));
-        assert!(acdc_down_ok(3, 1));
-        assert!(!acdc_down_ok(1, 2));
-        assert!(acdc_down_ok(3, 2));
-    }
-}
+#[path = "dmm_tests.rs"]
+mod tests;

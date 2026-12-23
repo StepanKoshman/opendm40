@@ -11,9 +11,22 @@
 
 use crate::lcd::{self, Color};
 
-/// A font, keyed by its original stock font-object address.
-#[derive(Clone, Copy)]
-pub struct Font(pub u32);
+/// A font: its number in stockfont_data.rs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Font(u8);
+
+impl Font {
+    /// The font whose object is at `addr` in the stock firmware. For
+    /// constants: a load of the number is one short instruction, of the
+    /// address a word of flash per use and a search per glyph.
+    pub const fn stock(addr: u32) -> Font {
+        let mut i = 0;
+        while data::FONT_ADDRS[i] != addr {
+            i += 1;
+        }
+        Font(i as u8)
+    }
+}
 
 // The glyph struct and the per-font data-access layer (Font::valid/line_h/
 // descent/glyph and Glyph::alpha) live in `mod data`; its `Glyph` is
@@ -243,6 +256,7 @@ mod data {
         /// Coverage of row `y` (0..h) into buf[..w]. HUF walks forward from
         /// `c` (asking the same row again or any later row is cheap, an
         /// earlier one restarts from the top); the other formats ignore it.
+        #[inline(never)]
         pub fn row(&self, c: &mut Cur, y: u32, buf: &mut [u8; MAXW]) {
             let w = (self.w as usize).min(MAXW);
             match self.fmt {
@@ -406,15 +420,15 @@ mod data {
 
     impl Font {
         pub fn line_h(&self) -> u16 {
-            font_data(self.0).map_or(0, |f| f.line_h)
+            font_data(self.0).line_h
         }
 
         pub fn descent(&self) -> i16 {
-            font_data(self.0).map_or(0, |f| f.descent)
+            font_data(self.0).descent
         }
 
         pub fn glyph(&self, code: u32) -> Option<Glyph> {
-            let fd = font_data(self.0)?;
+            let fd = font_data(self.0);
             if fd.fmt == HUF && !unsafe { *core::ptr::addr_of!(LUT_OK) } {
                 lut_init();
             }
@@ -448,22 +462,22 @@ mod data {
 }
 
 // Fonts used by the multimeter page (stock font-object addresses).
-pub const F78: Font = Font(0x0806_5070); // main readout
-pub const UNIT: Font = Font(0x0805_ECB8); // main unit
-pub const LETTERS: Font = Font(0x0805_DAB4); // button letters V/A, digits/units
-pub const F21: Font = Font(0x0806_67F8); // status bar
-pub const F14: Font = Font(0x0805_B138); // small labels, 1 bpp
-pub const HIST: Font = Font(0x0806_C3E8); // history boxes, 1 bpp
-pub const ASCII26: Font = Font(0x0805_92F0); // scope / generator
-pub const AUX_TAG: Font = Font(0x0805_965C);
-pub const MODE: Font = Font(0x0805_9D00); // 0x04 DC .. 0x08 diode, 32 px
-pub const BTN_GLYPH: Font = Font(0x0805_A9FC); // 04..08, 0x10 Hz, 0x11 cap, ohm, C
-pub const BATTERY: Font = Font(0x0804_FA4C); // 0x22..0x27
-pub const LOCK: Font = Font(0x0806_BF24); // 0x20 closed, 0x21 open
-pub const SAVE_BT: Font = Font(0x0805_B2E8); // 0x21 Bluetooth, 0x22 USB (ours)
-pub const ON_TAG: Font = Font(0x0806_C724);
-pub const LIGHTNING: Font = Font(0x0805_A0E0);
-pub const TEXT22: Font = Font(0x0806_B13C); // menu text, class B, 1 bpp (+ our ℃ / ℉)
+pub const F78: Font = Font::stock(0x0806_5070); // main readout
+pub const UNIT: Font = Font::stock(0x0805_ECB8); // main unit
+pub const LETTERS: Font = Font::stock(0x0805_DAB4); // button letters V/A, digits/units
+pub const F21: Font = Font::stock(0x0806_67F8); // status bar
+pub const F14: Font = Font::stock(0x0805_B138); // small labels, 1 bpp
+pub const HIST: Font = Font::stock(0x0806_C3E8); // history boxes, 1 bpp
+pub const ASCII26: Font = Font::stock(0x0805_92F0); // scope / generator
+pub const AUX_TAG: Font = Font::stock(0x0805_965C);
+pub const MODE: Font = Font::stock(0x0805_9D00); // 0x04 DC .. 0x08 diode, 32 px
+pub const BTN_GLYPH: Font = Font::stock(0x0805_A9FC); // 04..08, 0x10 Hz, 0x11 cap, ohm, C
+pub const BATTERY: Font = Font::stock(0x0804_FA4C); // 0x22..0x27
+pub const LOCK: Font = Font::stock(0x0806_BF24); // 0x20 closed, 0x21 open
+pub const SAVE_BT: Font = Font::stock(0x0805_B2E8); // 0x21 Bluetooth, 0x22 USB (ours)
+pub const ON_TAG: Font = Font::stock(0x0806_C724);
+pub const LIGHTNING: Font = Font::stock(0x0805_A0E0);
+pub const TEXT22: Font = Font::stock(0x0806_B13C); // menu text, class B, 1 bpp (+ our ℃ / ℉)
 
 /// Stock alignment 0..8: 0 left/top, 1 left/vcenter, 2 left/bottom, 3 right/top,
 /// 4 right/vcenter, 5 right/bottom, 6 hcenter/top, 7 hcenter/bottom, 8 center.
@@ -510,10 +524,10 @@ include!("stockfont_usb.rs");
 ///   Ω  ...###..  ..##.##.  .##...##  .##...##  .##...##  ..##.##.
 ///      ...#.#..  ...#.#..  .###.###        °  ..##.  .#..#  .#..#  ..##.
 ///   σ  .######  ##..##.  ##..##.  ##..##.  ##..##.  ##..##.  .####..
-static HAND_GLYPHS: [(u32, char, bool, u8, u8, u8, i8, &[u8]); 3] = [
-    (0x0804_F24C, '\u{3a9}', false, 8, 9, 8, 1, &[0x00, 0x1c, 0x5f, 0x38, 0xf8, 0x06, 0x3d, 0xf2, 0x71]),
-    (0x0804_F24C, '\u{b0}', false, 5, 4, 6, 6, &[0x06, 0x99, 0x60]),
-    (0x0805_B138, '\u{3c3}', false, 7, 7, 7, 0, &[0x7d, 0xfe, 0x0c, 0x1f, 0xff, 0xa0, 0x00]),
+static HAND_GLYPHS: [(Font, char, bool, u8, u8, u8, i8, &[u8]); 3] = [
+    (Font::stock(0x0804_F24C), '\u{3a9}', false, 8, 9, 8, 1, &[0x00, 0x1c, 0x5f, 0x38, 0xf8, 0x06, 0x3d, 0xf2, 0x71]),
+    (Font::stock(0x0804_F24C), '\u{b0}', false, 5, 4, 6, 6, &[0x06, 0x99, 0x60]),
+    (Font::stock(0x0805_B138), '\u{3c3}', false, 7, 7, 7, 0, &[0x7d, 0xfe, 0x0c, 0x1f, 0xff, 0xa0, 0x00]),
 ];
 
 /// Glyph of `ch`. The stock DMM fonts have only the units they need: no W in
@@ -525,7 +539,7 @@ fn glyph_or_twin(font: Font, ch: char) -> Option<(Glyph, i16)> {
     if let Some(g) = font.glyph(ch as u32) {
         return Some((g, 0));
     }
-    match OWN_GLYPHS.iter().chain(USB_GLYPHS.iter()).chain(HAND_GLYPHS.iter()).find(|o| o.0 == font.0 && o.1 == ch) {
+    match OWN_GLYPHS.iter().chain(USB_GLYPHS.iter()).chain(HAND_GLYPHS.iter()).find(|o| o.0 == font && o.1 == ch) {
         Some(&(_, _, four, w, h, adv, yoff, b)) => Some((Glyph::own(b, four, w, h, adv, yoff), 0)),
         None if ch == 'W' => font.glyph('V' as u32).map(|g| (g, (g.w as i16 * 9 + 8) / 16)),
         None => None,
@@ -550,6 +564,8 @@ fn twin_alpha(g: &Glyph, twin: i16, gx: u32, gy: u32) -> u8 {
     if t > 0 && gx >= t && gx - t < w { a.max(g.alpha(gx - t, gy)) } else { a }
 }
 
+// One copy for glyphs / glyphs_outlined / the others (flash: region B).
+#[inline(never)]
 fn layout(font: Font, r: Rect, text: &str, align: u8, spacing: i8, out: &mut [Option<Placed>; MAXG]) -> usize {
     // Measure.
     let mut n = 0;
@@ -770,6 +786,7 @@ pub fn label(font: Font, r: Rect, text: &str, fg: Color, bg: Color, align: u8, s
 /// rows 2k, 2k + 1 below/above the baseline become half-size row k, so odd
 /// glyph heights do not shift it. Used for the small +1 digit after the F78
 /// readout.
+#[inline(never)] // size
 pub fn label_half(font: Font, r: Rect, c: char, base: i16, fg: Color, bg: Color) {
     if r.w <= 0 || r.h <= 0 {
         return;
@@ -960,6 +977,119 @@ pub fn glyphs(font: Font, r: Rect, text: &str, fg: Color, bg: Color, align: u8, 
     crate::probe::end();
 }
 
+/// `glyphs` with an outline: each ink pixel's 8 neighbours take `ol`
+/// (as strong as their ink), then the text in `fg` on top; only the text's
+/// box grown by 1 px is painted (on `bg`). The value on the DMM's beeper
+/// band (ui.rs band_aux: orange on green, outlined in black, owner
+/// 2026-11-12). Up to 126 x 28 px of text (else plain `glyphs`).
+// Region A2 (zero-wait, after the shim; 2.3 KiB were free): B and C have
+// no room left for it (0.4.24). Its callees (layout, Glyph::row, blend,
+// ramp) stay in B.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.a2.glyphs_outlined")]
+pub fn glyphs_outlined(font: Font, r: Rect, text: &str, fg: Color, ol: Color, bg: Color, align: u8, spacing: i8) {
+    // The coverage is decoded a row at a time (each glyph's cursor), three
+    // rows kept: no box-sized buffer on the stack (the stack's 20 KiB
+    // headroom, build.sh).
+    const CW: usize = 128;
+    let mut pl: [Option<Placed>; MAXG] = [const { None }; MAXG];
+    let n = layout(font, r, text, align, spacing, &mut pl);
+    // The glyphs' box (screen), grown by the outline's 1 px.
+    let (mut x0, mut y0, mut x1, mut y1) = (i16::MAX, i16::MAX, i16::MIN, i16::MIN);
+    for p in pl[..n].iter().flatten() {
+        if p.g.w == 0 || p.g.h == 0 {
+            continue;
+        }
+        x0 = x0.min(p.x - 1);
+        y0 = y0.min(p.y - 1);
+        x1 = x1.max(p.x + p.g.w as i16 + p.twin);
+        y1 = y1.max(p.y + p.g.h as i16);
+    }
+    if x0 > x1 {
+        return;
+    }
+    if (x1 - x0 + 1) as usize > CW || x0 < 0 || y0 < 0 {
+        glyphs(font, r, text, fg, bg, align, spacing);
+        return;
+    }
+    if !lcd::rows_hit(y0, y1) {
+        return;
+    }
+    let bw = (x1 - x0 + 1) as usize;
+    // Screen row y's coverage (0..15) over x0..=x1; rows in order from y0.
+    let row = |curs: &mut [Cur; MAXG], y: i16, out: &mut [u8; CW]| {
+        out.fill(0);
+        let mut buf = [0u8; MAXW];
+        for (k, p) in pl[..n].iter().enumerate() {
+            let Some(p) = p else { continue };
+            if p.g.w == 0 || y < p.y || y >= p.y + p.g.h as i16 {
+                continue;
+            }
+            p.g.row(&mut curs[k], (y - p.y) as u32, &mut buf);
+            for gx in 0..p.g.w as i16 + p.twin {
+                let k = (p.x - x0 + gx) as usize;
+                out[k] = out[k].max(twin_buf(&buf, p.g.w, p.twin, gx as usize));
+            }
+        }
+    };
+    // Pass 1: the ink's box (the glyph boxes' empty rows and columns are
+    // not painted: the text keeps its margins).
+    let mut curs = [Cur::default(); MAXG];
+    let mut cur = [0u8; CW];
+    let (mut ix0, mut ix1, mut iy0, mut iy1) = (bw, 0usize, i16::MAX, i16::MIN);
+    for y in y0..=y1 {
+        row(&mut curs, y, &mut cur);
+        for (x, &v) in cur[..bw].iter().enumerate() {
+            if v != 0 {
+                (ix0, ix1, iy0, iy1) = (ix0.min(x), ix1.max(x), iy0.min(y), iy1.max(y));
+            }
+        }
+    }
+    if ix0 > ix1 {
+        return;
+    }
+    let (ix0, ix1, iy0, iy1) = (ix0.saturating_sub(1), (ix1 + 1).min(bw - 1), iy0 - 1, iy1 + 1);
+    let Some((ya, yb)) = lcd::clip_rows(iy0, iy1) else {
+        return;
+    };
+    // Pass 2: the rows again, three at a time (above, this, below).
+    let olr = ramp(ol, bg);
+    let mut curs = [Cur::default(); MAXG];
+    let (mut up, mut nx) = ([0u8; CW], [0u8; CW]);
+    cur = [0u8; CW];
+    #[cfg(test)]
+    crate::probe::begin(crate::probe::TEXT, bg);
+    #[cfg(test)]
+    crate::probe::sub(0);
+    let (sx0, sx1) = (x0 + ix0 as i16, x0 + ix1 as i16);
+    lcd::set_window(sx0 as u16, ya as u16, sx1 as u16, yb as u16);
+    for y in y0..=y1 + 1 {
+        // nx: row y; cur: y - 1; up: y - 2.
+        up = cur;
+        cur = nx;
+        if y <= y1 {
+            row(&mut curs, y, &mut nx);
+        } else {
+            nx = [0u8; CW];
+        }
+        let sy = y - 1;
+        if sy < ya || sy > yb {
+            continue;
+        }
+        let mut out = if sx1 < lcd::W as i16 { lcd::row_out(sy, sx0) } else { lcd::Out::panel() };
+        for x in ix0..=ix1 {
+            let (l, h) = (x.saturating_sub(1), (x + 1).min(bw - 1));
+            let mut o = 0u8;
+            for k in l..=h {
+                o = o.max(up[k]).max(cur[k]).max(nx[k]);
+            }
+            out.px(blend(fg, olr[o as usize], cur[x]));
+        }
+    }
+    #[cfg(test)]
+    crate::probe::end();
+}
+
 /// Width in pixels of `text` as `label` lays it out (pen advance plus the
 /// last glyph's width), e.g. to place a tag right before right-aligned text.
 pub fn text_width(font: Font, text: &str, spacing: i8) -> i16 {
@@ -1017,16 +1147,16 @@ pub fn unit_text<'a>(u: &str, buf: &'a mut [u8; 16]) -> &'a str {
 
 /// Fonts of the stock scope page (stock font-object addresses; embedded by
 /// tools/mkstockfont.py).
-pub const SC_C: Font = Font(0x0805_4828); // 10x16 status letters ' R U N S T O P W A I D H
-pub const SC_F12: Font = Font(0x0804_F24C); // 12 px texts (ASCII of 0x0805471c + own table)
-pub const SC_F16: Font = Font(0x0804_F260); // 16 px popup texts (ASCII 0x080534c4)
-pub const SC_F20: Font = Font(0x0805_4148); // 20 px panel buttons
+pub const SC_C: Font = Font::stock(0x0805_4828); // 10x16 status letters ' R U N S T O P W A I D H
+pub const SC_F12: Font = Font::stock(0x0804_F24C); // 12 px texts (ASCII of 0x0805471c + own table)
+pub const SC_F16: Font = Font::stock(0x0804_F260); // 16 px popup texts (ASCII 0x080534c4)
+pub const SC_F20: Font = Font::stock(0x0805_4148); // 20 px panel buttons
 pub const SC_F22: Font = TEXT22; // 22 px tab labels, toasts
-pub const SC_PROBE: Font = Font(0x0805_4FC0); // coupling / probe glyph 0x2c..0x45
-pub const SC_EDGE: Font = Font(0x0805_5014); // trigger edge 0x20 rising / 0x21 falling
-pub const SC_MARK: Font = Font(0x0806_5558); // 12x12 marker glyphs 0x20..0x4b
-pub const SC_BATT: Font = Font(0x0806_BD44); // battery 0x22 outline, 0x23.. level
-pub const SC_DIGITS: Font = Font(0x0805_C5DC); // 20 px digits (generator / keypad)
+pub const SC_PROBE: Font = Font::stock(0x0805_4FC0); // coupling / probe glyph 0x2c..0x45
+pub const SC_EDGE: Font = Font::stock(0x0805_5014); // trigger edge 0x20 rising / 0x21 falling
+pub const SC_MARK: Font = Font::stock(0x0806_5558); // 12x12 marker glyphs 0x20..0x4b
+pub const SC_BATT: Font = Font::stock(0x0806_BD44); // battery 0x22 outline, 0x23.. level
+pub const SC_DIGITS: Font = Font::stock(0x0805_C5DC); // 20 px digits (generator / keypad)
 
 /// Row j (0 = outermost) of a rounded corner of radius r starts INSET[r][j]
 /// px in (FUN_0801d754 / FUN_0801d0e4 thresholded a > 0x7f; port
@@ -1070,6 +1200,7 @@ fn corner_inside(r: i16, k: i16, j: i16) -> bool {
 }
 
 impl Rect {
+    #[inline(never)] // size
     pub const fn has(&self, x: i16, y: i16) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }

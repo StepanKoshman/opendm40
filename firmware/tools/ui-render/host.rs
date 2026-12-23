@@ -252,6 +252,7 @@ pub mod mmio {
     }
     pub unsafe fn modify32(_: u32, _: u32, _: u32) {}
     pub fn spin(_: u32) {}
+    pub unsafe fn wait_eq(_: u32, _: u32, _: u32) {}
 }
 
 extern "C" {

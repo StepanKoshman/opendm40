@@ -1350,37 +1350,40 @@ pub static HUF_SYM: [u8; 124] = [
     0x0B, 0x01, 0x02, 0x03, 0x04, 0x05, 0x06, 0x07, 0x08, 0x09, 0x0A, 0x0C, 0x0D, 0x0E, 0x1B, 0x10, 0x11, 0x12, 0x14, 0x15, 0x16, 0x13, 0x18, 0x19,
 ];
 
-/// Resolve a stock font-object address to its embedded data.
-pub fn font_data(addr: u32) -> Option<&'static FontData> {
-    match addr {
-        0x08065070 => Some(&F78_FD),
-        0x0805ECB8 => Some(&UNIT_FD),
-        0x0805DAB4 => Some(&LETTERS_FD),
-        0x080667F8 => Some(&F21_FD),
-        0x0805B138 => Some(&F14_FD),
-        0x0806C3E8 => Some(&HIST_FD),
-        0x080592F0 => Some(&ASCII26_FD),
-        0x0805965C => Some(&AUX_TAG_FD),
-        0x08059D00 => Some(&MODE_FD),
-        0x0805A9FC => Some(&BTN_GLYPH_FD),
-        0x0804FA4C => Some(&BATTERY_FD),
-        0x0806BF24 => Some(&LOCK_FD),
-        0x0805B2E8 => Some(&SAVE_BT_FD),
-        0x0806C724 => Some(&ON_TAG_FD),
-        0x0805A0E0 => Some(&LIGHTNING_FD),
-        0x0806B13C => Some(&TEXT22_FD),
-        0x08059428 => Some(&G_08059428_FD),
-        0x0805C5DC => Some(&K_FONT_FD),
-        0x0805592C => Some(&ICONS_FD),
-        0x08054828 => Some(&SC_C_FD),
-        0x0804F24C => Some(&SC_F12_FD),
-        0x08054148 => Some(&SC_F20_FD),
-        0x08054FC0 => Some(&SC_PROBE_FD),
-        0x08055014 => Some(&SC_EDGE_FD),
-        0x08065558 => Some(&SC_MARK_FD),
-        0x0806BD44 => Some(&SC_BATT_FD),
-        0x0804F260 => Some(&SC_F16_FD),
-        _ => None,
-    }
+/// The stock address of each font object, by font number (`Font::stock`).
+pub const FONT_ADDRS: [u32; 27] = [
+    0x08065070, // F78
+    0x0805ECB8, // UNIT
+    0x0805DAB4, // LETTERS
+    0x080667F8, // F21
+    0x0805B138, // F14
+    0x0806C3E8, // HIST
+    0x080592F0, // ASCII26
+    0x0805965C, // AUX_TAG
+    0x08059D00, // MODE
+    0x0805A9FC, // BTN_GLYPH
+    0x0804FA4C, // BATTERY
+    0x0806BF24, // LOCK
+    0x0805B2E8, // SAVE_BT
+    0x0806C724, // ON_TAG
+    0x0805A0E0, // LIGHTNING
+    0x0806B13C, // TEXT22
+    0x08059428, // G_08059428
+    0x0805C5DC, // K_FONT
+    0x0805592C, // ICONS
+    0x08054828, // SC_C
+    0x0804F24C, // SC_F12
+    0x08054148, // SC_F20
+    0x08054FC0, // SC_PROBE
+    0x08055014, // SC_EDGE
+    0x08065558, // SC_MARK
+    0x0806BD44, // SC_BATT
+    0x0804F260, // SC_F16
+];
+static FONTS: [&FontData; 27] = [&F78_FD, &UNIT_FD, &LETTERS_FD, &F21_FD, &F14_FD, &HIST_FD, &ASCII26_FD, &AUX_TAG_FD, &MODE_FD, &BTN_GLYPH_FD, &BATTERY_FD, &LOCK_FD, &SAVE_BT_FD, &ON_TAG_FD, &LIGHTNING_FD, &TEXT22_FD, &G_08059428_FD, &K_FONT_FD, &ICONS_FD, &SC_C_FD, &SC_F12_FD, &SC_F20_FD, &SC_PROBE_FD, &SC_EDGE_FD, &SC_MARK_FD, &SC_BATT_FD, &SC_F16_FD];
+
+/// Font number -> its embedded data.
+pub fn font_data(n: u8) -> &'static FontData {
+    FONTS[n as usize]
 }
 

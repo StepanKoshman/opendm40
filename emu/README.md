@@ -46,6 +46,11 @@ and take screenshots. Nothing here talks to a real meter.
 | SPI flash dump, 16 MiB | `stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin` | Required unless `--disk`. Copied once to `emu/out/disk.bin`, the working copy |
 | Stock application | `dm40_v_2_6.dec.bin` (repo root) | Only for `stock` and `chain` without `--app`: `python3 stock/dm40fw.py decode stock/vendor/dm40_v_2_6.bin dm40_v_2_6.dec.bin` ([stock/README.md](../stock/README.md)) |
 
+Without the dumps `run.py` makes a blank internal flash (default calibration)
+and a freshly formatted disk in `emu/out/` (`mkfs.fat` needed): enough for
+`fwrs`, so for most tests; `stock`, `chain` and
+[`recoverytest.py`](recoverytest.py) need them.
+
 The dumps and the UID file come from your own meter and are not in the
 repository. The dumps live in the private clone in `stock/re/` ([firmware/README.md](../firmware/README.md#stock-firmware-analysis-private)).
 The emulator only reads them: images are composed in `emu/out/` (git-ignored).
@@ -101,6 +106,7 @@ seconds.
 | `--key NAME[@T]` | `menu`, `run`, `auto`, `mf`, `power`, `power-hold`, `pa2` |
 | `--dmm SPEC[@T]` | what is connected to the DMM jacks, several specs with `;`: elements such as `vsrc:1.234`, `isrc:0.0123`, `r:4700`, `c:100e-9`, `open`, or the older keys `dcv:1.234`, `acv:1.0@50`, `ohm:4700`. Syntax: [emu/hy3131/README.md](hy3131/README.md) |
 | `--vin V[@T]` | DC volts on V-COM (older form of `--dmm`) |
+| `--trig-map` | a comparator trigger map in the calibration record when it has none (the blank flash: without one the firmware triggers in software) |
 | `--scope SHAPE,HZ,VPP[,OFFSET][@T]` | scope input: `sine`, `square`, `triangle`, `ramp`, `dc`, `noise` |
 | `--script FILE` | timed events, one per line: `T tap X Y`, `drag`, `key K`, `shot PNG`, `dmm SPEC`, `vin V`, `scope SPEC`, `monitor <Renode command>` |
 | `--usbip T`, `--usbip-port P` | start the USB/IP server at T (default port 3240) |
@@ -245,6 +251,7 @@ recorded.
 | Test | What it checks | Runtime | Port |
 |---|---|---|---|
 | [`wavtest.py`](wavtest.py) | waveform readout (WAV:DATA?, DIGitize, preamble) against the input sine, over USBTMC and Bluetooth | ~5 min | 24140, BT 24141 |
+| [`longrectest.py`](longrectest.py) | the long scope record (STOP / SINGle / DIGitize, 50 MS/s .. 50 kS/s): its length, every sample on the input sine; the memory handed over to a CSV recording, CH2 and Persist DPO and back, under running, waiting and stopped captures; Save CSV of it; `--mix N` random steps | ~20 min | free |
 | [`hwtrigrectest.py`](hwtrigrectest.py) | comparator trigger (on, Normal): DIGitize / SINGle records at 1 us .. 200 ms/div are the whole record (`rec_split`, trimmed to `pre_for` + `post_rec`; from 100 ms/div the coded ring's span), the edge at the estimate, the input sine; `--sw` prints the software trigger's lengths | | 24170 |
 | [`hy3131/wavetest.py`](hy3131/wavetest.py) | the DMM Wave view (scope page, source DMM); build with `--features ad2-isr` | | 3591 |
 | [`railstest.py`](railstest.py) | analog rails (PE2 / PC4, `run.py --rail-log`) after a boot with Both always and a switch to Auto on the Scope page: the scope rail comes on, never both rails off | | free (50000-50999) |
@@ -300,7 +307,11 @@ recorded.
 | [`limitsbacktest.py`](limitsbacktest.py) | MENU / Back on Hold & Limits and Record: one page up (the range page or the multimeter); the range pages' Record button, Start / Stop | ~2 min | free |
 | [`chartunittest.py`](chartunittest.py) | DMM trend chart after a range change to another unit that reads OL (#93) | | free |
 | [`chartreltest.py`](chartreltest.py) | DMM trend chart keeps its points on REL on / off, as the stock (#98) | | free |
-| [`touchpagetest.py`](touchpagetest.py) | the touch test page and touch calibration | | 65200-65300 |
+| [`faulttest.py`](faulttest.py) | the built image's fault handler in Unicorn (no Renode, no dumps): the record, the return addresses, the reset or the wait | ~10 s | - |
+| [`faultlivetest.py`](faultlivetest.py) | faults on purpose (DBG:FAULT TEST, HANG, NULL, STACK): the restart, the reason, the record's function | ~2 min | free |
+| [`kernelstest.py`](kernelstest.py) | the asm kernels of the built image (src/arm.rs) in Unicorn against plain Python: random lengths, alignments, registers | ~10 s | - |
+| [`sleeptest.py`](sleeptest.py) | the core's idle sleep: its share of the time by page, the firmware's clock right after it (the cycle counter stops in WFI) | ~3 min | - |
+| [`pcprof.py`](pcprof.py) | not a test: where the CPU time goes on a page (PC samples by function, callers), calls per second (`--count`), the hottest addresses of a function (`--pcs`, all: `--dump`) | ~1 min | - |
 | [`xramtest.py`](xramtest.py) | the extra RAM areas (backup SRAM after the settings record, USBHS FIFO RAM) start zeroed over stale bytes; the settings record survives DBG:RESET while their buffers are in use | ~4 min | 64600-64699 |
 | [`smoothtest.py`](smoothtest.py) | page, popup and DMM function changes: no refresh shows a large part of the screen neither old nor new (a cleared background, a popup closed and reopened); prints each redraw's time | ~2 min | - |
 | [`tempinfotest.py`](tempinfotest.py) | the temperature page's cold junction line follows an offset step (#142) | | free |

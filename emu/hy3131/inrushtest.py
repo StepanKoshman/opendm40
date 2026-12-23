@@ -64,6 +64,7 @@ T2 = T1 + 14.0
 T3 = T2 + 8.0
 os.environ['USBIP_PORT'] = str(A.port)
 sys.path.insert(0, EMU)
+import run  # noqa: E402
 import usbip_client as uc  # noqa: E402
 import emusync  # noqa: E402
 
@@ -80,7 +81,7 @@ OUT = os.path.join(EMU, 'out')
 os.makedirs(OUT, exist_ok=True)
 tag = 'inrush-%d-%d' % (A.port, os.getpid())
 disk = os.path.join(OUT, '%s.disk.bin' % tag)
-shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+shutil.copy(run.DISK_SRC, disk)
 script = os.path.join(OUT, '%s.script' % tag)
 sys.path.insert(0, EMU)
 import regionc  # noqa: E402

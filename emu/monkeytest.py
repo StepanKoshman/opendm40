@@ -52,6 +52,7 @@ ap.add_argument('--ping', type=int, default=10, help='uptime check every N input
 ap.add_argument('--home', type=int, default=60, help='MENU / main menu check every N inputs (default 60)')
 ap.add_argument('--timeout', type=float, default=15, help='a reply later than this (wall s) = a hang (default 15)')
 ap.add_argument('--scpi', type=float, default=0.25, help='share of SCPI commands among the inputs (default 0.25)')
+ap.add_argument('--tour', type=float, default=0.03, help='chance per input to go to a page of TOUR (default 0.03)')
 ap.add_argument('--no-mips', action='store_true', help='default CPU speed instead of --fast')
 ap.add_argument('--disk', help='SPI disk image (copied first; default: a copy of emu/out/disk.bin, the working copy '
                 'run.py makes from the MSC dump)')
@@ -105,7 +106,72 @@ PLAIN = [  # SCPI commands and queries without a free number
     ':::', 'VOLT:RANG', 'BOGUS:CMD 1', 'CONF:VOLT 6;:READ?', 'A' * 300]
 
 
+# (No 'noise': at 50 MS/s its comparator edges stop the emulator's clock.)
+SOURCES = ['dmm open', 'dmm dcv:1.234', 'dmm dcv:-12.5', 'dmm dcv:0.0123', 'dmm dcv:230', 'dmm acv:1.0@50',
+           'dmm acv:230@50', 'dmm acv:0.02@1000', 'dmm ohm:0.5', 'dmm ohm:100', 'dmm ohm:4700', 'dmm ohm:1000000',
+           'dmm c:100e-9', 'dmm c:470e-6', 'dmm isrc:0.0123', 'dmm isrc:3',
+           'scope sine,1000,1', 'scope square,50,3', 'scope square,9600,3,1.5',
+           'scope sine,2000000,2', 'scope dc,1,0,2.5', 'scope triangle,100000,30', 'scope sine,1000,0.002']
+
+
+def doc_commands():
+    """[(header, the example arguments)] of docs/manual/scpi-reference.md's
+    tables, DBG: ones not."""
+    out = []
+    for ln in open(os.path.join(ROOT, 'docs/manual/scpi-reference.md'), encoding='utf-8'):
+        m = re.match(r'\| ((?:[^|\\]|\\.)*) \|((?:[^|\\]|\\.)*)', ln)
+        for h in re.findall(r'`([*A-Z:\[][^`]*)`', m.group(1)) if m else []:
+            if not h.startswith('DBG'):
+                out.append((h, re.findall(r'[A-Z][A-Za-z0-9]*|-?[0-9][0-9.E-]*', ' '.join(re.findall(r'`([^`]*)`', m.group(2))))))
+    return out
+
+
+DOCS = doc_commands()
+
+
+def doc_line():
+    h, args = R.choice(DOCS)
+    query = h.endswith('[?]') and R.random() < 0.3 or h.endswith('?')
+    h = re.sub(r'\[\?\]$', '', h)
+    h = re.sub(r'\[([^]]*)\]', lambda m: R.choice([m.group(1), '']), h).rstrip('?').lstrip(':')
+    if R.random() < 0.7:
+        h = re.sub('[a-z]', '', h)
+    n = R.choice([0, 1, 1, 1, 1, 2, 3])
+    a = ','.join(R.choice(args) if args and R.random() < 0.7 else R.choice(EDGE) for _ in range(n))
+    return h + ('?' if query else '') + (' ' + a if a else '')
+
+
+MENU = ['DBG:KEY 0'] * 3
+SETTINGS = MENU + ['DBG:TAP 339,220']
+TOUR = [  # the way to pages random taps seldom reach, then the monkey goes on there
+    MENU + ['DBG:TAP 240,27'],  # Gallery
+    MENU + ['DBG:TAP 240,297'],  # the combined view
+    MENU + ['DBG:TAP 339,105'],  # Oscilloscope
+    MENU + ['DBG:TAP 339,105', 'DBG:KEY 3'],
+    MENU + ['DBG:TAP 140,220'],  # Signal
+    MENU + ['DBG:TAP 140,105', 'DBG:KEY 3'],  # Multimeter, its MF page
+    MENU + ['DBG:TAP 140,105', 'INR ON', 'INR:ARM'],
+    MENU + ['DBG:TAP 140,105', 'LOG:STAT ON'],
+    MENU + ['DBG:TAP 140,105', 'CONF:VOLT AUTO', 'DBG:TAP 116,259'],  # Wave
+    MENU + ['DBG:TAP 339,105', 'DEC:PROT UART', 'DEC:MODE LOG'],
+    MENU + ['DBG:TAP 339,105', 'DEC:PROT DALI', 'DEC:MODE BAND'],
+    MENU + ['DBG:TAP 140,105', 'RES:OCOM ON', 'CONF:RES 600'],
+    MENU + ['DBG:TAP 140,105', 'CONF:POW'],
+] + [SETTINGS + ['DBG:TAP 60,%d' % (60 + 45 * k), 'DBG:TAP 400,%d' % (60 + 45 * r)] for k in range(6) for r in range(5)]
+QUEUE = []
+
+
+def next_input():
+    if not QUEUE and R.random() < A.tour:
+        QUEUE.extend(R.choice(TOUR))
+    if QUEUE:
+        return QUEUE.pop(0)
+    return scpi_line() if R.random() < A.scpi else ui_input()
+
+
 def scpi_line():
+    if R.random() < 0.5:
+        return doc_line()
     if R.random() < 0.4:
         h = R.choice(VALUED)
         v = R.choice(EDGE)
@@ -223,15 +289,38 @@ def boot_setup():
     L.q('DBG:HWTRIG:ENABLE 0')
 
 
-def recover(why):
-    """No reply: wait for a watchdog restart, reconnect, report."""
+def fault_text():
+    """The firmware's fault record (DBG:FAULT?), decoded with the ELF."""
+    try:
+        r = L.q('DBG:FAULT?')
+        if not r.startswith('F1,'):
+            return '  DBG:FAULT? ' + r
+        return subprocess.run([sys.executable, os.path.join(ROOT, 'firmware/tools/fault.py'), A.app, r],
+                              capture_output=True, text=True).stdout
+    except Exception as e:
+        return '  DBG:FAULT? failed (%s)' % type(e).__name__
+
+
+def recover(why, line=None, last=0):
+    """No reply: wait for a watchdog restart, reconnect, report. A query
+    (`line`) that ended in an SCPI error has no reply by design, and READ? /
+    MEAS? may wait longer than --timeout: not a failure when the uptime
+    (`last` before) went on."""
     L.close()
     if not L.connect(90):
         fail('%s; no USB device after 90 s' % why)
         finish(1)
     up = int(L.q('DBG:PING?').split(',')[0])
+    if line and up >= last:
+        e = L.q('SYST:ERR?')
+        if not e.startswith('0,') or re.search(r'READ|MEAS|FETC', line, re.I):
+            log('note: no reply to %r, %s' % (line[:100], e))
+            return up
+    if last and last <= up < last + 20000:
+        log('note: slow, %s, uptime %d -> %d' % (why, last, up))
+        return up
     boot = L.q('DBG:BOOT?')
-    fail('%s; back after a restart, uptime %d ms, boot %s' % (why, up, ','.join(boot.split(',')[:6])))
+    fail('%s; back after a restart, uptime %d ms, boot %s\n%s' % (why, up, ','.join(boot.split(',')[:6]), fault_text()))
     boot_setup()
     return up
 
@@ -309,6 +398,13 @@ def main():
         src = run.DISK_SRC
     subprocess.run(['cp', src, DISK], check=True)
     args += ['--disk', DISK]
+    # What is connected: another source every few seconds.
+    with open(os.path.join(OUT, name + '-script.txt'), 'w') as f:
+        t = 8.0
+        while t < run_for:
+            f.write('%.1f %s\n' % (t, R.choice(SOURCES)))
+            t += R.uniform(2, 12)
+    args += ['--script', os.path.join(OUT, name + '-script.txt')]
     emu = subprocess.Popen(args, cwd=ROOT, stdout=open(os.path.join(OUT, name + '-emu.out'), 'w'),
                            stderr=subprocess.STDOUT, start_new_session=True)
     if not L.connect(300):
@@ -327,9 +423,9 @@ def main():
             try:
                 up = int(L.q('DBG:PING?').split(',')[0])
             except Exception as e:
-                up = recover('no reply to DBG:PING? (%s)' % type(e).__name__)
+                up = recover('no reply to DBG:PING? (%s)' % type(e).__name__, last=last_up)
             if up < last_up:
-                fail('uptime went back %d -> %d ms: the firmware restarted' % (last_up, up))
+                fail('uptime went back %d -> %d ms: the firmware restarted\n%s' % (last_up, up, fault_text()))
                 boot_setup()
             last_up = up
             n = fwdgt_count()
@@ -343,13 +439,13 @@ def main():
         if step % A.home == 0:
             home_check()
             continue
-        line = scpi_line() if R.random() < A.scpi else ui_input()
+        line = next_input()
         HIST.append('%8d %s' % (last_up, line[:100]))
         log('%d %d %s' % (step, last_up, line[:200]))
         try:
             L.send(line)
         except Exception as e:
-            last_up = recover('no reply to %r (%s)' % (line[:60], type(e).__name__))
+            last_up = recover('no reply to %r (%s)' % (line[:60], type(e).__name__), line, last_up)
         time.sleep(R.choice([0, 0.05, 0.2, 0.5]))
     finish(0)
 
@@ -365,11 +461,6 @@ def vwait(ms):
 def home_check():
     try:
         vwait(1500)
-        if L.q('DBG:VIEW?').startswith('Touch test'):
-            # The touch test page takes the side keys for its test; only a
-            # held power key leaves it (manual "Touch test").
-            L.q('DBG:TOUCH:TEST OFF')
-            vwait(500)
         for _ in range(4):
             v = L.q('DBG:VIEW?')
             if v.startswith('Main menu'):
@@ -387,9 +478,12 @@ def home_check():
                 print('  no screenshot (%s)' % type(e).__name__)
             fail('MENU x4 does not reach the main menu: DBG:VIEW? %s' % v)
             return
-        L.q('DBG:TAP 140,105')
-        vwait(1500)
-        v = L.q('DBG:VIEW?')
+        for _ in range(3):  # (taps are ignored while a screenshot is taken)
+            L.q('DBG:TAP 140,105')
+            vwait(1500)
+            v = L.q('DBG:VIEW?')
+            if v.startswith('Multimeter'):
+                break
         if not v.startswith('Multimeter'):
             fail('the Multimeter tile opens %s' % v)
         stack_sample()

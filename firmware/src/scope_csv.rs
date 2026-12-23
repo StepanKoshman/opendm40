@@ -157,6 +157,7 @@ pub fn set(rec: crate::pack10::Codes, a: f32, b: f32, fs: f32, t0: usize, h: &Hd
 }
 
 /// Bytes before the first coded block: DLG header, parameters, table.
+#[inline(never)] // size
 fn head_len(s: &Snap) -> usize {
     crate::dlog::FHDR + s.hdr_n + crate::dlog::SCOPE_PAR + 8 * s.nb + 4
 }
@@ -172,6 +173,7 @@ pub fn len() -> u32 {
 /// block table, then the coded blocks. Sequential calls continue the
 /// coding where the last one stopped (screenshot.rs fills a disk block in
 /// pieces: each piece costs only its own samples).
+#[inline(never)] // size
 pub fn fill(off: u32, buf: &mut [u8]) {
     let s = snap();
     let p = plan();

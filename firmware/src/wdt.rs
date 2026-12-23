@@ -15,6 +15,7 @@ const KEY_RELOAD: u32 = 0x0000_AAAA;
 #[inline(always)]
 pub fn kick() {
     unsafe { w32(FWDGT_CTL, KEY_RELOAD) };
+    crate::guard::alive();
 }
 
 static FEEDING: AtomicBool = AtomicBool::new(true);
@@ -22,7 +23,9 @@ static FEEDING: AtomicBool = AtomicBool::new(true);
 /// Whether the main loop currently feeds the watchdog (debug builds stop
 /// feeding past the keepalive deadline so the device falls back to stock).
 pub fn set_feeding(on: bool) {
-    FEEDING.store(on, Ordering::Relaxed);
+    if FEEDING.swap(on, Ordering::Relaxed) != on {
+        crate::guard::run(on);
+    }
 }
 
 /// Kick from inside a long blocking operation, only while the main loop would.

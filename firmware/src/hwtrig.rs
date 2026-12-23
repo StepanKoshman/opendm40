@@ -39,6 +39,7 @@
 //! Nothing here allocates: the module is a thin register driver plus the
 //! calibration maths.
 
+use crate::num::F32Ops;
 use crate::mmio::{modify32, r32, w32};
 
 const RCU_AHB1EN: u32 = 0x4002_3830;
@@ -181,6 +182,8 @@ pub struct HwTrig {
     armed: bool,
     post_ticks: u32,
     pub last_cal: Option<CalResult>,
+    /// The frequency counter owns TIM2 (fcnt.rs; `disarm` leaves it alone).
+    pub keep_tim2: bool,
 }
 
 const MAX_MISSES: u8 = 3;
@@ -202,6 +205,7 @@ impl HwTrig {
             armed: false,
             post_ticks: 0,
             last_cal: None,
+            keep_tim2: false,
         }
     }
 
@@ -246,6 +250,7 @@ impl HwTrig {
 
     /// Policy: use the comparator at all (default on; `note_miss` may turn it
     /// off; a DBG command may turn it back on).
+    #[inline(never)] // size
     pub fn set_enabled(&mut self, on: bool) {
         self.enabled = on;
         if on {
@@ -301,7 +306,7 @@ impl HwTrig {
         if !d.is_finite() {
             return 2048;
         }
-        d.clamp(0.0, 4095.0) as u16
+        d.fclamp(0.0, 4095.0) as u16
     }
 
     /// Write the level: DAC2 = `level_dac(code)`. Re-asserts EN2 (cheap and
@@ -394,6 +399,11 @@ impl HwTrig {
         }
     }
 
+    /// A preparation is in force (TIM2 is the trigger's until `disarm`).
+    pub fn prepared(&self) -> bool {
+        self.prepared
+    }
+
     /// Post-trigger samples of the current preparation (what `prepare` got).
     pub fn post_ticks(&self) -> u32 {
         self.post_ticks
@@ -403,6 +413,13 @@ impl HwTrig {
     /// free-running (software trigger) configuration. Safe to call any time;
     /// `Scope::halt` must call it so the plain path is never left gated.
     pub fn disarm(&mut self) {
+        self.prepared = false;
+        self.armed = false;
+        if self.keep_tim2 {
+            // The frequency counter owns TIM2 (fcnt.rs): the gate only.
+            unsafe { w32(TIM1_SMCR, 0) };
+            return;
+        }
         unsafe {
             w32(TIM2_SMCR, SMCR_TS_TI1FP1);
             w32(TIM2_CR1, 0);
@@ -411,8 +428,24 @@ impl HwTrig {
             w32(TIM2_SR, 0);
             w32(TIM1_SMCR, 0);
         }
-        self.prepared = false;
-        self.armed = false;
+    }
+
+    /// TIM2 back from the frequency counter (fcnt.rs `stop`): as `init`
+    /// left it, the TIM1 gate open.
+    pub fn idle_tim2(&mut self) {
+        self.keep_tim2 = false;
+        unsafe {
+            w32(TIM2_CR1, 0);
+            w32(TIM2_SMCR, SMCR_TS_TI1FP1);
+            w32(TIM2_CCER, 0);
+            w32(TIM2_CCMR1, CCMR1_FORCED);
+            w32(TIM2_CR2, 5 << 4);
+            w32(TIM2_PSC, 0);
+            w32(TIM2_EGR, 1);
+            w32(TIM2_CNT, 0);
+            w32(TIM2_SR, 0);
+            w32(TIM1_SMCR, 0);
+        }
     }
 
     /// The comparator fired but the software search found no crossing near

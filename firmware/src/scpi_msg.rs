@@ -118,6 +118,7 @@ impl Msg {
 
     /// Copy the next non-empty command into `out`; its length. None: no more
     /// commands now (finished, or waiting for a reading).
+    #[inline(never)] // size
     pub fn next(&mut self, out: &mut [u8]) -> Option<usize> {
         if !self.active || self.paused {
             return None;

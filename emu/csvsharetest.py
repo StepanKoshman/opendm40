@@ -227,7 +227,7 @@ def ref_of(l, path):
 def main():
     os.makedirs(OUT, exist_ok=True)
     disk = os.path.join(OUT, TAG + '-disk.bin')
-    shutil.copy(os.path.join(ROOT, 'stock/re/dumps/spi_dumps/dm40_msc_full_2026-10-13.bin'), disk)
+    shutil.copy(run.DISK_SRC, disk)
     log = open(os.path.join(OUT, TAG + '.out'), 'w')
     emu = subprocess.Popen([sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--mips', A.mips, '--app', A.app,
                             '--usbip', '0.01', '--usbip-port', str(A.port), '--uid', run.emu_uid(A.port).hex().upper(),

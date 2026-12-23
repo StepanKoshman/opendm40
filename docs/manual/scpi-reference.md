@@ -374,6 +374,7 @@ Functions:
 | `[SENSe:]RESistance:RANGe:AUTO[?]` | as `VOLTage:RANGe:AUTO` | as `VOLTage:RANGe:AUTO?` | both |
 | `[SENSe:]RESistance:RESolution[?]` | as `VOLTage:RESolution` | as `VOLTage:RESolution?` | both |
 | `[SENSe:]RESistance:NEGative[?]` | `ON` or `OFF` (default): resistance readings below 0 shown, not 0 | `1` or `0` | both |
+| `[SENSe:]RESistance:OCOMpensated[?]` | `ON` or `OFF` (default): offset-compensated ohms on 60 Ω … 60 kΩ (two test currents per reading) | `1` or `0` | both |
 | `[SENSe:]CAPacitance:RANGe[?]` | `<range>`, `AUTO` or `DEF` | the present range: `+6.000000E-06` | both |
 | `[SENSe:]CAPacitance:RANGe:AUTO[?]` | `ON`, `OFF` or `ONCE` | `1` or `0` | both |
 | `[SENSe:]FREQuency:RANGe[?]` | `AUTO` or `DEF` | the present range: `+6.000000E+03` | both |
@@ -414,6 +415,12 @@ Functions:
   DC voltage, DC current and resistance; other functions keep their own
   timing. Stored.
 - `RESistance:NEGative` is Settings > Multimeter **Negative ohm**. Stored.
+- `RESistance:OCOMpensated` is **OCOMP** on the Resistor Settings page
+  ([manual](README.md#resistance)): each reading at the selected test
+  current and at a small part of it, so a voltage in series with the resistor
+  (thermoelectric voltages) cancels. 60 Ω … 60 kΩ only (on the other ranges
+  the setting stays, the reading is the ordinary one); a reading takes about
+  6 times as long. Stored.
 
 ## Temperature
 
@@ -432,8 +439,45 @@ Functions:
   resistance, current and dissipated power; with the thermocouple, and on
   the 60 MΩ range (no measured test current), it is a `Settings conflict`.
 - `MEASure:TEMPerature:CJ?` is fresh only while the thermocouple is
-  measured; otherwise it gives the last value with its age and queues
-  `Data stale` (`+9.9E37` if it was never measured).
+  measured (or the temperature correction reads the sensor, below);
+  otherwise it gives the last value with its age and queues `Data stale`
+  (`+9.9E37` if it was never measured).
+
+### Temperature correction
+
+The [temperature correction](README.md#temperature-correction) of DC mV /
+V and Ω: reading × (1 − k × 10⁻⁶ × (T − T0)), T the measuring chip's
+internal sensor (the cold junction's), k per range.
+
+| Command | Parameters | Reply | Link |
+|---|---|---|---|
+| `TCORrection[:STATe][?]` | `ON`, `OFF`, `1`, `0` | `1` or `0` | both |
+| `TCORrection:VOLTage[?]` | `<range V>,<ppm/C>`; the query `<range V>` | `-4.500000E+01` | both |
+| `TCORrection:RESistance[?]` | `<range ohm>,<ppm/C>`; the query `<range ohm>` | `+1.200000E+01` | both |
+| `TCORrection:SHUNt[?]` | `<i>,<value>`; the query `<i>` | `+1.870000E+01` | both |
+| `TCORrection:T0[?]` | T0 in C, -40 .. 85 | `+2.500000E+01` | both |
+| `TCORrection:TEMPerature?` | | `<sensor C>,<age s>`: the external NTC while connected, else the chip's sensor (`+9.9E37` never read) | both |
+| `TCORrection:NTC?` | | `<C>`: the [external NTC](../../hw/README.md#external-ntc-sensor) (`+9.9E37` without one) | both |
+| `TCORrection:ALL?` | | `<state>,<T0>,` then 18 coefficients | both |
+
+- Ranges: DC `0.06`, `0.6`, `6`, `60`, `600`, `1000` V; Ω `60` .. `60E6`
+  by decade and `600E6`. The coefficient is signed, in 0.1 ppm/°C steps,
+  ±3000; 0 = no correction on that range. `ALL?` lists 60 mV, 600 mV,
+  6 .. 1000 V, 60 Ω .. 60 MΩ, 600 MΩ.
+- `SHUNt` ([the 10 A shunt's heating](README.md#heating-of-the-10-a-shunt),
+  DC / AC A on the A jack, with the state `ON`): `<i>` 0 Kf in ppm/A², 1
+  the fast time constant in s, 2 Ks in ppm (the slow part's steady value
+  at 7.5 A), 3 the slow time constant in s; the reading / (1 − 10⁻⁶ (Kf F
+  + Ks S)), F → I², S → (I / 7.5 A)⁵. 0.1 steps, ±3000; 0 = no correction
+  (the default). `ALL?` lists them after the 14 range coefficients.
+- Kept over a power-off (a preference). `ON` also in Settings >
+  Multimeter > Temp correction.
+- The sensor is read once a minute in those functions while the
+  correction or the status bar temperature (a tap on it) is on, not at
+  30 V or more or OL (about
+  2.5 s without a new reading; not in AC+DC, AUTO coupling, the power meter,
+  with the AD2 stream running or on 600 MΩ). Temperatures are always in
+  C.
 
 ## Burden voltage
 
@@ -671,6 +715,12 @@ UART (Modbus RTU frames recognised in it) and DALI on the scope page ([the decod
 | `SOURce:VOLTage:OFFSet[?]` | centre level, V, or `AUTO` | `+1.500000E+00` | both |
 | `SOURce:FUNCtion:SQUare:DCYCle[?]` | duty cycle, % (0 .. 100) | the duty produced: `+5.000000E+01` | both |
 | `OUTPut[?]` | `ON` or `OFF` | `1` or `0` | both |
+| `SOURce:AM:STATe[?]` | `ON` or `OFF` (`ON` switches FM off) | `1` or `0` | both |
+| `SOURce:FM:STATe[?]` | `ON` or `OFF` (`ON` switches AM off) | `1` or `0` | both |
+| `SOURce:AM:DEPTh[?]` | AM depth, % (0 .. 100) | `+5.000000E+01` | both |
+| `SOURce:FM:DEViation[?]` | FM peak deviation, Hz | the deviation used (limited around the carrier while FM runs) | both |
+| `SOURce:AM:INTernal:FREQuency[?]` | modulation frequency, Hz (one for AM and FM) | the modulation frequency produced (carrier / a whole number) | both |
+| `SOURce:FM:INTernal:FREQuency[?]` | the same modulation frequency | as `SOURce:AM:INTernal:FREQuency?` | both |
 
 - A frequency of 0 or below, a negative amplitude or a duty outside 0 .. 100
   is `Data out of range`; the setting stays as it was.
@@ -838,6 +888,12 @@ unless shown otherwise.
 | `DIAG:PWM?` | | `<PWM edges per s>,PB12=0\|1` | USB |
 | `DBG:PING?` | `[<ms>]` | `<uptime ms>,<flags>,<keepalive left ms>`; `4294967295` = no limit (the default after boot) | USB |
 | `DBG:BOOT?` | | `NONE`, or `B2,<57 words>,<renamed>`: boot and reset information ([below](#dbgboot)) | USB |
+| `DBG:SLEEP` | `ON` / `OFF` | The core sleeps in passes of the main loop that had nothing to do (`ON` after a start; never on the scope page or while a stream, a log or a disk job runs). `OFF` for a comparison, e.g. of the noise. | USB |
+| `DBG:SLEEP?` | | `<on>,<sleeps in the last second>,<ms asleep of it>,<largest correction of the cycle counter>` (the last: 0 when the counter runs on in sleep). | USB |
+| `DBG:MUX` | `0` .. `7` or `OFF` | Holds the scope's gain multiplexer (4051) at a position on every V/div step (the stock uses 1, 2, 3, 5, 6, 7; 6 is x20). `OFF`: the normal one again from the next V/div step. Needs the overlay. | USB |
+| `DBG:MUX?` | | The unused positions 4 and 0 against 6: `<position now>` then 15 times `;<position>,<offset PWM>,<1 %>,<50 %>,<99 %>` in ADC codes over 10 ms, 5 offsets each. The scope page must run. `OFF`: it does not. Blocks ~0.8 s. | USB |
+| `DBG:FAULT?` | | `NONE`, or `F1,<23 words>`: the last firmware fault ([below](#dbgfault)) | USB |
+| `DBG:FAULT` | `TEST`, `HANG`, `NULL` or `STACK` | Makes a fault on purpose, to check the record: a panic, an endless loop (the restart comes after ~10 s), a null pointer, endless recursion. The meter restarts and counts a crash. | USB |
 | `DBG:IDLE` | `<ms>` (`0` = the **Shutdown** setting) | Sets the automatic power-off time until the next restart, for tests. | USB |
 | `DBG:IDLE?` | | `<ms since the last touch or key>,<ms since the last touch, key or host activity>,<power-off ms, 0 = never>` | USB |
 | `DBG:VIEW?` | | `<page>,<Settings tab 1..6>,<wave view 1/0>,<trend chart ms/div>` | USB |
@@ -847,6 +903,7 @@ unless shown otherwise.
 | `DBG:DRAG` | `<x0>,<y0>,<x1>,<y1>,<ms>[,<hold ms>[,<jitter px>]]` | One-finger drag; the jitter wobbles the path sideways. | USB |
 | `DBG:KEY` | `<key 0..3>[,<hold ms>]` | Presses a side key: 0 MENU, 1 RUN, 2 AUTO, 3 MF. | USB |
 | `DBG:LCD?` | `<x>,<y>,<w>,<h>,<n>` | block: n raw display memory words | USB |
+| `DBG:NTC?` | | The external NTC's last read: `<detected 0 or 1>,<PA3 sum of 8>,<VDD counts>,<C>` (`+9.9E37` none). ([External NTC](../../hw/README.md#external-ntc-sensor)) | USB |
 | `DBG:TE?` | | Per phase (TE off; TE on, mode 0; TE on, mode 1; `;` between): `<samples>`, then `<level changes>,<samples high>` for PA3, PB13, PC1, PC15. Blocks ~0.3 s. ([LCD, TE](../../hw/README.md#lcd)) | USB |
 | `DBG:SCANLINE?` | | The panel's Get Scanline (0x45) and the pressed-feedback sync (it waits until the refresh scan has left the box): `<cal>,<lines>,<frame us>,<dir>,<sync>,<last box us>,<ns/px>,<last wait us>,<line at that write>,<window found>,<raw dummy>,<raw hi>,<raw lo>;` then 24 samples 1 ms apart, `<us>:<line>`. `<cal>` 1: the line moves (frame measured), 2: it does not (no sync). Blocks up to ~90 ms. | USB |
 | `DBG:SCANLINE:DIR` | `<n>` | The screen axis the scan sweeps `<n>`: 0 x, 1 479 - x, 2 y, 3 319 - y (1 at boot, inferred). | USB |
@@ -857,8 +914,6 @@ unless shown otherwise.
 | `DBG:CHG:LOG?` | | `<changes>,<ms>:<pins>,…`: the last 8 changes of the charger pins since the start, oldest first; pins bit 0 PB10, bit 1 PB11, bit 2 USB configured | USB |
 | `DBG:CHG:OUT` | `IN\|UP\|DOWN\|LOW\|HIGH\|OD\|DEF` | `DBG:CHG:PIN 10,…` | USB |
 | `DBG:TOUCH[?]` | `0` clears | Touch log text. Only in builds with the `dbg-touch` feature. | USB |
-| `DBG:TOUCH:TEST[?]` | `ON`, `OFF` | `1` while the [touch test page](README.md#touch-test) is shown. `ON` is refused while a recording session runs. | USB |
-| `DBG:TOUCH:CAL[?]` | `RESET`, or `a,b,c,d,e,f` | The [touch calibration](README.md#touch-calibration) x' = a x + b y + c, y' = d x + e y + f; the query returns the six numbers (`1,0,0,0,1,0` without a calibration). `RESET` removes it. A set outside the page's limits (a, e within 0.85..1.15, b, d within ±0.15, at most 40 px of shift at the targets) is refused with -222. Kept in the settings, as the page's **Save**. | USB |
 | `DBG:PROF[?]` | | Main loop timing table. Only in builds with the `dbg-prof` feature. | USB |
 | `DBG:PROF:RESET` | | Clears the timing table. Only in builds with the `dbg-prof` feature. | USB |
 | `DBG:FLASH?` | | `<flash id>,<blocks>,<failed>,` then screenshot and preparation counters | USB |
@@ -894,8 +949,11 @@ unless shown otherwise.
 | `DBG:HWTRIG?` | | Comparator trigger state | USB |
 | `DBG:HWTRIG:ENABLE` | `1` or `0` | | USB |
 | `DBG:HWTRIG:CAL?` | | Calibration result or the error name | USB |
-| `DBG:HWTRIG:STAT?` | | `<hits>,<misses>,<last>,<min>,<max>,<mean>` | USB |
+| `DBG:HWTRIG:STAT?` | | `<hits>,<misses>,<last>,<min>,<max>,<mean>,<laps>,<worst>`: the last two are the long record's packing: captures it was too late for, its worst use of the time it has (%) | USB |
 | `DBG:HWTRIG:STAT:RESET` | | Clears the statistics. | USB |
+| `DBG:ADC:RATE` | `50` or `66`, or `66,<duty>,<tick>,<fifo>` | The sample rate up to 20 µs/div: 50 MS/s, or 66.7 (above the converter's rating) with the clock 1 or 2 ticks high, the read in tick 0 .. 2, the DMA's FIFO 0 or 1. Not kept over a restart. | USB |
+| `DBG:ADC:RATE?` | | `<50 or 66>,<duty>,<tick>,<fifo>` | USB |
+| `DBG:ADC:SCAN?` | `50`, `66` or `100` | Tries every timing at that rate; needs a smooth signal at the scope input (the generator's 50 kHz sine). The first field is the best clean setting (`<duty><tick><fifo>`, at 66 put in force; `-`: none), then per setting `;<duty><tick><fifo>:<wrong>,<max>,<noise>/<the same with the memory busy>`: wrong samples of 512 000, the largest distance (codes) and the RMS (codes x 100) of a sample from the middle of its neighbours. Needs the overlay. Blocks up to 2 s. | USB |
 | `DBG:GENTRIG:LAG[?]` | ns the generator's output reaches CH1 later than its timers say (GEN trigger and trace; not kept) | `+1.850000E+02` (37 ticks of 5 ns) | USB |
 | `DBG:GENTRIG:STAT?` | | `<readings>,<failed>,<last window>,<failed window>`: the generator phase readings for the GEN trigger and trace (failed = no consistent reading; the windows in CPU cycles: the last reading's, the narrowest try of the last failure) | USB |
 | `DBG:CH2:LAG[?]` | us the DMM CH2's conversion is older than its stamp (CH2 against CH1; not kept) | `+0.000000E+00` | USB |
@@ -949,14 +1007,14 @@ name fatren gave the installed `dm40*.bin` (11 characters, blanks if none).
 | # | Field |
 |---|---|
 | 0 | mode: always 0 (1 was the removed recovery mode) |
-| 1 | reset reason: 0 none, 1 watchdog after a loader (PA2) entry, 2 watchdog (stale), 3 watchdog (retry), 4 key hold aborted, 6 clock failed (5 unused) |
+| 1 | reset reason: 0 none, 1 watchdog after a loader (PA2) entry, 2 watchdog (stale), 3 watchdog (retry), 4 key hold aborted, 6 clock failed, 7 firmware fault, 8 hang found by the hang timer ([DBG:FAULT?](#dbgfault)); 5 unused |
 | 2 | clock: 0 HXTAL, 1 IRC16M, 2 failed |
 | 3, 4 | reset flags (RCU_RSTSCK) at reset / after the shim |
 | 5 | the previous boot's last word |
 | 6 | the last loader entry (`54520012`: PA2 entry, `54520013`: PA2 entry, lock not read back) |
 | 7..9 | loader marker words |
 | 10 | marker valid: 1 / 0 |
-| 11 | crash word (`435200nn`: nn watchdog resets in a row) |
+| 11 | crash word (`435200nn`: nn watchdog resets and faults in a row) |
 | 12 | healthy (60 s of uptime): 1 / 0 |
 | 13 | last flash status of the marker zeroing (0 = clean) |
 | 14..17 | FSMC BCR1, BTR1, BWTR1 and the panel ID as found at boot |
@@ -976,3 +1034,24 @@ name fatren gave the installed `dm40*.bin` (11 characters, blanks if none).
 | 44, 45 | saves this boot, the newest slot's sequence number |
 | 46..53 | boot phases, ms: board + splash, fatren, safety copy, folders, settings, mirror, USB disk, refresh |
 | 54..56 | main's clock at App::new's end, the first frame, the touch reset, ms |
+
+### DBG:FAULT?
+
+The record of the last firmware fault (a panic, a bad memory access, a
+hardware wait that never ended) or hang (10 s without a pass of the main
+loop). It stays until the next fault or until the
+backup supply is lost; field 10 tells which image made it. `F1`, then 23
+words in hex (no `0x`, no leading zeros).
+[`firmware/tools/fault.py`](../../firmware/tools/fault.py) names the
+functions with the symbols of the same build.
+
+| # | Field |
+|---|---|
+| 1 | bit 0: not reported yet; bits 8..15: the page (`ui.rs` `View`); bits 16..24: the exception number (3 a fault, 46 the hang timer); bit 31: the stack pointer was outside the stack, 2..4 and 11..15 are 0 |
+| 2, 3, 4 | the address of the fault (PC), LR, xPSR |
+| 5, 6, 7 | CFSR, HFSR, BFAR or, with CFSR bit 7, MMFAR (Cortex-M4 fault status) |
+| 8 | the stack pointer |
+| 9 | uptime, ms |
+| 10 | word 0 of the loader marker: the image (`DBG:BOOT?` field 7) |
+| 11..15 | r0, r1, r2, r3, r12 |
+| 16..23 | return addresses found on the stack, nearest first (0: none) |

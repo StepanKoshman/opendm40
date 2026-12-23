@@ -504,9 +504,10 @@ fn streaming() -> bool {
 }
 
 /// Main loop, every pass (`hold`: an AD1 logger session, main.rs). Region
-/// B (inlined): the writer itself is region C and runs only once the AD2
+/// B (its own section): the writer itself is region C and runs only once the AD2
 /// stream has stopped.
-#[inline(always)]
+#[inline(never)] // size
+#[cfg_attr(target_os = "none", link_section = ".text.setfile_poll")]
 pub fn poll(now: u64, hold: bool) {
     let s = st();
     if now < s.next_check {

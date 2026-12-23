@@ -42,6 +42,18 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             SetWave("sine", 1000, 1.0, 0.0);
             Reset();
             dma.BeforeStreamRead = s => { if(s == stream) CatchUp(); };
+            // Samples count from the enable itself, not from the next tick, and
+            // the first half-transfer interrupt comes at its time too.
+            dma.StreamEnabled += s =>
+            {
+                if(s != stream) return;
+                CatchUp();
+                if(dma.HalfIrq(stream) == 0) return;
+                foreach(var us in new ulong[] { 30, 60, 90 })
+                {
+                    machine.ScheduleAction(TimeInterval.FromMicroseconds(us), _ => CatchUp());
+                }
+            };
             machine.ScheduleAction(TimeInterval.FromMicroseconds(tickUs), _ => Tick());
         }
 
@@ -145,7 +157,16 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             {
                 this.Log(LogLevel.Error, "feeder: {0}", e.Message);
             }
-            machine.ScheduleAction(TimeInterval.FromMicroseconds(tickUs), _ => Tick());
+            // A stream with half-transfer interrupts (opendm40's long record,
+            // scope_fast.rs) is fed at least twice per half, so that the
+            // interrupts come at their time (82 us apart at 25 MS/s).
+            var us = tickUs;
+            var half = dma.HalfIrq(stream);
+            if(half > 0 && timer.SampleRate > 0)
+            {
+                us = Math.Max(5, Math.Min(us, (ulong)(half * 0.5e6 / timer.SampleRate)));
+            }
+            machine.ScheduleAction(TimeInterval.FromMicroseconds(us), _ => Tick());
         }
 
         private double Now() => machine.ElapsedVirtualTime.TimeElapsed.TotalSeconds;

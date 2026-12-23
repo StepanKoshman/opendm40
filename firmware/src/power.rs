@@ -18,6 +18,15 @@
 //! reference: T = (V25 - V) / slope + 25. V25 / slope are typical GD32 values
 //! (no factory TS calibration on the GD32F4, none found in OTP / system memory
 //! by this code): expect several C of offset per chip.
+//! External NTC (owner 2026-12-12, hw/README.md "Debug header"): a 10 kohm
+//! resistor from the SWD pad C (PA14) to the RX pad (PA3, ADC0 channel 3),
+//! the NTC (10 kohm, B 3950) from RX to GND. Every 2 s with the battery
+//! (`ntc_read`): PA14 low and PA3's pull-up first (connected: PA3 low,
+//! else high), then PA14 high for ~0.4 ms, PA3 read 8 times against VDD
+//! read as VBAT / 4 (channel 18: the VBAT pin is on VDD, the backup
+//! domain is off with the meter); PA14 back to SWCLK (AF0, pull-down)
+//! after it. Not connected or out of range (an open / shorted NTC): the
+//! firmware runs as without it (`ntc_t` NaN).
 
 use crate::mmio::{modify32, r32, w32};
 
@@ -101,12 +110,94 @@ fn pins_init() {
 const TS_V25: f32 = 1.43;
 const TS_SLOPE: f32 = 0.0043;
 
+/// The NTC divider (see the module comment): top resistor, the NTC's
+/// R25 and B.
+const NTC_RTOP: f32 = 10_000.0;
+const NTC_R25: f32 = 10_000.0;
+const NTC_B: f32 = 3950.0;
+const GPIOA: u32 = 0x4002_0000;
+
+/// The last NTC read for DBG:NTC?: detected, PA3 sum of 8, VBAT x 4 raw
+/// (VDD in ADC counts), temperature bits.
+pub static NTC_DIAG: [core::sync::atomic::AtomicU32; 4] = [const { core::sync::atomic::AtomicU32::new(0) }; 4];
+
 pub struct Power {
     next: u64,
     pub vbat: f32,
     pub bars: u8,
     /// MCU die temperature, C (NaN until the first read).
     pub mcu_t: f32,
+    /// The external NTC's temperature, C: NaN without a sensor (two reads
+    /// in a row decide a change).
+    pub ntc_t: f32,
+    ntc_n: u8,
+    /// Battery reads in a row below BAT_CUT on battery power.
+    pub low_n: u8,
+}
+
+/// Below this battery voltage on battery power the unit switches off
+/// (Power::poll, two reads in a row = 4 s; App::tick), and does not start
+/// (`boot_check`).
+pub const BAT_CUT: f32 = 3.30;
+/// After an unattended power reset (boot.rs BootInfo::unattended) the unit
+/// starts only above this: a battery that browned out reads higher once the
+/// load is gone.
+const BAT_UNATTENDED: f32 = 3.60;
+
+/// The battery voltage, VDDA taken from the internal reference (channel 17,
+/// 1.20 V typical) when the 3.0 V regulator is in dropout (below 2.95 V),
+/// else 3.0 V as `poll` always did: near empty the plain reading of PC5
+/// against a sagging VDDA reads high. ADC0 set up (`adc_init`).
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+pub fn vbat_read() -> f32 {
+    let (mut b, mut r) = (0u32, 0u32);
+    for _ in 0..4 {
+        b += convert(15);
+        r += convert(17);
+    }
+    unsafe { w32(ADC0 + 0x34, 15) };
+    let vdda = if r > 0 { 1.20 * 4096.0 * 4.0 / r as f32 } else { 3.0 };
+    let vdda = if vdda < 2.95 { vdda } else { 3.0 };
+    b as f32 / 4.0 * vdda / 4096.0 * 2.0
+}
+
+/// Before the splash (native.rs `normal`): on battery power, below BAT_CUT
+/// (BAT_UNATTENDED after an unattended power reset) the unit switches off
+/// at once instead of browning out again.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+pub fn boot_check(unattended: bool) {
+    adc_init();
+    pins_init();
+    crate::clock::delay_us(200);
+    let on_charger = unsafe { r32(GPIOB + 0x10) } & 1 << 10 != 0;
+    let v = vbat_read();
+    if !on_charger && v < if unattended { BAT_UNATTENDED } else { BAT_CUT } {
+        unsafe {
+            w32(0x4002_1000 + 0x18, 1 << (2 + 16)); // PE2 = 0
+            w32(0x4002_0800 + 0x18, 1 << (4 + 16)); // PC4 = 0
+        }
+        crate::wdt::powered_off()
+    }
+}
+
+/// ADC0 for the battery, the MCU sensor and the internal reference.
+/// Region C: start-up only.
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+fn adc_init() {
+    unsafe {
+        modify32(RCU_APB2EN, 0, 1 << 8); // ADC0
+        modify32(GPIOC, 3 << 10, 3 << 10); // PC5 analog
+        modify32(ADC0 + 0x304, 3 << 16, 1 << 16); // ADC clock PCLK2 / 4
+        modify32(ADC0 + 0x304, 0, 1 << 23); // TSVREN: temperature sensor, VREFINT on
+        w32(ADC0 + 0x08, 0); // CR2 off
+        w32(ADC0 + 0x0C, 6 << 15 | 7 << 18 | 7 << 21); // SMPR1: ch15 144, ch16 / ch17 480 cycles
+        w32(ADC0 + 0x2C, 0); // SQR1: 1 conversion
+        w32(ADC0 + 0x34, 15); // SQR3: ch15
+        w32(ADC0 + 0x08, 1); // ADON
+    }
 }
 
 /// One software-started conversion of ADC0 channel `ch` (raw 12 bit).
@@ -123,23 +214,67 @@ fn convert(ch: u32) -> u32 {
     }
 }
 
+/// One read of the external NTC (module comment): its temperature in C,
+/// NaN when none is connected or the divider is out of range (-35..+105 C
+/// for 10 k / B 3950). ~0.4 ms; PA14 is SWCLK again after it.
+/// Region C: never while the AD2 stream runs (`poll` keeps the last value).
+#[inline(never)]
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+fn ntc_read() -> f32 {
+    unsafe {
+        // PA14 output low (no pull), PA3 input with pull-up.
+        w32(GPIOA + 0x28, 1 << 14);
+        modify32(GPIOA + 0x0C, 3 << 28 | 3 << 6, 1 << 6);
+        modify32(GPIOA, 3 << 28 | 3 << 6, 1 << 28);
+        crate::clock::delay_us(50);
+        let det = r32(GPIOA + 0x10) & 1 << 3 == 0;
+        let (mut sum, mut vdd) = (0u32, 0u32);
+        if det {
+            modify32(GPIOA + 0x0C, 3 << 6, 0);
+            modify32(GPIOA, 3 << 6, 3 << 6); // PA3 analog
+            w32(GPIOA + 0x18, 1 << 14); // PA14 high
+            modify32(ADC0 + 0x10, 7 << 9, 7 << 9); // SMPR2: ch3 480 cycles
+            modify32(ADC0 + 0x0C, 7 << 24, 7 << 24); // SMPR1: ch18 480 cycles
+            modify32(ADC0 + 0x304, 0, 1 << 22); // VBATEN
+            crate::clock::delay_us(100);
+            for _ in 0..8 {
+                sum += convert(3);
+            }
+            vdd = convert(18) * 4;
+            modify32(ADC0 + 0x304, 1 << 22, 0);
+        }
+        // PA14 SWCLK again (AF0, pull-down), PA3 analog without a pull.
+        modify32(GPIOA, 3 << 28 | 3 << 6, 2 << 28 | 3 << 6);
+        modify32(GPIOA + 0x0C, 3 << 28 | 3 << 6, 2 << 28);
+        w32(ADC0 + 0x34, 15);
+        // VDD from VBAT outside 2.7..3.7 V: taken as the 3.0 V reference.
+        let d = if (3686..=5052).contains(&vdd) { vdd } else { 4096 } as f32;
+        let r = sum as f32 / 8.0;
+        let t = if det && r > 0.05 * d && r < 0.95 * d {
+            let rn = NTC_RTOP * r / (d - r);
+            1.0 / (1.0 / 298.15 + crate::fft::ln(rn / NTC_R25) / NTC_B) - 273.15
+        } else {
+            f32::NAN
+        };
+        let t = if (-35.0..105.0).contains(&t) { t } else { f32::NAN };
+        let o = core::sync::atomic::Ordering::Relaxed;
+        NTC_DIAG[0].store(det as u32, o);
+        NTC_DIAG[1].store(sum, o);
+        NTC_DIAG[2].store(vdd, o);
+        NTC_DIAG[3].store(t.to_bits(), o);
+        t
+    }
+}
+
 impl Power {
     pub fn new() -> Self {
         unsafe {
-            modify32(RCU_APB2EN, 0, 1 << 8); // ADC0
-            modify32(GPIOC, 3 << 10, 3 << 10); // PC5 analog
             modify32(GPIOC, 3 << 28, 0); // PC14 input
             modify32(GPIOC + 0x0C, 3 << 28, 2 << 28); // pull-down
-            modify32(ADC0 + 0x304, 3 << 16, 1 << 16); // ADC clock PCLK2 / 4
-            modify32(ADC0 + 0x304, 0, 1 << 23); // TSVREN: temperature sensor on
-            w32(ADC0 + 0x08, 0); // CR2 off
-            w32(ADC0 + 0x0C, 6 << 15 | 7 << 18); // SMPR1: ch15 144, ch16 480 cycles
-            w32(ADC0 + 0x2C, 0); // SQR1: 1 conversion
-            w32(ADC0 + 0x34, 15); // SQR3: ch15
-            w32(ADC0 + 0x08, 1); // ADON
         }
+        adc_init();
         pins_init();
-        Power { next: 0, vbat: 4.2, bars: 5, mcu_t: f32::NAN }
+        Power { next: 0, vbat: 4.2, bars: 5, mcu_t: f32::NAN, ntc_t: f32::NAN, ntc_n: 0, low_n: 0 }
     }
 
     pub fn poll(&mut self, now: u64) -> bool {
@@ -157,10 +292,23 @@ impl Power {
             return false;
         }
         self.next = now + 2000;
-        self.vbat = convert(15) as f32 * 3.0 / 4096.0 * 2.0;
+        // (Not under the AD2 stream: region C code.)
+        self.vbat = if crate::hy3131::streaming() { convert(15) as f32 * 3.0 / 4096.0 * 2.0 } else { vbat_read() };
+        self.low_n = if self.vbat < BAT_CUT && !self.on_charger() { self.low_n.saturating_add(1) } else { 0 };
         let v = convert(16) as f32 * 3.0 / 4096.0;
         unsafe { w32(ADC0 + 0x34, 15) };
         self.mcu_t = (TS_V25 - v) / TS_SLOPE + 25.0;
+        // (Not under the AD2 stream: region C code; the correction does
+        // not run then.)
+        let t = if crate::hy3131::streaming() { self.ntc_t } else { ntc_read() };
+        // Two reads in a row agree before the state changes (a wire
+        // touched, a contact bouncing).
+        if t.is_finite() != self.ntc_t.is_finite() && self.ntc_n == 0 {
+            self.ntc_n = 1;
+        } else {
+            self.ntc_n = 0;
+            self.ntc_t = t;
+        }
         let pct = (self.vbat - 3.3) / 0.9 * 100.0;
         let th = [0.0, 25.0, 50.0, 70.0, 85.0];
         let mut b = self.bars;

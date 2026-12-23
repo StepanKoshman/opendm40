@@ -151,13 +151,15 @@ pub const FW_MS: u64 = 60_000;
 /// The toast for a DM40*.BIN that is no valid update file.
 pub const FW_BAD: &str = "Not a DM40 update file";
 
-pub fn fw_install() {
+/// `keep`: the left button keeps the file in the version list (fwlist.rs,
+/// with a valid overlay) instead of deleting it.
+pub fn fw_install(keep: bool) {
     let b = BOX;
     centred((b.0, b.1, b.2, 40), FW_TITLE, FG, TITLE_BG);
     centred((b.0, b.1 + 40, b.2, 60), FW_BODY, FG, BODY_BG);
     lcd::fill_rect(b.0, b.1 + 100, b.2, b.3 - 100, BODY_BG);
     frame(b, FRAME);
-    button(NO, "No", BTN);
+    button(NO, if keep { "Keep" } else { "No" }, BTN);
     button(YES, "Yes", BTN_RED);
 }
 
@@ -348,6 +350,7 @@ pub struct LogDisk {
 }
 
 /// The three text rows of the logger panel (rate, count, hint / loss).
+#[inline(never)] // size
 pub fn log_panel_text(i: &LogInfo, row: usize, t: &mut [u8; 32]) -> usize {
     let nominal = i.nominal_hz;
     let mut k = 0;
@@ -431,6 +434,7 @@ pub fn log_panel_text(i: &LogInfo, row: usize, t: &mut [u8; 32]) -> usize {
 /// or two per part at AD1 rates (at AD2 rates a part costs several
 /// conversions: LOG:GAPs? shows it); the rate, sample count and loss rows
 /// are refreshed once per second (three passes).
+#[inline(never)] // size
 pub fn log_panel(now: u64, info: LogInfo) {
     let st = log_state();
     if st.hold {

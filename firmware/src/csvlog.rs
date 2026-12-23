@@ -150,14 +150,12 @@ const STEP0: Step = Step { started: false, phase: 0, page: 0, dirty: 0, erase: f
 pub const COMMIT_MS: u64 = 60_000;
 const FW: &str = crate::ident::VERSION;
 
-/// Row FIFO (formatted text). The RAM test image has no SRAM to spare.
-const FIFO: usize = 8192;
+/// Row FIFO (formatted text): lent by the scope record (recmem.rs).
+const FIFO: usize = crate::recmem::FIFO_B;
 const _: () = assert!(FIFO.is_power_of_two());
 /// Clusters a single commit may add (FIFO / block + the block in TAIL).
 const MAXNEW: usize = FIFO / BLK + 2;
 
-#[cfg_attr(target_os = "none", link_section = ".dmabuf")]
-static mut FIFO_BUF: [u8; FIFO] = [0; FIFO];
 crate::wordram::usbhs_static! {
     /// The block being filled. In the USBHS FIFO RAM, which takes whole
     /// words only (wordram.rs; CPU only: the SPI flash takes it by CPU
@@ -170,7 +168,8 @@ crate::wordram::usbhs_static! {
 /// (`Cat`), is dropped here: a recording's bytes overwrite it.
 fn fifo() -> &'static mut [u8; FIFO] {
     cat().ok = false;
-    unsafe { &mut *core::ptr::addr_of_mut!(FIFO_BUF) }
+    // SAFETY: main loop only; the scope has left it (`start`'s Lent).
+    unsafe { &mut *crate::recmem::fifo() }
 }
 
 /// The row FIFO lent to the fast logger (fastlog.rs: its coded bytes on
@@ -183,10 +182,23 @@ pub(crate) fn lend_fifo() -> &'static mut [u8; FIFO] {
     fifo()
 }
 
-/// The FIFO holds no bytes of a recording or a fast-log session: the
-/// MMEM:CAT? cache may be written into it (`Cat`).
+/// The FIFO holds no bytes of a recording, a fast-log session or a long
+/// scope record: the MMEM:CAT? cache may be written into it (`Cat`).
 fn fifo_idle() -> bool {
-    !active() && !crate::fastlog::active()
+    !fifo_used() && crate::recmem::fifo_free()
+}
+
+/// A recording or a fast-log session has the FIFO (scope.rs `room`).
+#[inline(always)]
+pub fn fifo_used() -> bool {
+    active() || crate::fastlog::active()
+}
+
+/// A long scope record is about to take the FIFO: the MMEM:CAT? reply in
+/// it is gone (`Cat`).
+#[inline(always)]
+pub fn cat_drop() {
+    cat().ok = false;
 }
 
 /// `push` flags.
@@ -450,8 +462,8 @@ fn set_flags(session: bool, flushing: bool) {
 /// "\u{3a9}" -> "Ohm", "\u{b0}" -> "deg", "\u{b5}" -> "u"). `now_ms` = uptime,
 /// the zero of time_s. False: a recording is already active, or a PC has
 /// the disk mounted: no longer possible (USB exports only the generated
-/// volume, vdisk.rs).
-pub fn start(func: &str, unit: &str, range: &str, now_ms: u64) -> bool {
+/// volume, vdisk.rs). `_lent`: the scope has left the FIFO.
+pub fn start(func: &str, unit: &str, range: &str, now_ms: u64, _lent: crate::recmem::Lent) -> bool {
     let j = job();
     // The fast logger holds the disk and this FIFO (fastlog.rs).
     if active() || crate::fastlog::holds_disk() {
@@ -547,6 +559,7 @@ pub fn stop() {
 }
 
 /// A recording is active (recording or stopping): show REC.
+#[inline(never)] // size
 pub fn active() -> bool {
     matches!(job().state, State::Recording | State::Stopping)
 }
@@ -1160,6 +1173,7 @@ struct W<'a> {
 }
 
 impl W<'_> {
+    #[inline(never)] // size
     fn c(&mut self, c: u8) {
         if self.n < self.b.len() {
             self.b[self.n] = c;
@@ -1466,9 +1480,9 @@ pub fn catalog_scpi_on(disk: &mut dyn BlockDevice, out: &mut [u8]) -> Result<usi
 /// pauses the Wave view's stream and the restart warms it again).
 ///
 /// The reply itself is kept in the first CAT_MAX bytes of the row FIFO
-/// (`FIFO_BUF`; docs/native-boot.md "SRAM audit"), written only while
-/// `fifo_idle`. `fifo` / `lend_fifo` clear `ok` before a recording or a
-/// fast-log session writes there. A fast-log session holds the disk
+/// (docs/native-boot.md "SRAM audit"), written only while `fifo_idle`.
+/// `fifo` / `lend_fifo` clear `ok` before a recording or a fast-log session
+/// writes there, `cat_drop` before a long scope record does. A fast-log session holds the disk
 /// (`gallery_free`: MMEM:CAT? is Busy); during a recording every query
 /// reads the disk, but no stream the cache is for runs then: the Wave view
 /// and inrush refuse to start during one, CH2 stops (app_wave.rs,
@@ -1494,7 +1508,7 @@ fn cat() -> &'static mut Cat {
 /// `cat().ok`, written only while `fifo_idle()`.
 #[inline(always)]
 fn cat_buf() -> &'static mut [u8] {
-    unsafe { &mut (&mut *core::ptr::addr_of_mut!(FIFO_BUF))[..CAT_MAX] }
+    unsafe { &mut (&mut *crate::recmem::fifo())[..CAT_MAX] }
 }
 
 fn flash_writes() -> u32 {

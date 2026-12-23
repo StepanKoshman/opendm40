@@ -67,6 +67,7 @@
 //!
 //! RAM: one `Gallery` (~0.7 KiB .bss); no frame or thumbnail buffers.
 
+use crate::num::F32Ops;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::csvlog::{self, GErr, Kind};
@@ -125,6 +126,11 @@ const NAV_W: i16 = 110;
 const NAME_X0: i16 = 104;
 const NAME_X1: i16 = 364;
 const DEL: (i16, i16, i16, i16) = (372, 6, 100, 28);
+/// A scope record's viewer: "REF" (load it as the scope's REF), left of
+/// Delete; its hit area from REF_HIT_X to DEL_HIT_X.
+const REF_BTN: (i16, i16, i16, i16) = (296, 6, 68, 28);
+const REF_HIT_X: u16 = 290;
+const REF_BG: Color = 0x8410;
 /// Delete / OK hit areas in the bar (generous: the bar is 40 px tall).
 const DEL_HIT_X: u16 = 368;
 const BACK_HIT_X: u16 = 140;
@@ -256,10 +262,27 @@ fn kind_of(e: &[u8]) -> Option<Kind> {
     let ext = [up(e[8]), up(e[9]), up(e[10])];
     if up(e[0]) == b'S' && &ext == b"BMP" {
         Some(Kind::Bmp)
-    } else if up(e[0]) == b'L' && up(e[1]) == b'O' && up(e[2]) == b'G' && &ext == b"DLG" {
+    } else if &ext == b"DLG" && ((up(e[0]) == b'L' && up(e[1]) == b'O' && up(e[2]) == b'G') || is_scope(e)) {
         Some(Kind::Csv)
     } else {
         None
+    }
+}
+
+/// A scope record, SCOP*.DLG (SCOPE/; owner 2026-12-18: shown, and its
+/// viewer loads it as the scope's REF, scope_ref.rs).
+fn is_scope(e: &[u8]) -> bool {
+    e[..4].iter().map(|c| c.to_ascii_uppercase()).eq(*b"SCOP")
+}
+
+/// A REF loaded from the viewer (its file number), for the app (`take_ref`).
+static REF_DONE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+
+/// The scope record the viewer loaded as REF (SCOP number + 1), once.
+pub fn take_ref() -> Option<u16> {
+    match REF_DONE.swap(0, Relaxed) {
+        0 => None,
+        n => Some((n - 1) as u16),
     }
 }
 
@@ -271,7 +294,7 @@ fn scan(io: &mut Io, lo: u32, hi: u32, out: &mut [Ent], name: Option<&[u8; 11]>)
     let v = io.v;
     let (mut idx, mut n, mut hit) = (0u32, 0usize, None);
     io.dtag = NONE;
-    let r = crate::fatdir::for_each(&mut *io.disk, &v, &[&crate::fatdir::LOGS, &crate::fatdir::SHOTS], io.data, &mut |_, _, e| {
+    let r = crate::fatdir::for_each(&mut *io.disk, &v, &[&crate::fatdir::LOGS, &crate::fatdir::SHOTS, &crate::fatdir::SCOPE], io.data, &mut |_, _, e| {
         let Some(kind) = kind_of(e) else { return true };
         let mut nm = [0u8; 11];
         nm.copy_from_slice(&e[..11]);
@@ -321,6 +344,7 @@ impl Chain {
         c
     }
 
+    #[inline(never)] // size
     fn reset(&mut self, max: u32) {
         self.base = 0;
         self.steps = 0;
@@ -762,6 +786,8 @@ struct Csv {
     ly: i32,
     /// A fast-logger file (dlog kind 3, FASTnnn.DLG): its parameters.
     fast: Option<dlog::FPar>,
+    /// A scope record (dlog kind 2): its samples, read whole in each pass.
+    scope: bool,
 }
 
 const CSV0: Csv = Csv {
@@ -791,6 +817,7 @@ const CSV0: Csv = Csv {
     lcol: -1,
     ly: 0,
     fast: None,
+    scope: false,
 };
 
 fn find(h: &[u8], n: &[u8]) -> Option<usize> {
@@ -831,8 +858,8 @@ impl Csv {
         self.t1 = self.t1.max(t);
         if let Some(v) = v.filter(|v| v.is_finite()) {
             self.vals += 1;
-            self.min = self.min.min(v);
-            self.max = self.max.max(v);
+            self.min = self.min.fmin(v);
+            self.max = self.max.fmax(v);
             // Kahan sum (f32 only on this FPU).
             let y = v - self.comp;
             let s = self.sum + y;
@@ -845,6 +872,7 @@ impl Csv {
         if self.vals == 0 { f32::NAN } else { self.sum / self.vals as f32 }
     }
 
+    #[inline(never)] // size
     fn begin_plot(&mut self, plot: (i16, i16, i16, i16), key: u32) {
         self.pb = true;
         self.plot = plot;
@@ -857,7 +885,7 @@ impl Csv {
         let (_, py, _, ph) = self.plot;
         let span = self.max - self.min;
         let f = if span > 0.0 { (v - self.min) / span } else { 0.5 };
-        py as i32 + ph as i32 - 1 - (f.clamp(0.0, 1.0) * (ph as f32 - 1.0) + 0.5) as i32
+        py as i32 + ph as i32 - 1 - (f.fclamp(0.0, 1.0) * (ph as f32 - 1.0) + 0.5) as i32
     }
 
     fn plot_row(&mut self, t: u32, v: Option<f32>) {
@@ -1297,6 +1325,8 @@ const N_PAGE: u8 = 2;
 const N_CUR: u8 = 4;
 const N_FIND: u8 = 8;
 const N_DEL: u8 = 16;
+/// Load the viewed scope record as REF (`load_ref`).
+const N_REF: u8 = 32;
 // paint flags (drawing for `poll` / `draw`)
 const P_ALL: u8 = 1;
 const P_BAR: u8 = 2;
@@ -1459,6 +1489,8 @@ impl Gallery {
                 if bar && (p.y as i16) < BAR_H {
                     if p.x < BACK_HIT_X {
                         self.to_grid();
+                    } else if p.x >= REF_HIT_X && p.x < DEL_HIT_X && is_scope(&self.cur.name) {
+                        self.need |= N_REF;
                     } else if p.x >= DEL_HIT_X {
                         self.mode = Mode::Dialog;
                         self.dlg = Dlg::Delete;
@@ -1527,6 +1559,9 @@ impl Gallery {
             } else if self.need & N_CUR != 0 {
                 self.need &= !N_CUR;
                 self.load_cur(&mut io);
+            } else if self.need & N_REF != 0 {
+                self.need &= !N_REF;
+                self.load_ref(&mut io);
             } else {
                 self.work(&mut io);
             }
@@ -1538,6 +1573,7 @@ impl Gallery {
 
     // ----------------------------------------------------------- navigation
 
+    #[inline(never)] // size
     fn pages(&self) -> u32 {
         self.total.div_ceil(PER_PAGE as u32).max(1)
     }
@@ -1567,6 +1603,51 @@ impl Gallery {
         self.paint |= P_ALL;
     }
 
+    /// The viewed scope record into the scope's REF (scope_ref.rs): its
+    /// whole record, scope_ref::N points (each the mean of its samples).
+    fn load_ref(&mut self, io: &mut Io) {
+        let e = self.cur;
+        let _ = io;
+        let Some(mut g) = dlog::open(&e.name) else {
+            return;
+        };
+        let (a, b, dt, t0, n) = g.scope_par();
+        let r = crate::scope_ref::r();
+        let m = (n as usize).min(crate::scope_ref::N);
+        if m < 2 || dt <= 0.0 {
+            return;
+        }
+        let per = n as f32 / m as f32;
+        let mut vmax = 1e-9f32;
+        // Means into v as f32 bits first is too big: two passes (the
+        // decoder runs forward within a block).
+        for pass in 0..2 {
+            for j in 0..m {
+                let (s0, s1) = ((j as u32 * n) / m as u32, (((j as u32 + 1) * n) / m as u32).max((j as u32 * n) / m as u32 + 1));
+                let (mut sum, mut k) = (0u32, s0);
+                while k < s1 {
+                    sum += g.scope_at(k).unwrap_or(0) as u32;
+                    k += 1;
+                }
+                let v = a + b * (sum as f32 / (s1 - s0) as f32);
+                if pass == 0 {
+                    vmax = vmax.fmax(v.abs());
+                } else {
+                    r.v[j] = (v / r.vk) as i16;
+                }
+            }
+            r.vk = vmax / 32000.0;
+        }
+        r.n = m as u16;
+        r.dt = per * dt;
+        r.t0 = (0.5 * per - t0 as f32) * dt;
+        r.ok = true;
+        r.on = true;
+        let num = e.name[4..7].iter().fold(0u32, |a, &c| a * 10 + c.wrapping_sub(b'0') as u32 % 10);
+        r.num = num as u16;
+        REF_DONE.store(num + 1, Relaxed);
+    }
+
     fn step_file(&mut self, d: i32) {
         self.rank = (self.rank as i32 + d) as u32;
         self.stop_view();
@@ -1584,6 +1665,7 @@ impl Gallery {
         self.need |= N_PAGE;
     }
 
+    #[inline(never)] // size
     fn stop_view(&mut self) {
         if matches!(self.job.kind, JK::View | JK::Chart) {
             let keep = self.job.stats;
@@ -1643,12 +1725,12 @@ impl Gallery {
             Ok(c) => {
                 let buf = &mut diskbuf::blocks()[0];
                 self.v = if disk.read_block(0, &mut buf[..]) { parse_bpb(&buf[..], disk.block_count()) } else { None };
-                // The count of what the gallery shows (S*.BMP, LOG*.DLG: the
-                // directories `scan` reads): csvlog's catalog also counts
-                // the SCOPE/ and FAST*.DLG files, which have no tile here.
+                // The count of what the gallery shows (S*.BMP, LOG*.DLG,
+                // SCOP*.DLG: the directories `scan` reads): csvlog's catalog
+                // also counts the FAST*.DLG files, which have no tile here.
                 let mut total = 0u32;
                 let ok = match self.v {
-                    Some(v) => crate::fatdir::for_each(disk, &v, &[&crate::fatdir::LOGS, &crate::fatdir::SHOTS], buf, &mut |_, _, e| {
+                    Some(v) => crate::fatdir::for_each(disk, &v, &[&crate::fatdir::LOGS, &crate::fatdir::SHOTS, &crate::fatdir::SCOPE], buf, &mut |_, _, e| {
                         total += kind_of(e).is_some() as u32;
                         true
                     })
@@ -1835,6 +1917,7 @@ impl Gallery {
     }
 
     /// Thumbnails, the viewer image or chart: one block.
+    #[inline(never)] // size
     fn work(&mut self, io: &mut Io) {
         if self.job.kind == JK::None {
             match self.mode {
@@ -2021,8 +2104,34 @@ impl Gallery {
                 j.csv.fast = Some(fp);
                 j.csv.hdr += dlog::FAST_PAR as u32;
             }
+            j.csv.scope = kind == dlog::KIND_SCOPE;
             j.i = j.csv.hdr;
             j.ph = Ph::A;
+            return;
+        }
+        if j.csv.scope {
+            // A scope record: up to 2000 of its samples (x = sample index),
+            // the whole pass at once (the CRC check reads the file). Through
+            // the USB volume's generator (dlog::open: its code is in region
+            // B already, a gallery instance would be another copy there).
+            let csv = &mut j.csv;
+            let _ = src;
+            if let Some(mut g) = dlog::open(&e.name) {
+                let (a, b, _, _, n) = g.scope_par();
+                let step = (n / 2000).max(1);
+                let mut k = 0;
+                while k < n {
+                    let Some(c) = g.scope_at(k) else { break };
+                    csv.sample(k, Some(a + b * c as f32));
+                    k += step;
+                }
+            }
+            if ph == Ph::A {
+                self.end_a();
+            } else {
+                self.job.csv.flush();
+                self.finish();
+            }
             return;
         }
         if j.i == 0 {
@@ -2407,7 +2516,8 @@ impl Gallery {
     }
 }
 
-/// Viewer bar: back, name and index, Delete.
+/// Viewer bar: back, name and index, Delete; a scope record: REF left of
+/// Delete (`REF_BTN`).
 fn title_bar_view(rank: u32, total: u32, e: &Ent) {
     title_bar();
     let name = name_txt(&e.name);
@@ -2415,7 +2525,12 @@ fn title_bar_view(rank: u32, total: u32, e: &Ent) {
     idx.u(rank + 1);
     idx.s(" / ");
     idx.u(total);
-    let avail = NAME_X1 - NAME_X0;
+    let sc = is_scope(&e.name);
+    if sc {
+        sf::rbox(rect(REF_BTN.0, REF_BTN.1, REF_BTN.2, REF_BTN.3), 6, REF_BG, BAR);
+        sf::glyphs(sf::TEXT22, rect(REF_BTN.0, REF_BTN.1, REF_BTN.2, REF_BTN.3), "REF", FG, REF_BG, 8, 0);
+    }
+    let avail = if sc { REF_BTN.0 - 4 } else { NAME_X1 } - NAME_X0;
     let mut font = sf::ASCII26;
     let mut wn = sf::text_width(font, name.str(), 1);
     let wi = small_width(idx.str());
@@ -2436,6 +2551,7 @@ fn title_bar_view(rank: u32, total: u32, e: &Ent) {
 
 impl Job {
     /// Draw the sampled pixels stored in file block `fb` (`d`).
+    #[inline(never)] // size
     fn pix_block(&mut self, d: &[u8], fb: u32) {
         let b = self.bmp;
         let s = &mut self.sink;

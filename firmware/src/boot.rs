@@ -49,12 +49,10 @@ use crate::mmio::{modify32, r32, w32};
 pub const RCU_RSTSCK: u32 = 0x4002_3874;
 /// RCU_RSTSCK (GD32F4xx RCU layout, = STM32 RCC_CSR): write 1 to clear flags.
 pub const RSTFC: u32 = 1 << 24;
-#[allow(dead_code)]
 pub const BORRSTF: u32 = 1 << 25;
 #[allow(dead_code)]
 pub const EPRSTF: u32 = 1 << 26;
 pub const PORRSTF: u32 = 1 << 27;
-#[allow(dead_code)]
 pub const SWRSTF: u32 = 1 << 28;
 pub const FWDGTRSTF: u32 = 1 << 29;
 
@@ -63,6 +61,7 @@ const RCU_APB1EN: u32 = 0x4002_3840;
 const PMU_CTL: u32 = 0x4000_7000;
 const PMU_CS: u32 = 0x4000_7004;
 const GPIOA: u32 = 0x4002_0000;
+const GPIOB: u32 = 0x4002_0400;
 const GPIOD: u32 = 0x4002_0C00;
 const GPIOE: u32 = 0x4002_1000;
 const SCB_AIRCR: u32 = 0xE000_ED0C;
@@ -127,6 +126,10 @@ pub enum Reason {
     WdtRetry = 3,
     KeyHoldAborted = 4,
     ClockFail = 6,
+    /// A fault record of the run before (fault.rs).
+    Fault = 7,
+    /// As Fault, of the hang timer (guard.rs).
+    Hang = 8,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -145,6 +148,12 @@ pub struct BootInfo {
     pub clock: ClockState,
     /// Previous boot's mode word (BKP_LAST) as found.
     pub last: u32,
+    /// A power reset (POR / BOR, no software or watchdog reset) with the
+    /// power key up and no charger input (PB10): nobody switched the unit
+    /// on. Device 2026-12-19: an empty battery browned out under the load of
+    /// the first screens, the unit came back on by itself and looped until
+    /// the charger was plugged in. `power::boot_check` decides.
+    pub unattended: bool,
 }
 
 #[inline(always)]
@@ -156,6 +165,18 @@ pub fn feed() {
 #[inline(always)]
 pub fn pd6_pressed() -> bool {
     (unsafe { r32(GPIOD + 0x10) } & (1 << 6) != 0) == PD6_PRESSED_HIGH
+}
+
+/// The charger has input power (PB10 high, power.rs; read with the pull-down
+/// for the moment, power.rs `pins_init` sets the stock's no-pull later).
+fn charger_in() -> bool {
+    unsafe {
+        modify32(RCU_AHB1EN, 0, 1 << 1); // GPIOB
+        modify32(GPIOB + 0x0C, 3 << 20, 2 << 20);
+        modify32(GPIOB, 3 << 20, 0);
+    }
+    crate::mmio::spin(4000);
+    unsafe { r32(GPIOB + 0x10) & 1 << 10 != 0 }
 }
 
 /// PD6 input WITH pull-down, as the stock key init does
@@ -276,6 +297,19 @@ const CTL_PSZ_32: u32 = 0x200;
 const CTL_LK: u32 = 1 << 31;
 
 /// The three marker words.
+/// Word 0 of the marker: its CRC-16 stands for the installed image
+/// (fault.rs).
+#[inline(always)]
+pub fn marker_word0() -> u32 {
+    unsafe { r32(MARKER) }
+}
+
+/// Crashes in a row (BKP_CRASH; the backup SRAM is on).
+pub fn crashes() -> u32 {
+    let c = unsafe { r32(BKP_CRASH) };
+    if c & 0xFFFF_0000 == CRASH_TAG { c & 0xFF } else { 0 }
+}
+
 pub fn marker() -> [u32; 3] {
     unsafe { [r32(MARKER), r32(MARKER + 4), r32(MARKER + 8)] }
 }
@@ -563,12 +597,16 @@ pub fn shim() -> BootInfo {
     // Keep the unit powered before anything slow (the key may be released),
     // and light the backlight at once (feedback for the power-on press).
     latch_on();
-    backlight(true);
     // (c) latch and clear the sticky reset flags.
     let rstsck = unsafe { r32(RCU_RSTSCK) };
     unsafe { modify32(RCU_RSTSCK, 0, RSTFC) };
     let rstsck_after = unsafe { r32(RCU_RSTSCK) };
     pd6_input();
+    let unattended = rstsck & (PORRSTF | BORRSTF) != 0 && rstsck & (SWRSTF | FWDGTRSTF) == 0 && !pd6_pressed() && !charger_in();
+    // No backlight before `power::boot_check` then (a weak battery).
+    if !unattended {
+        backlight(true);
+    }
     // (d) clock: HXTAL, else the internal RC, else stay on 16 MHz.
     feed();
     let clock = if clock::init_core(Src::Hxtal) {
@@ -600,9 +638,10 @@ pub fn shim() -> BootInfo {
     // native normal boot. Stale stock flags or an install never count.
     let genuine = wdt && rstsck & (SWRSTF | PORRSTF) == 0 && last == LAST_NORMAL;
     let failed = clock == ClockState::Failed;
+    let fault = crate::fault::take();
     let reason = if hold_ms >= HOLD_MS {
         Reason::KeyHoldAborted
-    } else if failed || genuine {
+    } else if failed || genuine || fault != Reason::None {
         // Counted for DBG:BOOT? only: a hang reboots opendm40, every time.
         let n = (crash + 1).min(0xFF);
         unsafe { w32(BKP_CRASH, CRASH_TAG | n) };
@@ -612,7 +651,13 @@ pub fn shim() -> BootInfo {
             unsafe { w32(BKP_LAST, LAST_NORMAL) };
             sysreset()
         }
-        if failed { Reason::ClockFail } else { Reason::WdtRetry }
+        if failed {
+            Reason::ClockFail
+        } else if fault != Reason::None {
+            fault
+        } else {
+            Reason::WdtRetry
+        }
     } else if wdt && last == LAST_LOADER {
         Reason::WdtAfterLoader
     } else if wdt {
@@ -622,7 +667,7 @@ pub fn shim() -> BootInfo {
     };
     unsafe { w32(BKP_LAST, LAST_NORMAL) };
     feed();
-    BootInfo { rstsck, rstsck_after, reason, clock, last }
+    BootInfo { rstsck, rstsck_after, reason, clock, last, unattended }
 }
 
 // --- After RAM init: boot info for DBG:BOOT? --------------------------------

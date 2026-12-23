@@ -27,6 +27,7 @@
 //! Drawing: `draw_static` once (every segment unlit), then `update` repaints
 //! only the segments whose state changed (one fill_rect each).
 
+use crate::num::F32Ops;
 use crate::lcd::{self, Color};
 
 /// Unlit segment (a grey that reads as "off" on BG, like an LCD segment).
@@ -72,6 +73,8 @@ pub fn mode_full_scale(mode: u8, range: i8, dec: u8, unit: &str) -> f32 {
             s
         }
         10 if range == 7 => 600.0,
+        // nS (dmm::OHMNS): 60.00 nS.
+        10 if range == 8 => 60.0,
         _ => full_scale(dec, unit),
     }
 }
@@ -81,7 +84,7 @@ pub fn frac(v: f32, fs: f32, ol: bool) -> Option<f32> {
     if ol || !v.is_finite() || fs <= 0.0 {
         return None;
     }
-    Some((v / fs).clamp(-1.0, 1.0))
+    Some((v / fs).fclamp(-1.0, 1.0))
 }
 
 /// A bar at (x, y), `w` x `h`: SEGS segments on a pitch of w / SEGS.
@@ -163,6 +166,7 @@ impl Bar {
     /// Lit segments [a, b) for fraction `f`: unipolar from the left end,
     /// bipolar from the centre (SEGS / 2 per side), rounded to the nearest
     /// segment.
+    #[inline(never)] // size
     fn span(&self, f: f32) -> (u16, u16) {
         if self.bipolar {
             let h = SEGS / 2;
