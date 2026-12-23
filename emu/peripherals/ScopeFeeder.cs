@@ -42,6 +42,18 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
             SetWave("sine", 1000, 1.0, 0.0);
             Reset();
             dma.BeforeStreamRead = s => { if(s == stream) CatchUp(); };
+            // Samples count from the enable itself, not from the next tick, and
+            // the first half-transfer interrupt comes at its time too.
+            dma.StreamEnabled += s =>
+            {
+                if(s != stream) return;
+                CatchUp();
+                if(dma.HalfIrq(stream) == 0) return;
+                foreach(var us in new ulong[] { 30, 60, 90 })
+                {
+                    machine.ScheduleAction(TimeInterval.FromMicroseconds(us), _ => CatchUp());
+                }
+            };
             machine.ScheduleAction(TimeInterval.FromMicroseconds(tickUs), _ => Tick());
         }
 

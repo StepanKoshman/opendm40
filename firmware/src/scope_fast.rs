@@ -21,8 +21,8 @@ use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 /// Highest rate packed on the way.
 pub(super) const FAST_FS: u32 = 25_000_000;
-/// Staging ring (samples): the interrupt may come half of it late less its
-/// own time: 41 us at 12.5 MS/s; 82 at 25 MS/s with the long one.
+/// Staging ring (samples): the interrupt may come half of it late, 82 us at
+/// 12.5 MS/s and at 25 MS/s with the long one.
 const STG_S: usize = 2048;
 const STG_L: usize = 4096;
 /// Not polled for this long (DWT cycles): stop.
@@ -39,6 +39,8 @@ pub(super) struct Fast {
     p: PackRing,
     /// Staging ring (samples).
     s: u32,
+    /// Cycles per sample.
+    per: u32,
     /// DWT at the last `take`, at the last main-loop look; the cycles after
     /// which the DMA has lapped the samples not taken.
     last: u32,
@@ -49,7 +51,7 @@ pub(super) struct Fast {
 
 /// Shared by the interrupt and the main loop (which masks its line first).
 #[link_section = ".sram_bss"]
-static mut FAST: Fast = Fast { p: PackRing::NONE, s: 0, last: 0, seen: 0, span: 0, lost: false };
+static mut FAST: Fast = Fast { p: PackRing::NONE, s: 0, per: 0, last: 0, seen: 0, span: 0, lost: false };
 /// DBG:HWTRIG:STAT?: captures ended by the DMA lapping the interrupt; the
 /// most of the time it has that an interrupt took to its end (%).
 static LAPS: AtomicU32 = AtomicU32::new(0);
@@ -129,10 +131,14 @@ pub unsafe extern "C" fn scope_dma_irq() {
     let f = f();
     w32(HIFCR, 0x3D);
     let c = cyc();
-    f.p.take(wr(f.s));
+    let k = f.p.take(wr(f.s)) as u32;
     // The oldest of these samples was written just after `last`; the DMA
-    // is back at its slot one ring later.
-    let t = cyc().wrapping_sub(f.last);
+    // is back at its slot one ring (`span`) later, and at each next one a
+    // sample period after that. They are read faster than they come (at most
+    // half a period each), so only the time to the first one counts, and
+    // what an interrupt above this one (or a slow bus) took in between.
+    let slow = cyc().wrapping_sub(c).saturating_sub(k * f.per / 2);
+    let t = c.wrapping_sub(f.last) + slow;
     let lapped = t >= f.span;
     // (One writer: no read-modify-write.)
     WORST.store(WORST.load(Relaxed).max(t / (f.span / 100)), Relaxed);
@@ -170,7 +176,8 @@ impl Scope {
         f.s = s as u32;
         // Less a little: the slots the DMA writes while the last block is
         // read.
-        f.span = (s as u32 - 64) * (crate::clock::HCLK_HZ / fs);
+        f.per = crate::clock::HCLK_HZ / fs;
+        f.span = (s as u32 - 64) * f.per;
         f.lost = false;
         (f.last, f.seen) = (cyc(), cyc());
         unsafe {

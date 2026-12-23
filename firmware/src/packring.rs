@@ -48,15 +48,16 @@ impl PackRing {
     }
 
     /// Take the whole blocks the DMA has written: `wr` = its next slot (the
-    /// 2 newest samples may still be on their way to the memory).
+    /// 2 newest samples may still be on their way to the memory). How many.
     #[inline(never)] // one copy: the interrupt and the main loop
-    pub fn take(&mut self, wr: usize) {
+    pub fn take(&mut self, wr: usize) -> usize {
         let mut k = (if wr >= self.rd { wr - self.rd } else { wr + self.s - self.rd }).saturating_sub(2) / BLK * BLK;
         // (A linear record's `lim` is a multiple of BLK.)
         let left = self.lim - self.n;
         if left < k as u64 {
             k = left as usize / BLK * BLK;
         }
+        let all = k;
         while k > 0 {
             let m = k.min(self.s - self.rd).min(self.cap - self.wp);
             // SAFETY: `new`; rd + m <= s, wp + m <= cap, all multiples of
@@ -73,6 +74,7 @@ impl PackRing {
             self.n += m as u64;
             k -= m;
         }
+        all
     }
 
     /// The DMA has stopped at `wr`: the rest too (a block and 2 samples at
