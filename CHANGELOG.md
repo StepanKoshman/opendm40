@@ -135,6 +135,14 @@ DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифми�
 - **Six endless waits for the hardware end** (SPI flash, the scope's and the
   generator's DMA stop): after ~5 ms they are a recorded fault with a
   restart, not a frozen meter.
+- **Scope statistics no longer slow the trace down** (owner: with a box on
+  the trace was drawn visibly, the slower the timebase the worse). Every
+  slice of a frame's painting repainted all the boxes, ~17 ms each: 36
+  frames/s fell to 29 with one box and to a standstill with four. Now only
+  the pixels that change under a box and the text lines that change are
+  painted: 36 frames/s with any number of boxes (emulator), also with CH2
+  and the DPO display. The phosphor and the persistence show through the
+  boxes too.
 - **Scope statistics with CH1 + CH2, and on several measurements** (owner
   2026-12-19): with CH2 on the box stayed empty (the statistics paused
   during the CH2 stream); now they run. Each measurement cell has its own

@@ -27,6 +27,10 @@ pub mod dec;
 /// The protocol decoder's frame log view (app_log.rs).
 #[path = "ui_log.rs"]
 pub mod log;
+/// The statistics boxes over the graph (scope_stat.rs).
+#[path = "ui_stat.rs"]
+mod stat;
+pub use stat::stat_rect;
 
 
 // ---- colours (RGB565, spec sec. 0) ----
@@ -2512,6 +2516,17 @@ impl Graph {
             if (rc | R_ALL) & cm != 0 { d.grid } else { C_FILL }
         };
         self.px = 0;
+        // The statistics boxes (ui_stat.rs): what changes under them is
+        // noted for `update`, its cost counted in this slice; a full
+        // repaint: all of their lines.
+        let stat = self.stat_on();
+        #[cfg(target_os = "none")]
+        let mut under = 0u32;
+        if stat && full {
+            for c in crate::scope_stat::st().c.iter_mut() {
+                c.dirty = 0xf;
+            }
+        }
         // A vertical line, a marker or a hole changed: every column checks
         // them (else a column with no change of its own is skipped).
         let col_moves = d.v != o.v || marks_changed || self.holes != self.d_holes;
@@ -2543,7 +2558,7 @@ impl Graph {
         for j in 0..if band.is_some() { 0 } else { NCOL } {
             let i = (start + j) % NCOL;
             #[cfg(target_os = "none")]
-            if trace_only && self.px > 0 && cycles().wrapping_sub(t0) > budget {
+            if trace_only && (self.px > 0 || under > 0) && cycles().wrapping_sub(t0).wrapping_add(under) > budget {
                 self.next = i as u16;
                 self.part = true;
                 #[cfg(feature = "dbg-prof")]
@@ -2617,6 +2632,15 @@ impl Graph {
             }
             if sp.n == 0 {
                 continue;
+            }
+            if stat && !full {
+                for &(a, b) in &sp.s[..sp.n] {
+                    let _c = self.stat_note(i, d.top + a, d.top + b);
+                    #[cfg(target_os = "none")]
+                    {
+                        under += _c;
+                    }
+                }
             }
             let (tr, ps, ma, c2, gn) = (self.tr[i], self.ps[i], self.ma[i], self.c2[i], self.gn[i]);
             // The rows any of them reaches (none: past the last).
@@ -2747,6 +2771,9 @@ impl Graph {
             if !lcd::rows_hit(sy, sy) {
                 continue;
             }
+            if stat && band.is_none() {
+                self.stat_over(rect(scol(1), sy, scol(NCOL as i16 + 1) - scol(1), 1));
+            }
             // Holes over this row, in screen columns.
             let mut cuts = [(0i16, 0i16); NH];
             let mut ncut = 0;
@@ -2871,27 +2898,6 @@ impl Graph {
     /// The graph background at screen (x, y) without the traces and
     /// markers: grid, guide / cursor lines (for transparent overlays such
     /// as the stock FFT label). Uses the last flushed decoration.
-    /// The last flush's pixel at (x, y) without its markers: a trace's
-    /// colour, else `bg_at` (the statistics box shows it through, dimmed).
-    pub fn px_at(&self, x: i16, y: i16) -> Color {
-        let d = self.d_deco;
-        let (fx, fy) = (lcol(x), y - d.top);
-        if (1..=NCOL as i16).contains(&fx) {
-            let i = (fx - 1) as usize;
-            let has = |r: (i16, i16)| fy >= r.0 && fy <= r.1;
-            if has(self.d_ma[i]) {
-                return d.math;
-            } else if has(self.d_tr[i]) {
-                return d.trace;
-            } else if has(self.d_c2[i]) {
-                return c_ch2();
-            } else if has(self.d_gn[i]) {
-                return c_gn();
-            }
-        }
-        self.bg_at(x, y)
-    }
-
     pub fn bg_at(&self, x: i16, y: i16) -> Color {
         let d = self.d_deco;
         let (fx, fy) = (lcol(x), y - d.top);
@@ -3085,21 +3091,13 @@ pub fn update(m: &Model) {
             if g.holes[H_STAT + k].is_some() {
                 g.invalidate();
             }
-            c.dirty = true;
+            c.dirty = 0xf;
         }
         g.set_hole_at(H_STAT + k, r);
     }
     let deco0 = g.d_deco;
     let valid0 = g.valid;
     g.flush(m);
-    // Their lines over the traces of this flush.
-    for (k, c) in stt.c.iter_mut().enumerate() {
-        if let Some(r) = g.holes[H_STAT + k] {
-            if core::mem::replace(&mut c.dirty, false) || g.px > 0 || !valid0 {
-                stat_box(r, &c.txt);
-            }
-        }
-    }
     // The trigger badge after the graph: a level drag step repaints both
     // (the badge ~3.3 ms on the device model, emu --mips 110), the marker
     // under the finger first.
@@ -3111,16 +3109,19 @@ pub fn update(m: &Model) {
     // they were: the overlays in them are drawn again.
     if m.cur_tab != 0 && (!valid0 || d(ol.cur_tab != m.cur_tab)) {
         cur_tab(m.cur_tab);
+        g.stat_over(CUR_TAB);
     }
-    for (k, &(_, bits)) in tabs.iter().enumerate() {
+    for (k, &(r, bits)) in tabs.iter().enumerate() {
         if m.tabs & bits & (TAB_SHOW_L | TAB_SHOW_R) != 0 && (!valid0 || d((ol.tabs ^ m.tabs) & bits != 0 || ol.tb != m.tb)) {
             tb_tab(m, k == 0);
+            g.stat_over(r);
         }
     }
     // The decoder band: when what it shows changed, or the graph was
     // repainted under it.
     if m.dec != 0 && (!valid0 || d(ol.dec != m.dec || ol.dec_gen != m.dec_gen)) {
         dec::band(m.dec, m.dec_gen == 0);
+        g.stat_over(dec::band_rect(m.dec));
     }
     // The label shows the graph background through it: repainted with it.
     let bg_changed = !valid0 || deco0 != g.d_deco;
@@ -3140,10 +3141,14 @@ pub fn update(m: &Model) {
         }
         if col || old.map_or(true, |o| o.xdiv != a.xdiv) {
             fft_box(FFT_XDIV, a.xdiv.as_str(), mc);
+            g.stat_over(FFT_XDIV);
         }
         if col || old.map_or(true, |o| o.peak != a.peak) {
             fft_box(fft_peak_rect(m), a.peak.as_str(), C_WHITE);
         }
+    }
+    if g.stat_on() {
+        stat::paint_all(g);
     }
 }
 
@@ -3167,38 +3172,6 @@ pub fn fft_peak_rect(m: &Model) -> Rect {
 }
 /// The frequency counter (opendm40): top right, on the FFT label's row
 /// (the label is centred, x 200..260; the peak box is the row below).
-/// The statistics box (scope_stat.rs) above measurement cell `k`: 4 lines
-/// of the bar's 12 px font, the cell's width.
-pub fn stat_rect(k: usize) -> Rect {
-    let st = meas_step();
-    rect(MEAS_X + st * k as i16, 300 - 62, if wide() { st - 1 } else { st - 2 }, 60)
-}
-
-/// The statistics box: its lines over the graph seen through it (dimmed
-/// to ~40 %), a ring in the bar's frame colour.
-/// Not inlined, one line (band of 15 rows) at a time: one Ink on the
-/// stack (tools/stack-depth: `update` is on the deepest path).
-#[inline(never)]
-fn stat_box(r: Rect, txt: &[Txt; 4]) {
-    let g = graph_ref();
-    for j in 0..4i16 {
-        let band = rect(r.x, r.y + 15 * j, r.w, if j == 3 { r.h - 45 } else { 15 });
-        let ink = Ink::new(sf::SC_F12, rect(r.x + 4, r.y + 2 + 15 * j, r.w - 8, 13), txt[j as usize].as_str(), 1, 0);
-        paint(band, &[(K_SHAPE, C_BAR), (K_TEXT, C_BAR)], |x, y| {
-            if let Some(gl) = ink.at(x, y) {
-                return (C_WHITE, tag(2, gl));
-            }
-            if !in_rbox(r, 5, 0x0f, x, y) {
-                (g.bg_at(x, y), 0)
-            } else if on_ring(r, 5, 0x0f, x, y) {
-                (C_FRAME, tag(1, 0))
-            } else {
-                (blend565(g.px_at(x, y), 0x0000, 110), 0)
-            }
-        });
-    }
-}
-
 pub fn ctr_rect(m: &Model) -> Rect {
     rect(GR - 95, m.top() + 13, 92, 17)
 }

@@ -1,8 +1,8 @@
 //! Statistics of the scope measurements (owner 2026-12-18; per cell
 //! 2026-12-19): a tap on a measurement cell of the bar shows the minimum,
 //! maximum and mean of its last `len` values (a sliding window, 2..=MAX, MF
-//! > Settings "Stat") in a translucent box above the cell (scope_ui
-//! `stat_box`); a tap again hides it. Each cell has its own (owner
+//! > Settings "Stat") in a translucent box above the cell
+//! (ui_stat.rs); a tap again hides it. Each cell has its own (owner
 //! 2026-12-19: turning on another cell kept the first one off), so any of
 //! the cells can show it at once. One value per measurement update (~300
 //! ms, finite values only); also while CH2 streams (owner: with CH1 + CH2
@@ -29,13 +29,20 @@ pub struct Cell {
     /// Values held, the next slot.
     n: u8,
     i: u8,
-    /// The box's lines (Max / Min / Avg / n) and whether they changed.
+    /// The box's lines (Max / Min / Avg / n) and the changed ones (bits).
     pub txt: [Txt; 4],
-    pub dirty: bool,
+    pub dirty: u8,
 }
 
 impl Cell {
-    const OFF: Cell = Cell { on: false, sel: 0, n: 0, i: 0, txt: [Txt::EMPTY; 4], dirty: false };
+    const OFF: Cell = Cell { on: false, sel: 0, n: 0, i: 0, txt: [Txt::EMPTY; 4], dirty: 0 };
+
+    fn set(&mut self, j: usize, t: Txt) {
+        if self.txt[j].as_str() != t.as_str() {
+            self.txt[j] = t;
+            self.dirty |= 1 << j;
+        }
+    }
 }
 
 pub struct Stat {
@@ -89,7 +96,7 @@ pub fn toggle(k: u8, sel: u8) {
     } else {
         *c = Cell { on: true, sel, ..Cell::OFF };
     }
-    c.dirty = true;
+    c.dirty = 0xf;
 }
 
 /// Cell `k` hidden.
@@ -99,7 +106,7 @@ pub fn off(k: usize) {
     if let Some(c) = st().c.get_mut(k) {
         if c.on {
             c.on = false;
-            c.dirty = true;
+            c.dirty = 0xf;
         }
     }
 }
@@ -138,13 +145,12 @@ pub fn push(k: usize, v: f32, fmt: &dyn Fn(&mut [u8; 24], f32) -> usize) {
         let mut t = Txt::new(name);
         let n = fmt(&mut b, x);
         t.push(core::str::from_utf8(&b[..n]).unwrap_or("--"));
-        c.txt[j] = t;
+        c.set(j, t);
     }
     let mut t = Txt::new("n ");
     let mut d = [0u8; 16];
     t.push(crate::dmm::format(&mut d, c.n as f32, 0));
     t.push("/");
     t.push(crate::dmm::format(&mut d, l as f32, 0));
-    c.txt[3] = t;
-    c.dirty = true;
+    c.set(3, t);
 }
