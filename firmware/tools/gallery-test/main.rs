@@ -132,6 +132,8 @@ mod spiflash {
     }
 }
 
+#[path = "../../src/num.rs"]
+mod num;
 #[path = "../../src/cold.rs"]
 mod cold;
 #[path = "../../src/pack10.rs"]

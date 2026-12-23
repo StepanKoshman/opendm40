@@ -150,7 +150,7 @@ impl Line {
     pub fn char_samples(&self) -> u32 {
         (self.spb * (self.bits as u32 + 2 + (self.parity != 0) as u32)) >> 8
     }
-    #[inline(always)]
+    #[inline(never)] // size
     fn level(&self, v: u16, was: bool) -> bool {
         let high = if v > self.hi {
             true
@@ -658,6 +658,7 @@ pub struct Framer {
 
 impl Framer {
     /// `cs`: the character time, samples; `fs` the sample rate.
+    #[inline(never)] // size
     pub fn new(cs: u32, fs: u32, baud: u32, lo: u32, hi: u32) -> Framer {
         let gap = if baud > 19200 { (fs as u64 * 1750 / 1_000_000) as u32 } else { cs * 7 / 2 };
         let cur = Fr { start: 0, end: 0, len: 0, head: [0; 8], flags: 0, kind: K_UART };
@@ -807,6 +808,7 @@ impl W<'_> {
         }
         self
     }
+    #[inline(never)] // size
     pub fn c(&mut self, c: u8) -> &mut Self {
         if self.n < self.b.len() {
             self.b[self.n] = c;

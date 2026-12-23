@@ -1,5 +1,6 @@
 //! Frequency, duty and the frequency secondary (dmm.rs `Dmm`).
 
+use crate::num::F32Ops;
 use super::*;
 
 impl Dmm {
@@ -82,10 +83,10 @@ impl Dmm {
             let r = self.range.clamp(0, 3) as usize;
             let k = K_ACV[r.max(1)];
             let vdc = (mn as f32 + mx as f32) * 0.5 * 32.0 * 1.25 / (3.6 * AD1_DIV) * k;
-            let fs = (self.factor() * DEC4[r]).min(1000.0);
+            let fs = (self.factor() * DEC4[r]).fmin(1000.0);
             // (not with a counter frequency above the AC bandwidth: the AC
             // reading then misses the AC part, sentinel V_HF_KHZ)
-            let on = vdc.abs() > sentinel::DC_HINT_V.max(0.02 * fs)
+            let on = vdc.abs() > sentinel::DC_HINT_V.fmax(0.02 * fs)
                 && self.f_ac < sentinel::DC_HINT_AC * vdc.abs()
                 && !(self.freq.f_khz > sentinel::V_HF_KHZ);
             self.sent.dc_hint(now, on);

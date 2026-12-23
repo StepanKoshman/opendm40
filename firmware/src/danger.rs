@@ -114,6 +114,7 @@ impl Alarm {
     }
 
     /// The alarm drives the buzzer (the last pass).
+    #[inline(never)] // size
     pub fn sounding(&self) -> bool {
         self.driving
     }

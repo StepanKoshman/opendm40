@@ -76,6 +76,11 @@ section named after the tag as the release notes; how to cut a release:
   clear) are assembler with load / store multiple and the DSP instructions
   (`src/arm.rs`). In the emulator at 200 us/div: 99 frames per second
   instead of 73, the main loop twice as often.
+- **18 KB of flash free again** (owner: more room), 13.6 KB of it in the
+  fast half: a search by trial builds (`tools/size-search.py`) for functions
+  the compiler copied into their callers at a loss, fonts by number instead
+  of by their stock address. Same speed. Every build now also checks that no
+  function loses its return address, a compiler fault met on the way.
 - **Persist DPO / HOT twice as fast** (owner: ARM): the phosphor's own loops
   rewritten (a column's samples two at a time, whole numbers instead of
   floats, dark and lit cells skipped in groups, a column's levels worked out
@@ -104,6 +109,10 @@ DPO / HOT: ячейки 1x2 пикселя вместо 1x8, логарифми�
 
 ### Fixed
 
+- **CH2 (DMM) with CH1 running: no more slow-flash code at each record's
+  start** (found by the emulator's stream test): the start of every CH1
+  record called a function of the slow flash, which can hold up the stream
+  interrupt and disturb a CH2 sample.
 - **Six endless waits for the hardware end** (SPI flash, the scope's and the
   generator's DMA stop): after ~5 ms they are a recorded fault with a
   restart, not a frozen meter.

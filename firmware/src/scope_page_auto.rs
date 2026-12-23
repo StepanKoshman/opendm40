@@ -139,6 +139,7 @@ impl App {
     }
 
     /// One record during AUTO-set.
+    #[inline(never)] // size
     pub(crate) fn autoset_step(&mut self, f: &scope::Frame, now: u64) {
         let Some(mut a) = self.sp.autoset else { return };
         if now < a.settle || f.data.len() < 16 {

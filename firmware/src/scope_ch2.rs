@@ -17,6 +17,7 @@
 //!
 //! Main loop only.
 
+use crate::num::F32Ops;
 use crate::scope::WaveScale;
 
 /// Samples kept: 107 ms at 38.4 kS/s (`app_ch2::CH2_MAX_FS`, 2 ms/div and
@@ -118,6 +119,7 @@ impl Store {
         self.nanc = 0;
     }
 
+    #[inline(never)] // size
     pub fn scale(&self) -> WaveScale {
         self.sc
     }
@@ -146,6 +148,7 @@ impl Store {
     }
 
     /// SI of a stored code.
+    #[inline(never)] // size
     fn si(&self, c: i16) -> f32 {
         let raw = (c as i32) * 8 + 4;
         self.sc.a + self.sc.b * (raw as f32 + 512.0 * 512.0 - 256.0) / 512.0
@@ -280,6 +283,7 @@ impl Store {
     }
 
     /// The anchor with age `k` (0 = the newest).
+    #[inline(never)] // size
     fn anc_k(&self, k: usize) -> (u64, u32) {
         self.anc[((self.nanc - 1) % NANCH + NANCH - k) % NANCH]
     }
@@ -358,8 +362,8 @@ impl Store {
         // is within the store, oldest .. tot.
         let lo = -(base.saturating_sub(self.tot.saturating_sub(CAP as u64)) as u32 as f32);
         let hi = (self.tot - base) as u32 as f32;
-        let fa = frac.max(lo);
-        let fb = (frac + len * r.inv_period).min(hi);
+        let fa = frac.fmax(lo);
+        let fb = (frac + len * r.inv_period).fmin(hi);
         if !(fb > fa) {
             return None;
         }

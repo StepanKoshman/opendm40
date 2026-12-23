@@ -1,5 +1,6 @@
 //! Ohms, continuity and diode (dmm.rs `Dmm`).
 
+use crate::num::F32Ops;
 use super::*;
 
 impl Dmm {
@@ -29,7 +30,7 @@ impl Dmm {
         // Vet this conversion (OHM_VET_*) on its raw value, before the
         // average: a provisional one starts the average over.
         let raw = ad1.unsigned_abs() as i32;
-        let kraw = (raw as f32 * g - k0).max(0.0);
+        let kraw = (raw as f32 * g - k0).fmax(0.0);
         let x = if kraw / lim > ov { f32::INFINITY } else { kraw };
         let p = core::mem::replace(&mut self.ohm_prev, x);
         if (x.is_infinite() && p.is_infinite()) || (x - p).abs() <= OHM_VET_REL * p.abs() + OHM_VET_CNT * lim / 60000.0 {
@@ -49,7 +50,7 @@ impl Dmm {
         // tens of mohm: shown with `ohm_neg`, else clamped as the stock.
         // The range logic below works on the clamped value.
         let kneg = code * g - k0;
-        let kohm = kneg.max(0.0);
+        let kohm = kneg.fmax(0.0);
         let ol = kohm / lim > ov;
         if ol {
             if r22 != 0x13 {
@@ -126,7 +127,7 @@ impl Dmm {
         // works on what the jack sees); below 0 only as `ohm_neg` allows.
         let kohm = if self.ohm_null > 0.0 {
             let k = kohm - self.ohm_null * 1e-3;
-            if self.ohm_neg { k } else { k.max(0.0) }
+            if self.ohm_neg { k } else { k.fmax(0.0) }
         } else {
             kohm
         };
@@ -265,7 +266,7 @@ impl Dmm {
         // only its raw mode skips the clamp); emulator cross table.
         let ohm = -(ad1 as f32) * cal(0x15C, 1.0) / 0.9 / (AD1_DIV / 1000.0) - cal(0x160, 0.0);
         self.live = ohm < -LIVE_CONT_OHM;
-        let ohm = ohm.max(0.0);
+        let ohm = ohm.fmax(0.0);
         let ol = ohm > 1000.0;
         Some(self.reading(if ol { Val::ol(2, "\u{3a9}") } else { Val::new(ohm, 2, "\u{3a9}") }, ohm))
     }

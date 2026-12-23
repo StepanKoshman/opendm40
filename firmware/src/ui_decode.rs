@@ -393,6 +393,7 @@ const DL_TEXTS: [&str; 6] = ["Protocol:", "Mode:", "Bit rate:", "Polarity:", "Th
 const DL_THR: [Rect; 4] = [rect(24, 169, 120, 24), rect(214, 169, 36, 24), rect(254, 169, 104, 24), rect(362, 169, 36, 24)];
 
 /// The Threshold row's rects: Auto / Manual, -, the value, +.
+#[inline(never)] // size
 pub fn thr_rects(dali: bool) -> [Rect; 4] {
     if dali { DL_THR } else { [SU_TAUTO, SU_TMINUS, SU_TVAL, SU_TPLUS] }
 }

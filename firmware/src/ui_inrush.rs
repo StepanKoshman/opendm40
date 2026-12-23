@@ -14,6 +14,7 @@
 //!             right column: idle rms, the file
 //!   280..316  [ Back ] [ Arm / Cancel ]
 
+use crate::num::F32Ops;
 use super::*;
 
 /// Trigger stepper keys and value (the range page's 4-column grid).
@@ -157,11 +158,11 @@ pub fn trace(t: Option<&[u16]>, zf: f32, b: f32) {
     if let Some(t) = t {
         for &c in &t[..LEN] {
             let c = c as i16 as f32;
-            lo = lo.min(c);
-            hi = hi.max(c);
+            lo = lo.fmin(c);
+            hi = hi.fmax(c);
         }
     }
-    let min_span = 1.0 / b.max(1e-9);
+    let min_span = 1.0 / b.fmax(1e-9);
     if hi - lo < min_span {
         let m = (hi + lo) / 2.0;
         (lo, hi) = (m - min_span / 2.0, m + min_span / 2.0);
@@ -176,7 +177,7 @@ pub fn trace(t: Option<&[u16]>, zf: f32, b: f32) {
         let s = if t.is_some() { join(&mut lb, &[amps(&mut nb, (c - zf) * b), "A"]) } else { "" };
         sf::label(sf::F14, rect(4, LBL_Y[i], 73, 14), s, STATUS_FG, BG, 4, 1);
     }
-    let row = |c: f32| -> u16 { (((hi - c) / span) * (CH - 3) as f32 + 1.0).clamp(1.0, (CH - 2) as f32) as u16 };
+    let row = |c: f32| -> u16 { (((hi - c) / span) * (CH - 3) as f32 + 1.0).fclamp(1.0, (CH - 2) as f32) as u16 };
     let x_of = |k: usize| k * CW as usize / LEN;
     let (w0, w1, x0) = (x_of(PRE), x_of(PRE + WIN100), x_of(PRE));
     for x in 0..CW as usize {

@@ -13,6 +13,7 @@
 //! generator pages and lowers PE2, the DMM side; see rails()). While PC4 is
 //! off poll() returns nothing (the scope is paused, the last frame stays).
 
+use crate::num::F32Ops;
 use crate::hwtrig::{self, HwTrig, Status};
 use crate::mmio::{modify32, r32, w32};
 use crate::pack10::{self, Codes};
@@ -118,13 +119,14 @@ fn ringn() -> usize {
 const HW_SPIN: u32 = 50_000;
 
 /// BUF's samples for the rings in flight (CAP, less the phosphor's tail).
-#[inline]
+#[inline(never)] // size
 fn capn() -> usize {
     if DPO_MEM.load(core::sync::atomic::Ordering::Relaxed) { CAP - DPO_K } else { CAP }
 }
 
 /// The phosphor's memory (BUF's tail, DPO_K * 2 bytes) and its claim count,
 /// while it is claimed.
+#[inline(never)] // size
 pub fn dpo_tail() -> Option<(*mut u8, u32)> {
     if DPO_K == 0 || !DPO_MEM.load(core::sync::atomic::Ordering::Relaxed) {
         return None;
@@ -148,7 +150,7 @@ pub static LOG_LIVE: core::sync::atomic::AtomicBool = core::sync::atomic::Atomic
 /// the stock's 65 520-sample record (65 520 from CAP 42 K up).
 pub const PCAP: usize = if (RB - 15) * 8 / 10 > 65_520 { 65_520 } else { (RB - 15) * 8 / 10 };
 /// STG0 / RB / PCAP of the rings in flight (`capn`).
-#[inline]
+#[inline(never)] // size
 fn stg0() -> usize {
     capn() - STG
 }
@@ -470,11 +472,13 @@ impl Settings {
         Settings { run: true, tb: 13, range: 6, ac: false, trig_row: 105, pos: 0, rising: true, mode: TrigMode::Auto, probe: 1.0, hpos: 200, ttype: 0, pcond: 0, pwidth: 1e-3, runt_row: 70, tsrc: TSRC_CH1, vzoom: 0 };
 
     /// User V/div step index into `VSTEPS` (0 = 2 mV .. 11 = 10 V/div).
+    #[inline(never)] // size
     pub fn vidx(&self) -> usize {
         if self.range == 0 { 2 - self.vzoom.min(2) as usize } else { self.range.min(9) + 2 }
     }
 
     /// Set the V/div step (`vidx`): the hardware range and the zoom.
+    #[inline(never)] // size
     pub fn set_vidx(&mut self, i: usize) {
         let i = i.min(VIDX_MAX);
         self.range = i.saturating_sub(2);
@@ -482,6 +486,7 @@ impl Settings {
     }
 
     /// V/div at the x1 probe (the zoom applied).
+    #[inline(never)] // size
     pub fn vdiv1(&self) -> f32 {
         VSTEPS[self.vidx()]
     }
@@ -532,6 +537,7 @@ fn pin(port: u32, n: u32, high: bool) {
 }
 
 /// A rail pin's real level: an output (MODER 01) driven high (OCTL).
+#[inline(never)] // size
 fn rail_on(port: u32, n: u32) -> bool {
     unsafe { r32(port) >> (2 * n) & 3 == 1 && r32(port + 0x14) >> n & 1 != 0 }
 }
@@ -752,7 +758,7 @@ pub const WAVE_TB_MIN: usize = 15;
 /// square's samples reads 0.5 / 1 / 1.9 / 3.8 % low at 9600 / 4800 / 2400 /
 /// 1200 S/s (device d8e249d: Vrms -1.6 % from 50 ms/div;
 /// docs/dmm-input-scope-feasibility.md 3.2).
-#[inline(always)] // (one more caller, tb_rate, must not outline it)
+#[inline(never)] // size
 pub const fn wave_fs_for(tb: usize) -> u32 {
     match tb {
         0..=15 => 76800,
@@ -838,6 +844,7 @@ pub const WAVE_STEPS_A: [WaveStep; 19] = [
 ];
 
 /// The wave view's step list of the V (`amps` false) or A function.
+#[inline(never)] // size
 pub fn wave_steps(amps: bool) -> &'static [WaveStep] {
     if amps { &WAVE_STEPS_A } else { &WAVE_STEPS_V }
 }
@@ -859,7 +866,7 @@ pub fn wave_step_of(amps: bool, vdiv: f32) -> Option<usize> {
 pub fn wave_pinch_step(amps: bool, i0: usize, r: f32) -> usize {
     let st = wave_steps(amps);
     let i0 = i0.min(st.len() - 1);
-    let want = st[i0].0 / r.max(1e-3);
+    let want = st[i0].0 / r.fmax(1e-3);
     if r >= 1.0 {
         (0..=i0).find(|&i| st[i].0 >= want * 0.999).unwrap_or(i0)
     } else {
@@ -886,6 +893,7 @@ pub struct WaveScale {
 impl WaveScale {
     /// From the raw-code scale (SI = raw * per_code - offset): a code
     /// stands for the centre of its 512 raw codes.
+    #[inline(never)] // size
     pub fn of(per_code: f32, offset: f32, vdiv: f32, amps: bool, ac: bool) -> WaveScale {
         let b = 512.0 * per_code;
         WaveScale { a: (256.0 - 512.0 * 512.0) * per_code - offset, b, vdiv, amps, ac }
@@ -972,6 +980,8 @@ impl Wave {
 }
 
 impl Scope {
+    #[inline(never)] // size
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn new() -> Self {
         unsafe {
             modify32(RCU_AHB1EN, 0, (1 << 22) | 0x1F);
@@ -1258,7 +1268,7 @@ impl Scope {
         let code_t = g1 - s.pos as f32 * (4.0 * s.vdiv1() / XR[r]) * (g0 - g1) / 141.0 - ztrim()[r] as f32 / 2.0;
         let (o0, o1) = cal_pair(0xA8, r, (730.0, 280.0));
         let ccr = 8800.0 + (code_t - o1) * (11636.0 - 8800.0) / (o0 - o1);
-        let ccr = if ccr.is_finite() && ccr > 0.0 { (ccr + 0.5).min(20000.0) as u32 } else { 0 };
+        let ccr = if ccr.is_finite() && ccr > 0.0 { (ccr + 0.5).fmin(20000.0) as u32 } else { 0 };
         unsafe { w32(TIM3 + 0x3C, ccr) };
         let (_, num, den, ppp) = TB[s.tb];
         self.screen = ((num * COLS as u32 / den / ppp) as usize).max(2);
@@ -1328,6 +1338,7 @@ impl Scope {
     }
 
     /// A min / max column frame (ROLL_COLS).
+    #[inline(never)] // size
     fn cols_frame(&mut self, fs: u32) -> Option<Frame<'static>> {
         self.seq = self.seq.wrapping_add(1);
         Some(Frame { data: Codes::EMPTY, cols: Some(unsafe { &*core::ptr::addr_of!(ROLL_COLS) }), trig: None, fs, seq: self.seq })
@@ -1381,6 +1392,7 @@ impl Scope {
         Some((start, trig))
     }
 
+    #[inline(never)] // size
     pub fn sample_rate(&self) -> u32 {
         if self.wave { wave_real_fs(wv().fs) } else { TB[self.s.tb].0 }
     }
@@ -1555,7 +1567,7 @@ impl Scope {
         let w0 = if self.stored_roll {
             len - want
         } else if want <= len {
-            (self.stored_anchor as f32 - (want / 2.0) as u32 as f32).clamp(0.0, len - want)
+            (self.stored_anchor as f32 - (want / 2.0) as u32 as f32).fclamp(0.0, len - want)
         } else {
             self.stored_anchor as f32 - (want / 2.0) as u32 as f32
         };
@@ -1564,6 +1576,7 @@ impl Scope {
 
     /// Ask for one re-render of the stored record while stopped (a scope view
     /// was (re)drawn, or its trace cache was invalidated). No-op while running.
+    #[inline(never)] // size
     pub fn refresh(&mut self) {
         if !self.s.run && self.stored_valid {
             self.zoom_pending = true;
@@ -1641,6 +1654,7 @@ impl Scope {
         f
     }
 
+    #[inline(never)] // size
     fn poll_frame(&mut self, now: u64, src: Option<&mut dyn WaveSource>) -> Option<Frame<'static>> {
         if self.lent {
             return None;
@@ -1664,6 +1678,7 @@ impl Scope {
 
     /// The MCX acquisition (running, or a STOP's capture): start / finish
     /// records, the visible window when one is ready.
+    #[inline(never)] // size
     fn acquire(&mut self, now: u64) -> Option<Frame<'static>> {
         if !self.powered || now < self.relay_until {
             return None;

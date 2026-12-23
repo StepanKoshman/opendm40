@@ -213,6 +213,7 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    #[inline(never)] // size
     pub const fn new() -> Self {
         Tracker {
             active: false,

@@ -116,6 +116,7 @@ impl App {
     /// combined-view strip). The dangerous ones (doc 4.10: A-JACK, A-PROT
     /// while its current flows, a current above the 10 A rating) are the
     /// danger alarm's (`alert_beep`): noted here per reading.
+    #[inline(never)] // size
     pub(super) fn alert(&mut self, now: u64, r: &Reading) {
         use crate::sentinel::Alert;
         let a = r.alert;

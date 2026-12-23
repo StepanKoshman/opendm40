@@ -52,13 +52,13 @@ fn main() {
     let mut list = Vec::new();
     for &a in FONTS {
         for c in 0..0x2E80u32 {
-            if Font(a).glyph(c).is_some() || c == 'W' as u32 || c == 'k' as u32 {
+            if Font::stock(a).glyph(c).is_some() || c == 'W' as u32 || c == 'k' as u32 {
                 list.push((a, c));
             }
         }
     }
     for (a, c) in list {
-        let f = Font(a);
+        let f = Font::stock(a);
         let ch = char::from_u32(c).unwrap();
         let mut b = [0u8; 4];
         let s1 = ch.encode_utf8(&mut b).to_string();

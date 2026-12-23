@@ -2,6 +2,7 @@
 //! statistics, the ranges, the temperature correction, the generator. The
 //! main loop's own: host.rs.
 
+use crate::num::F32Ops;
 use super::*;
 
 impl App {
@@ -955,7 +956,7 @@ impl App {
                 Some(())
             }
             C::GenAmDepth(Some(d)) => {
-                g.am_depth = d.clamp(0.0, 100.0) as u8;
+                g.am_depth = d.fclamp(0.0, 100.0) as u8;
                 None
             }
             C::GenAmDepth(None) => {
@@ -1037,7 +1038,7 @@ impl App {
             }
             C::GenFreq(Some(f)) => {
                 // Stored as set (clamped 1 Hz .. 10 MHz); the output snaps it.
-                g.freq_hz = gen::clamp_freq(f.max(1.0).min(gen::F_MAX as f32) as u32);
+                g.freq_hz = gen::clamp_freq(f.fmax(1.0).fmin(gen::F_MAX as f32) as u32);
                 None
             }
             C::GenFreq(None) => {
@@ -1064,7 +1065,7 @@ impl App {
                 Some(())
             }
             C::GenDuty(Some(d)) => {
-                g.duty = (d.clamp(0.0, 100.0) * 100.0) as u16;
+                g.duty = (d.fclamp(0.0, 100.0) * 100.0) as u16;
                 None
             }
             C::GenDuty(None) => {

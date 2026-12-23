@@ -67,6 +67,7 @@
 //!
 //! RAM: one `Gallery` (~0.7 KiB .bss); no frame or thumbnail buffers.
 
+use crate::num::F32Ops;
 use core::sync::atomic::Ordering::Relaxed;
 
 use crate::csvlog::{self, GErr, Kind};
@@ -343,6 +344,7 @@ impl Chain {
         c
     }
 
+    #[inline(never)] // size
     fn reset(&mut self, max: u32) {
         self.base = 0;
         self.steps = 0;
@@ -856,8 +858,8 @@ impl Csv {
         self.t1 = self.t1.max(t);
         if let Some(v) = v.filter(|v| v.is_finite()) {
             self.vals += 1;
-            self.min = self.min.min(v);
-            self.max = self.max.max(v);
+            self.min = self.min.fmin(v);
+            self.max = self.max.fmax(v);
             // Kahan sum (f32 only on this FPU).
             let y = v - self.comp;
             let s = self.sum + y;
@@ -870,6 +872,7 @@ impl Csv {
         if self.vals == 0 { f32::NAN } else { self.sum / self.vals as f32 }
     }
 
+    #[inline(never)] // size
     fn begin_plot(&mut self, plot: (i16, i16, i16, i16), key: u32) {
         self.pb = true;
         self.plot = plot;
@@ -882,7 +885,7 @@ impl Csv {
         let (_, py, _, ph) = self.plot;
         let span = self.max - self.min;
         let f = if span > 0.0 { (v - self.min) / span } else { 0.5 };
-        py as i32 + ph as i32 - 1 - (f.clamp(0.0, 1.0) * (ph as f32 - 1.0) + 0.5) as i32
+        py as i32 + ph as i32 - 1 - (f.fclamp(0.0, 1.0) * (ph as f32 - 1.0) + 0.5) as i32
     }
 
     fn plot_row(&mut self, t: u32, v: Option<f32>) {
@@ -1570,6 +1573,7 @@ impl Gallery {
 
     // ----------------------------------------------------------- navigation
 
+    #[inline(never)] // size
     fn pages(&self) -> u32 {
         self.total.div_ceil(PER_PAGE as u32).max(1)
     }
@@ -1627,7 +1631,7 @@ impl Gallery {
                 }
                 let v = a + b * (sum as f32 / (s1 - s0) as f32);
                 if pass == 0 {
-                    vmax = vmax.max(v.abs());
+                    vmax = vmax.fmax(v.abs());
                 } else {
                     r.v[j] = (v / r.vk) as i16;
                 }
@@ -1661,6 +1665,7 @@ impl Gallery {
         self.need |= N_PAGE;
     }
 
+    #[inline(never)] // size
     fn stop_view(&mut self) {
         if matches!(self.job.kind, JK::View | JK::Chart) {
             let keep = self.job.stats;
@@ -1912,6 +1917,7 @@ impl Gallery {
     }
 
     /// Thumbnails, the viewer image or chart: one block.
+    #[inline(never)] // size
     fn work(&mut self, io: &mut Io) {
         if self.job.kind == JK::None {
             match self.mode {
@@ -2545,6 +2551,7 @@ fn title_bar_view(rank: u32, total: u32, e: &Ent) {
 
 impl Job {
     /// Draw the sampled pixels stored in file block `fb` (`d`).
+    #[inline(never)] // size
     fn pix_block(&mut self, d: &[u8], fb: u32) {
         let b = self.bmp;
         let s = &mut self.sink;

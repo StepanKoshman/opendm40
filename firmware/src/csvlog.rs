@@ -547,6 +547,7 @@ pub fn stop() {
 }
 
 /// A recording is active (recording or stopping): show REC.
+#[inline(never)] // size
 pub fn active() -> bool {
     matches!(job().state, State::Recording | State::Stopping)
 }
@@ -1160,6 +1161,7 @@ struct W<'a> {
 }
 
 impl W<'_> {
+    #[inline(never)] // size
     fn c(&mut self, c: u8) {
         if self.n < self.b.len() {
             self.b[self.n] = c;

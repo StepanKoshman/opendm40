@@ -60,6 +60,7 @@ const CELL_H: i16 = 34;
 const PITCH_X: i16 = 156;
 const PITCH_Y: i16 = 38;
 
+#[inline(never)] // size
 fn cell(i: usize) -> Rect {
     rect(8 + PITCH_X * (i % 3) as i16, GRID_Y + PITCH_Y * (i / 3) as i16, CELL_W, CELL_H)
 }

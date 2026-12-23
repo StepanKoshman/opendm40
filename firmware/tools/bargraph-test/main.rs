@@ -8,6 +8,8 @@
 #[path = "../ui-render/host.rs"]
 mod host;
 pub use host::mmio;
+#[path = "../../src/num.rs"]
+mod num;
 #[path = "../../src/lcd.rs"]
 mod lcd;
 #[path = "../../src/bargraph.rs"]

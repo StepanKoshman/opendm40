@@ -4,6 +4,8 @@
 // single-period optimum), the per-wave clamp (UF-14), the PWM path, table
 // contents (rising ramp, UF-16), and levels/offset (FR-28).
 
+#[path = "../../src/num.rs"]
+mod num;
 #[path = "../../src/genplan.rs"]
 mod genplan;
 

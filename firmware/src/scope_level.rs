@@ -1,6 +1,7 @@
 //! The scope engine: gain, offsets and the trigger levels (methods of `Scope`,
 //! scope.rs).
 
+use crate::num::F32Ops;
 use super::*;
 
 impl Scope {
@@ -129,7 +130,7 @@ impl Scope {
     /// the volts: the row does not move on its own).
     pub fn set_trig_volts(&mut self, v: f32) -> i32 {
         let r = self.row_of_volts(v);
-        let row = if r.is_finite() { (if r >= 0.0 { r + 0.5 } else { r - 0.5 }).clamp(-10.0, 290.0) as i32 } else { self.s.trig_row };
+        let row = if r.is_finite() { (if r >= 0.0 { r + 0.5 } else { r - 0.5 }).fclamp(-10.0, 290.0) as i32 } else { self.s.trig_row };
         self.trig_v = v;
         self.s.trig_row = row;
         row
@@ -162,7 +163,7 @@ impl Scope {
         let volts = |row: i32| (140.0 + s.pos as f32 - row as f32) * 4.0 * vd / 141.0;
         let row = |v: f32| {
             let r = 140.0 + s.pos as f32 - 141.0 * v / (4.0 * vd);
-            if r.is_finite() { (if r >= 0.0 { r + 0.5 } else { r - 0.5 }).clamp(-10.0, 290.0) as i32 } else { 140 }
+            if r.is_finite() { (if r >= 0.0 { r + 0.5 } else { r - 0.5 }).fclamp(-10.0, 290.0) as i32 } else { 140 }
         };
         let follows = |new: i32, old: i32| new == old || new == old + dp;
         if self.trig_v.is_finite() && follows(s.trig_row, o.trig_row) {
@@ -224,7 +225,7 @@ impl Scope {
             // PWM): the level row's SI value through the live scale.
             let v = (140.0 + self.s.pos as f32 - row) * 4.0 * self.vdiv() / 141.0;
             let c = (v - wv().sc.a) / wv().sc.b;
-            return if c.is_finite() { c.clamp(-100.0, 1124.0) as i32 } else { 512 };
+            return if c.is_finite() { c.fclamp(-100.0, 1124.0) as i32 } else { 512 };
         }
         let r = self.s.range;
         let (g0, g1) = self.gain(r);
@@ -232,7 +233,7 @@ impl Scope {
         let c = g1 + dv * (g0 - g1) / XR[r];
         // Off screen (a level kept across a zoom): beyond the ADC span, no
         // crossing (i32 range kept sane).
-        if c.is_finite() { c.clamp(-100_000.0, 100_000.0) as i32 } else { g1 as i32 }
+        if c.is_finite() { c.fclamp(-100_000.0, 100_000.0) as i32 } else { g1 as i32 }
     }
 
     /// Volts of a level row (the runt's second level).

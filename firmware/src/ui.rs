@@ -3,6 +3,7 @@
 //! stock orange. No framebuffer: every element is drawn as complete cells /
 //! columns so redraws do not flicker.
 
+use crate::num::F32Ops;
 use crate::dmm::{Button, Reading};
 use crate::gen;
 use crate::lcd::{self, Color};
@@ -877,6 +878,7 @@ impl DmmView {
     /// UF-30: feed the bargraph with a raw (un-smoothed, pre-REL) reading;
     /// bipolar in DC V / mV / A (not AC+DC), unipolar elsewhere, empty in
     /// temperature (no meaningful full scale). No-op in history mode.
+    #[inline(never)] // size
     pub fn bar_update(&mut self, r: &Reading) {
         if !self.bar_on || self.power {
             return;
@@ -1044,7 +1046,7 @@ impl DmmView {
             let mut uf = if sf::has_all(sf::UNIT, unit) { sf::UNIT } else { sf::LETTERS };
             let mut sp = if r.main.unit.ends_with("VA") {
                 1
-            } else if uf.0 != sf::UNIT.0 {
+            } else if uf != sf::UNIT {
                 // V / A of the stock overhang by 1: 2 px spacing for "VAh".
                 if sf::text_width(uf, unit, 2) <= 70 { 2 } else { 0 }
             } else {
@@ -1587,6 +1589,7 @@ pub fn strip_data(r: &Reading, hold: u8, lim: u8, rel: bool, hv: u8, alt: bool, 
 /// with HOLD / A-HOLD in the status slot (and the combined-view strip
 /// badge) at the 1 s `alt` cadence, so neither the alert nor the frozen
 /// display is hidden; V-JACK? (a silent hint) stays below HOLD.
+#[inline(never)] // size
 pub fn alert_alternates(hold: u8, alert: crate::sentinel::Alert) -> bool {
     use crate::sentinel::Alert;
     hold != 0 && matches!(alert, Alert::AJack | Alert::AProt | Alert::Live | Alert::Overload)
@@ -1610,6 +1613,7 @@ pub fn slot_alert(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
 /// (3 px before the uptime at 205) and the other states clear 190..201.
 /// With HOLD / A-HOLD, A-JACK and LIVE? take the slot every other second
 /// (`slot_alert`); each phase repaints the whole 119..201 box.
+#[inline(never)] // size
 fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
     use crate::sentinel::Alert;
     let r = rect(HOLD_X, 1, HOLD_W, 32);
@@ -2363,6 +2367,7 @@ pub fn history(items: &[(f32, u8, &'static str); 5], n: usize, newest: usize) {
 /// row (HV_SMALL: the extra-digit layout's cells cover the stock box from
 /// x 8). `slot`: the main readout has that layout now (the stock box's
 /// right part is its sign cell then, not cleared here).
+#[inline(never)] // size
 pub fn hv_warning(old: u8, new: u8, slot: bool) {
     const C: Color = 0xC9A0;
     if old == 2 && new != 2 {
@@ -2778,8 +2783,8 @@ pub fn chart(c: &mut ChartCache, pts: &[f32], dec: u8, rate: u8, side: Option<&S
     }
     let (mut lo, mut hi) = (f32::MAX, f32::MIN);
     for &p in pts {
-        lo = lo.min(p);
-        hi = hi.max(p);
+        lo = lo.fmin(p);
+        hi = hi.fmax(p);
     }
     if pts.is_empty() {
         lo = 0.0;
@@ -2787,7 +2792,7 @@ pub fn chart(c: &mut ChartCache, pts: &[f32], dec: u8, rate: u8, side: Option<&S
     }
     lo -= 50.0 * step;
     hi += 50.0 * step;
-    let span = (hi - lo).max(1e-12);
+    let span = (hi - lo).fmax(1e-12);
     let mut b = [0u8; 32];
     let key = (hi.to_bits(), lo.to_bits(), dec, unit);
     let g = chart_geom();
@@ -2819,7 +2824,7 @@ pub fn chart(c: &mut ChartCache, pts: &[f32], dec: u8, rate: u8, side: Option<&S
         tpl[3][y] = CHART_FRAME;
     }
     let row = |v: f32| -> u16 {
-        (((hi - v) / span) * (ch - 3) as f32 + 1.0).clamp(1.0, (ch - 2) as f32) as u16
+        (((hi - v) / span) * (ch - 3) as f32 + 1.0).fclamp(1.0, (ch - 2) as f32) as u16
     };
     let n = pts.len();
     let first = CHART_W as usize - n.min(CHART_W as usize);
@@ -3165,7 +3170,7 @@ fn gen_box_frame(k: usize, bg: Color) {
 fn gen_wave_box(w: gen::Wave, bg: Color) {
     sf::rbox(rect(4, 40, 239, 42), 3, bg, G_BG);
     sf::glyphs(sf::TEXT22, rect(14, 40, 180, 42), w.name(), STATUS_FG, bg, 1, 0);
-    sf::glyphs(sf::Font(0x0805_9428), rect(197, 40, 42, 42), " ", STATUS_FG, bg, 8, 0);
+    sf::glyphs(const { sf::Font::stock(0x0805_9428) }, rect(197, 40, 42, 42), " ", STATUS_FG, bg, 8, 0);
 }
 
 pub fn gen_static(g: &gen::Gen) {
@@ -3373,7 +3378,7 @@ fn gen_box(g: &gen::Gen, k: usize, bg: Color) {
 
 const K_KEY: Color = 0x6B4D;
 const K_PANEL: Color = 0xE73C;
-const K_FONT: sf::Font = sf::Font(0x0805_C5DC);
+const K_FONT: sf::Font = sf::Font::stock(0x0805_C5DC);
 
 type Key = (sf::Rect, &'static str, u8);
 
@@ -3387,6 +3392,7 @@ pub const KP_SIGNED: u8 = 2;
 /// labelled "k", issue #136), '<' backspace,
 /// '-' sign toggle, '=' OK. Constant tables (cheaper in the RAM image than
 /// building them).
+#[inline(never)] // size
 pub fn keypad_keys(kind: u8) -> &'static [Key; 15] {
     const fn r(x: i16, y: i16, w: i16, h: i16) -> sf::Rect {
         rect(x, y, w, h)
@@ -3496,7 +3502,7 @@ pub fn keypad_hit(kind: u8, x: u16, y: u16) -> Option<u8> {
 const M_BG: Color = 0x10A3;
 const M_TILE: Color = 0x2146;
 const M_ACCENT: Color = 0x04FC;
-const ICONS: sf::Font = sf::Font(0x0805_592C);
+const ICONS: sf::Font = sf::Font::stock(0x0805_592C);
 
 pub const TILES: [(i16, i16, &str, u32); 4] = [
     (46, 52, "Multimeter", 0x20),
@@ -3810,6 +3816,7 @@ fn st_row(i: usize) -> sf::Rect {
 /// The Settings screen with section `tab` selected; `vals` = the value
 /// text of every setting, by id (SET_N). In `set_row_only` mode only the
 /// pressed / released tab (row 0x80 | tab), row or stepper key.
+#[inline(never)] // size
 pub fn settings(tab: u8, vals: &[&str]) {
     if cfg!(not(target_os = "none")) {
         assert_eq!(vals.len(), SET_N, "settings: one value per setting");
@@ -4017,6 +4024,7 @@ pub fn backlight_step(cur: u8, dir: i8) -> u8 {
 
 /// A tap at `x` on a Record page stepper row: -1 (left of the value's
 /// centre: the label and the "-" key) or +1.
+#[inline(never)] // size
 pub fn record_step(x: u16) -> i8 {
     step_dir(x, REC_STEP_MINUS_X)
 }

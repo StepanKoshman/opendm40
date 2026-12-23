@@ -162,6 +162,8 @@ pub struct Txt<'a> {
 }
 
 impl Txt<'_> {
+    #[inline(never)] // size
+    #[cfg_attr(target_os = "none", link_section = ".text.dlog_row")]
     pub fn c(&mut self, c: u8) {
         if self.n < self.b.len() {
             self.b[self.n] = c;
@@ -354,6 +356,7 @@ impl Ad {
         if k0 < 30 && (self.n << k0) < self.a { k0 + 1 } else { k0 }
     }
     #[cfg_attr(target_os = "none", link_section = ".text.dlog_row")]
+    #[inline(never)] // size
     pub(crate) fn upd(&mut self, x: u32) {
         self.a = self.a.saturating_add(x.min(1 << 24));
         self.n += 1;
@@ -1953,6 +1956,7 @@ impl FDec {
     const IDLE: FDec = FDec { pos: 0, bit: 0, end: 0, left: 0, first: false, t: 0, dt: 0, dt0: 0, v: 0, at: Ad::new(AF_T0), av: Ad::new(AF_V0) };
 
     #[cfg_attr(target_os = "none", link_section = ".text.vdisk_rd")]
+    #[inline(never)] // size
     fn new(c: &FChunk, p_us: u32) -> FDec {
         FDec { pos: c.off + CHDR as u32, end: c.end(), left: c.nrows, first: true, t: c.t0, dt: p_us, dt0: c.dt0, v: c.v0, ..FDec::IDLE }
     }
@@ -2505,6 +2509,8 @@ mod vfs {
 
     /// The SPI files changed: vdisk::refresh is due (main.rs runs it once
     /// the disk has been quiet for a second: `gen` stops moving).
+    #[inline(never)] // size
+    #[cfg_attr(target_os = "none", link_section = ".text.vdisk_rd")]
     pub fn set_stale() {
         STALE.store(true, Ordering::Relaxed);
         GEN.fetch_add(1, Ordering::Relaxed);

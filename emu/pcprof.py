@@ -14,6 +14,7 @@ import collections
 import os
 import random
 import re
+import shutil
 import subprocess
 import sys
 
@@ -35,12 +36,15 @@ import run  # noqa: E402
 
 name = 'pcprof-%d' % os.getpid()
 script = os.path.join(run.OUT, name + '.txt')
+# (A copy: the run writes its settings file and pages to the disk.)
+disk = os.path.join(run.OUT, name + '.disk.bin')
+shutil.copy(run.DISK_SRC, disk)
 with open(script, 'w') as f:
     f.write('\n'.join(A.events) + '\n')
 subprocess.run(  # --dry: exits with the script's path
     [sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--app', A.app, '--dry', '--name', name, '--scope', A.scope,
      '--dmm', A.dmm, '--script', script, '--run-for', str(A.at), '--shot', os.path.join(run.OUT, name + '.png'),
-     '--disk', run.DISK_SRC], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+     '--disk', disk], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 resc = os.path.join(run.OUT, name + '.resc')
 s = open(resc).read()
 assert s.rstrip().endswith('quit')
@@ -60,6 +64,7 @@ p = subprocess.Popen([run.RENODE, '--console', '--disable-xwt', '--hide-log', '-
                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
 out = p.stdout.read()
 p.wait()
+os.remove(disk)
 vals = [int(x, 16) for x in re.findall(r'^0x([0-9A-Fa-f]{1,8})\s*$', out, re.M)]
 # (LR is a plain register in between: any value.)
 assert len(vals) == 2 * A.samples, '%d values of %d samples' % (len(vals), A.samples)

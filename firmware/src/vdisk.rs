@@ -300,6 +300,7 @@ static READY: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::n
 static CHANGED: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 
 #[cfg_attr(target_os = "none", link_section = ".text.vdisk_rd")]
+#[inline(never)] // size
 fn state() -> Option<&'static State> {
     if READY.load(core::sync::atomic::Ordering::Acquire) {
         Some(unsafe { (*core::ptr::addr_of!(STATE)).assume_init_ref() })
@@ -1059,7 +1060,7 @@ impl BlockDevice for VDisk {
 
 impl VDisk {
     #[cfg_attr(target_os = "none", link_section = ".text.vdisk_rd")]
-    #[inline(always)]
+    #[inline(never)] // size
     fn read_block_in(&mut self, lba: u32, buf: &mut [u8]) -> bool {
         let Some(st) = state() else {
             return false;
@@ -1352,6 +1353,7 @@ struct W<'a> {
 // directory read, maybe while a stream runs.
 impl W<'_> {
     #[cfg_attr(target_os = "none", link_section = ".text.vdisk_rd")]
+    #[inline(never)] // size
     fn c(&mut self, ch: u8) {
         if let Some(d) = self.n.checked_sub(self.base).and_then(|i| self.b.get_mut(i)) {
             *d = ch;

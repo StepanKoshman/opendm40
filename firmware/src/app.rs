@@ -13,6 +13,7 @@
 //! Power key PD6: double click = touch / key lock, click while locked = DMM
 //! sub-mode cycle, hold 1.5 s = power off (see tick()).
 
+use crate::num::F32Ops;
 use crate::clock::Clock;
 use crate::dmm::{self, Button, Dmm, Reading};
 use crate::gen::{self, Gen, Wave};
@@ -157,6 +158,7 @@ fn usb_ro() -> (bool, bool) {
 /// -> FAST, from the stock's own behaviour (FAST: its 10/s moving reading,
 /// 60000 counts, no extra digit) to the most digits. The chip and Settings
 /// used to go FAST -> SLOW -> MED (the enum order; device check 540e056).
+#[inline(never)] // size
 fn next_rate(r: dmm::Rate) -> dmm::Rate {
     use dmm::Rate;
     match r {
@@ -582,13 +584,14 @@ fn buzzer_init() {
 
 /// Buzzer duty (fraction of the period) at `vol` 0..100 % (stock: duty =
 /// min(v/3, 0.99) * 0.5; 100 % = 0.495, the loudest the stock drives).
+#[inline(never)] // size
 fn buzz_k(vol: u8) -> f32 {
     // `mute` (test builds): every beep and alarm at duty 0.
     if cfg!(feature = "mute") {
         return 0.0;
     }
     let v = vol as f32 / 100.0;
-    (if v < 0.9 { v / 3.0 } else { v.min(0.99) }) * 0.5
+    (if v < 0.9 { v / 3.0 } else { v.fmin(0.99) }) * 0.5
 }
 
 /// Buzzer on/off at `vol` 0..100 %.
@@ -699,7 +702,7 @@ impl App {
         crate::ident::set_model(dmm.model(), Dmm::model_raw());
         dmm.select(clk, 1);
         buzzer_init();
-        let mut a = App {
+        App {
             dmm,
             meter: Meter::new(),
             scope: Scope::new(),
@@ -831,7 +834,16 @@ impl App {
             rec_back: View::Limits,
             rec_fast: false,
             fast_req: None,
-        };
+        }
+    }
+
+    /// The start-up after `new`: the kept settings, the generator, the first
+    /// page. On its own: `new` builds the App straight into its static, and
+    /// its temporaries are off the stack here.
+    #[inline(never)]
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
+    pub fn boot(&mut self, clk: &mut Clock) {
+        let a = self;
         crate::persist::init();
         // The backup SRAM record, or the newer / only copy in the settings
         // file on the SPI disk (setfile.rs; after a power-off the backup
@@ -864,7 +876,6 @@ impl App {
         };
         a.toast_later[..t.len()].copy_from_slice(t.as_bytes());
         a.toast_later_n = t.len() as u8;
-        a
     }
 
     fn beep(&mut self, now: u64, ms: u64) {
@@ -1004,6 +1015,7 @@ impl App {
     /// the host. The idle dim still runs on touches and keys alone, and host
     /// activity does not undim: nobody is necessarily looking at the screen,
     /// and a dimmed backlight costs the session nothing.
+    #[inline(never)] // size
     pub fn note_host_activity(&mut self, now: u64) {
         self.last_host = self.last_host.max(now);
     }
@@ -1039,6 +1051,7 @@ impl App {
 
     /// Repaint the whole view on the next drawing tick (main.rs: after the
     /// data-logger panel, dialog::log_panel).
+    #[inline(never)] // size
     pub fn invalidate(&mut self) {
         self.redraw = true;
     }
@@ -1693,6 +1706,7 @@ impl App {
     /// New DMM reading (always measured, whatever the view). Returns the
     /// live reading (REL applied) for SCPI READ? / MEAS?, also while HOLD or
     /// AutoHold freeze the readout (before, a HOLD made READ? wait forever).
+    #[inline(never)] // size
     pub fn reading(&mut self, raw: Reading, can_draw: bool) -> Option<Reading> {
         self.last_raw = Some(raw);
         // A placeholder / provisional value on screen: this settled reading
@@ -1815,6 +1829,7 @@ impl App {
     }
 
     /// Poll the scope; draws the frame in scope views.
+    #[inline(never)] // size
     pub fn scope_poll(&mut self, now: u64, can_draw: bool) {
         let cyc = || unsafe { core::ptr::read_volatile(0xE000_1004 as *const u32) };
         // A scope CSV that finished (UF-13): release the record, toast.
@@ -2031,6 +2046,7 @@ impl App {
 
     /// A stopped scope emits no frames on its own: ask it for one re-render
     /// of the stored record (settings / cursor changes, view redraw).
+    #[inline(never)] // size
     fn scope_invalidate(&mut self) {
         self.scope.refresh();
     }

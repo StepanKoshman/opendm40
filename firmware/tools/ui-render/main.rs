@@ -34,6 +34,8 @@
 mod host;
 pub use host::mmio;
 
+#[path = "../../src/num.rs"]
+mod num;
 #[path = "../../src/pack10.rs"]
 mod pack10;
 #[path = "../../src/cring.rs"]

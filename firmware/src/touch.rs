@@ -925,6 +925,7 @@ impl Debounce {
     }
 
     /// No frame this call: flush a pending state after its silence time.
+    #[inline(never)] // size
     pub fn idle(&mut self, now: u64) -> Option<Event> {
         let (ev, t) = self.pending?;
         let release = ev.points == 0 && ev.keys == 0 && self.last.points > 0;
@@ -1225,6 +1226,7 @@ impl Touch {
     /// so the debounce tail below and the rest of the firmware never see the
     /// panel. A change of the point count or of any point while the screen
     /// stays touched is reported at once (no debounce), like a moving finger.
+    #[inline(never)] // size
     pub fn poll(&mut self, now: u64) -> Option<Event> {
         // A frame is read on an INT falling edge (EXTI line 5 pending bit,
         // cleared before the read), or when INT is still low LEVEL_MS after the

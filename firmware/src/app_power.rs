@@ -2,6 +2,7 @@
 //! the Power Settings page, the continuous-current alarm, settings words and
 //! the SCPI commands (scpi::Pow). A child of app.rs.
 
+use crate::num::F32Ops;
 use super::*;
 use crate::dmm::pw::{self, PowerVals};
 use crate::scpi::Pow;
@@ -23,7 +24,7 @@ pub const PW_WORDS: usize = 10;
 pub const PW_ZD_WORDS: usize = 3;
 
 fn gain_bits(g: f32) -> u32 {
-    if g > 0.0 { ((g - 0.5) * 65536.0 + 0.5).clamp(1.0, 65535.0) as u32 } else { 0 }
+    if g > 0.0 { ((g - 0.5) * 65536.0 + 0.5).fclamp(1.0, 65535.0) as u32 } else { 0 }
 }
 
 fn gain_of(n: u32) -> f32 {
@@ -495,7 +496,7 @@ impl App {
                 true
             }
             Pow::Limit(Some((i, s))) => {
-                self.dmm.pw.i_cont = i.max(0.1);
+                self.dmm.pw.i_cont = i.fmax(0.1);
                 self.dmm.pw.t_lim = s;
                 false
             }

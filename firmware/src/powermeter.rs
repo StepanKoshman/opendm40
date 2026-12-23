@@ -29,6 +29,7 @@
 //! sign) with V/ohm on the source side of the broken conductor (doc 3.6
 //! wiring 1): a consumer reads P > 0, a source P < 0.
 
+use crate::num::F32Ops;
 use super::*;
 
 /// Main readout of the power page (a tap on it cycles P -> Wh -> VAh): the
@@ -751,6 +752,7 @@ impl Pw {
     }
 
     /// Zero Wh / VAh / time (POW:ENER:RES, the energy box).
+    #[inline(never)] // size
     pub fn energy_reset(&mut self) {
         self.e = Acc::ZERO;
         self.va = Acc::ZERO;
@@ -840,18 +842,18 @@ pub fn totals(p_ac: f32, v_ac: f32, v_dc: f32, i_ac: f32, i_dc: f32, r: f32) -> 
     let i = hypot(i_ac, i_dc);
     let p = p_m - i * i * r;
     let v2 = v_m * v_m - 2.0 * r * p_m + r * r * i * i;
-    let v = sqrt(v2.max(0.0));
+    let v = sqrt(v2.fmax(0.0));
     let s = v * i;
     // |P| can exceed S by the noise of the separate statistics: PF clamped.
     // S 0: no PF (NaN, not 0 = "purely reactive"; #109).
-    let pf = if s > 0.0 { (p / s).clamp(-1.0, 1.0) } else { f32::NAN };
-    let q = sqrt((s * s - p * p).max(0.0));
+    let pf = if s > 0.0 { (p / s).fclamp(-1.0, 1.0) } else { f32::NAN };
+    let q = sqrt((s * s - p * p).fmax(0.0));
     (p, s, q, pf, v, i)
 }
 
 /// EMA with a relative jump: |x - y| > 5 % of max(|x|, |y|, `floor`) jumps.
 fn ema_rel(a: f32, floor: f32, x: f32, y: &mut f32) {
-    let m = x.abs().max(y.abs()).max(floor);
+    let m = x.abs().fmax(y.abs()).fmax(floor);
     ema(0.05 * m, a, x, y);
 }
 
@@ -1183,7 +1185,7 @@ impl Dmm {
             let pa = if v_ok && i_ok { pw.p_ac } else { 0.0 };
             if pw.coup == COUP_ACDC {
                 // The parts (doc 3.17), "At load" per part (r 0 = off).
-                vp = [vd - r * id, sqrt((va * va - 2.0 * r * pa + r * r * ia * ia).max(0.0))];
+                vp = [vd - r * id, sqrt((va * va - 2.0 * r * pa + r * r * ia * ia).fmax(0.0))];
                 ip = [id, ia];
                 pp = [vd * id - r * id * id, pa - r * ia * ia];
             }
@@ -1598,7 +1600,7 @@ impl Dmm {
         if pw.phase & 1 == 0 {
             let r = pw.vr as u32;
             let s = K_ACV[r as usize] * CODE;
-            let a = (sq * s * cal(0x34 + 4 * r, 1.0) - cal(0x44 + 4 * r, 0.0)).max(0.0);
+            let a = (sq * s * cal(0x34 + 4 * r, 1.0) - cal(0x44 + 4 * r, 0.0)).fmax(0.0);
             if pw.seen & 2 == 0 {
                 pw.v_ac = a;
             } else {
@@ -1611,7 +1613,7 @@ impl Dmm {
             let ci = (iu * 2 + ir) as u32;
             let us = [1.0, 1e-3, 1e-6][iu as usize];
             let s = CODE / (SHUNT_OHM[iu as usize] * MV_DIV[ir as usize]);
-            let a = (sq * s * cal(0xC4 + 4 * ci, 1.0) - cal(0xDC + 4 * ci, 0.0) * us).max(0.0);
+            let a = (sq * s * cal(0xC4 + 4 * ci, 1.0) - cal(0xDC + 4 * ci, 0.0) * us).fmax(0.0);
             let d = lpf as f32 * s * cal(0xF4 + 4 * ci, 1.0) - cal(0x10C + 4 * ci, 0.0) * us;
             let thr = ACA_WIN[ci as usize] * us;
             if pw.seen & 4 == 0 {
@@ -1910,7 +1912,7 @@ impl Dmm {
             let sq = sqrt(rms.max(0) as f32);
             if vref {
                 // The stock AC V row with its calibration (`poll_ac`).
-                let v = (sq * K_ACV[r] * CODE * cal(0x34 + 4 * r as u32, 1.0) - cal(0x44 + 4 * r as u32, 0.0)).max(0.0);
+                let v = (sq * K_ACV[r] * CODE * cal(0x34 + 4 * r as u32, 1.0) - cal(0x44 + 4 * r as u32, 0.0)).fmax(0.0);
                 (v, 0.0, sq)
             } else if pw.job == JOB_VCAL {
                 // The power V channel, raw (gain 1, zero applied).

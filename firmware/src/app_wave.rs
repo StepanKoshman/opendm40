@@ -89,6 +89,7 @@ impl WaveSource for RingSrc {
 }
 
 /// Scope scale of a DMM AD2 scale shown at `vdiv`.
+#[inline(never)] // size
 fn scale_of(a: dmm::Ad2Scale, vdiv: f32) -> WaveScale {
     WaveScale::of(a.per_code, a.offset, vdiv, a.amps, a.ac)
 }

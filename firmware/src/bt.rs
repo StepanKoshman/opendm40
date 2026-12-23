@@ -390,6 +390,7 @@ impl Bt {
     /// BT is on (and only on its meter page; opendm40 serves BT on every view).
     /// Native opendm40 left PC0 high from board::init: the module stayed off and
     /// the meter was unreachable (Host is down, no inquiry / advertising).
+    #[inline(never)] // size
     pub fn power(&mut self, on: bool) {
         let now = self.ms();
         if self.pulse.is_some_and(|(_, end)| now >= end) {
@@ -411,6 +412,7 @@ impl Bt {
         }
     }
 
+    #[inline(never)] // size
     fn ms(&mut self) -> u64 {
         let c = unsafe { r32(DWT_CYCCNT) };
         self.t_acc += c.wrapping_sub(self.t_last);
@@ -520,6 +522,7 @@ impl Bt {
 
     /// Next complete, valid request frame, if any. SCPI lines met on the way
     /// are kept for `take_line` (input then waits until the line is taken).
+    #[inline(never)] // size
     pub fn poll(&mut self) -> Option<Frame> {
         self.pump();
         let now = self.ms();
@@ -586,6 +589,7 @@ impl Bt {
     /// then handled in order like on a serial instrument (no interrupted
     /// queries). A line is held until the TX ring has room for its largest
     /// reply (REPLY_MAX). Lines arrive through `poll`, so call that too.
+    #[inline(never)] // size
     pub fn take_line(&mut self) -> Option<Result<&[u8], &'static str>> {
         self.lines_on = true;
         if let Some(e) = self.err.take() {
@@ -727,6 +731,7 @@ impl Bt {
     /// the link. The attempt is kept for after the phone disconnects. The
     /// caller must also not call this during a data-logger session (it blocks
     /// the main loop for ~150 ms).
+    #[inline(never)] // size
     pub fn init_module(&mut self, clk: &mut Clock, model: u8) {
         if self.inited || !self.powered || self.ms() < self.on_at + BOOT_MS {
             return;
@@ -768,6 +773,7 @@ impl Bt {
     /// the app's common function-change path (App::host_func_changed: meter
     /// reset, chart restart, function bar redrawn), as for a touch or SCPI.
     /// A manual range change within the function returns false.
+    #[inline(never)] // size
     pub fn serve(&mut self, f: &Frame, clk: &mut Clock, dmm: &mut Dmm, meter: &mut Meter, raw: Option<&crate::dmm::Reading>, power: &crate::power::Power, locked: bool) -> bool {
         const LENS: [usize; 10] = [0, 0, 0, 1, 1, 1, 1, 20, 0, 0];
         if f.cmd > 9 {

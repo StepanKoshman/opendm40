@@ -65,6 +65,7 @@ pub struct Gen {
 static mut RUNNING: Option<(Timing, Shape)> = None;
 
 /// The running output's timing and shape (None: off).
+#[inline(never)] // size
 pub fn running() -> Option<(Timing, Shape)> {
     unsafe { *core::ptr::addr_of!(RUNNING) }
 }

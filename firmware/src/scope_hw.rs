@@ -262,13 +262,19 @@ impl Scope {
         (unsafe { r32(DMA1 + 0x04) } & (1 << 5)) != 0
     }
 
+    #[inline(never)] // size
     pub(super) fn start(&mut self) {
         let fs = TB[self.s.tb].0;
         let (_, psc, arr, ccr4) = *HW.iter().find(|h| h.0 == fs).unwrap_or(&HW[0]);
         // Slow rates: the DMA fills the staging ring, the polls pack it.
         let pk = fs <= PK_FS;
-        // The phosphor's tail of BUF: taken / given back here only.
-        self.dpo_claim(self.dpo_eff());
+        // The phosphor's tail of BUF: taken / given back here only. (The
+        // check here: dpo_claim is region C, and a record may start while the
+        // DMM streams CH2.)
+        let on = self.dpo_eff();
+        if on != self.dpo_mem() {
+            self.dpo_claim(on);
+        }
         SHORT_RING.store(0, core::sync::atomic::Ordering::Relaxed);
         *rg() = Ring { pk, raw: !pk, rd: 0, t: 0, off: 0, cap: 0, wrap: false };
         if pk {
@@ -455,6 +461,7 @@ impl Scope {
     }
 
     /// Screen samples left / right of the trigger point (hpos column).
+    #[inline(never)] // size
     pub(super) fn hw_split(&self) -> (usize, usize) {
         let pre = self.screen * self.s.hpos.clamp(0, COLS as i32) as usize / COLS;
         (pre, self.screen - pre)

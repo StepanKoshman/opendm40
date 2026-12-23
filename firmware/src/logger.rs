@@ -311,6 +311,7 @@ impl Ring {
         }
     }
 
+    #[inline(never)] // size
     fn len(&self) -> u32 {
         self.head.load(Acquire).wrapping_sub(self.tail.load(Relaxed))
     }
@@ -940,6 +941,7 @@ impl Logger {
     /// main-loop bus access, hy3131 `guard`): the session is ended then and
     /// main.rs reports "Settings conflict". Otherwise the main-loop sampler
     /// (below); returns false.
+    #[inline(never)] // size
     pub fn poll(&mut self) -> bool {
         if !self.active {
             return false;
@@ -1016,6 +1018,7 @@ impl Logger {
     /// steady L < P, so the delay between a conversion and its observation
     /// stays under L and no conversion is lost while the loop is faster than
     /// the conversion rate (a gate of 0.8 P would not guarantee that).
+    #[inline(never)] // size
     fn sample(&mut self) {
         let ring: &Ring = unsafe { &*self.ring };
         self.prod.tick();
@@ -1157,7 +1160,7 @@ impl Logger {
     }
 
     /// Records in the ring.
-    #[inline(always)]
+    #[inline(never)] // size
     pub fn waiting(&self) -> u32 {
         self.ring().len()
     }
@@ -2573,6 +2576,7 @@ pub mod wave {
     /// gap > 1.5 periods; the device check of c50425f found ~11.5 ms bursts
     /// every ~3950 conversions). The wave record restarts after a hole
     /// instead of splicing across it.
+    #[inline(never)] // size
     pub fn dropped() -> u32 {
         RING.dropped.load(Relaxed).wrapping_add(RING.missed.load(Relaxed))
     }

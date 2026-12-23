@@ -241,6 +241,7 @@ impl Scope {
     }
 
     /// BUF back to the scope: the next poll starts an acquisition.
+    #[inline(never)] // size
     pub fn return_buf(&mut self) {
         if self.lent {
             self.lent = false;
@@ -250,6 +251,7 @@ impl Scope {
     }
 
     /// The settings to persist: the MCX ones while the wave view runs.
+    #[inline(never)] // size
     pub fn mcx_settings(&self) -> Settings {
         if self.wave { wv().mcx } else { self.s }
     }
@@ -459,6 +461,7 @@ impl Scope {
         self.frame(start, trig)
     }
 
+    #[inline(never)] // size
     pub(super) fn wave_frame(&mut self, now: u64, src: &mut dyn WaveSource) -> Option<Frame<'static>> {
         if !wv().live {
             // Waiting for the (re)start: whatever the old stream left.

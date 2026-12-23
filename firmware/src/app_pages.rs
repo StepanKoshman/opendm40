@@ -887,6 +887,7 @@ impl App {
     }
 
     /// The temperature page is shown.
+    #[inline(never)] // size
     pub(super) fn temp_page_on(&self) -> bool {
         self.view == View::Range && self.dmm.hy_mode() == 15
     }

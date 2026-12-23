@@ -39,6 +39,7 @@
 //! Nothing here allocates: the module is a thin register driver plus the
 //! calibration maths.
 
+use crate::num::F32Ops;
 use crate::mmio::{modify32, r32, w32};
 
 const RCU_AHB1EN: u32 = 0x4002_3830;
@@ -249,6 +250,7 @@ impl HwTrig {
 
     /// Policy: use the comparator at all (default on; `note_miss` may turn it
     /// off; a DBG command may turn it back on).
+    #[inline(never)] // size
     pub fn set_enabled(&mut self, on: bool) {
         self.enabled = on;
         if on {
@@ -304,7 +306,7 @@ impl HwTrig {
         if !d.is_finite() {
             return 2048;
         }
-        d.clamp(0.0, 4095.0) as u16
+        d.fclamp(0.0, 4095.0) as u16
     }
 
     /// Write the level: DAC2 = `level_dac(code)`. Re-asserts EN2 (cheap and

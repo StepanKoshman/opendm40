@@ -26,6 +26,8 @@ mod clock {
     pub const HCLK_HZ: u32 = 200_000_000;
 }
 
+#[path = "../../src/num.rs"]
+mod num;
 #[allow(dead_code)]
 #[path = "../../src/scope_ch2.rs"]
 mod scope_ch2;

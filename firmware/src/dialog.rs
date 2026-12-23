@@ -350,6 +350,7 @@ pub struct LogDisk {
 }
 
 /// The three text rows of the logger panel (rate, count, hint / loss).
+#[inline(never)] // size
 pub fn log_panel_text(i: &LogInfo, row: usize, t: &mut [u8; 32]) -> usize {
     let nominal = i.nominal_hz;
     let mut k = 0;
@@ -433,6 +434,7 @@ pub fn log_panel_text(i: &LogInfo, row: usize, t: &mut [u8; 32]) -> usize {
 /// or two per part at AD1 rates (at AD2 rates a part costs several
 /// conversions: LOG:GAPs? shows it); the rate, sample count and loss rows
 /// are refreshed once per second (three passes).
+#[inline(never)] // size
 pub fn log_panel(now: u64, info: LogInfo) {
     let st = log_state();
     if st.hold {

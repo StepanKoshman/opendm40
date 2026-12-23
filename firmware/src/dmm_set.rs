@@ -1101,6 +1101,7 @@ impl Dmm {
     }
 
     /// Freeze the current range (REL does this) or release it.
+    #[inline(never)] // size
     pub fn hold_range(&mut self, manual: bool) {
         if self.pw.on {
             return; // the power meter's ranges: its own page / SCPI

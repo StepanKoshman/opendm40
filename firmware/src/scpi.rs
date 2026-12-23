@@ -283,6 +283,7 @@
 //!     the readout, READ? / MEAS? / FETCh?; MIN/MAX/AVG and the CSV log stay
 //!     unsmoothed (meter.rs header)
 
+use crate::num::F32Ops;
 use crate::dmm::Reading;
 
 /// *IDN?: "Alientek,DM40<m>,<serial>,opendm40 <version>", <m> = the
@@ -293,6 +294,7 @@ use crate::dmm::Reading;
 const IDN_HEAD: &[u8] = b"Alientek,DM40";
 const IDN_TAIL: &[u8] = b",opendm40 ";
 
+#[inline(never)] // size
 fn model() -> (u8, u8) {
     crate::ident::model()
 }
@@ -866,7 +868,7 @@ fn wav_cmd(sub: &[u8], a: &[u8], query: bool) -> Result<Option<Cmd>, &'static st
             0
         } else {
             match parse_num(a) {
-                Some(v) if v >= 1.0 => v.min(u32::MAX as f32 - 1.0) as u32,
+                Some(v) if v >= 1.0 => v.fmin(u32::MAX as f32 - 1.0) as u32,
                 _ => return Err(BAD),
             }
         };
@@ -1422,6 +1424,7 @@ pub enum Pow {
 }
 
 /// The message is a power-meter command (`parse_pow`).
+#[inline(never)] // size
 fn is_pow(parts: &[&[u8]], query: bool) -> bool {
     let p0 = parts[0];
     let p1 = parts.get(1).is_some_and(|p| kw(p, "POWer"));
@@ -1451,6 +1454,7 @@ fn pow_irange(a: &[u8]) -> Option<Option<u8>> {
 }
 
 /// Parse a power-meter command (docs/power-meter-and-misconnect.md 3.9).
+#[inline(never)] // size
 fn parse_pow(parts: &[&[u8]], arg: &[u8], query: bool) -> Result<Pow, &'static str> {
     const BAD: &str = "Illegal parameter value";
     const HDR: &str = "Undefined header";
@@ -2478,7 +2482,7 @@ impl Scpi {
                 // Scope gesture aids (App::scpi): DBG:PINCH, DBG:GEST? (last
                 // drags).
                 _ if p0 == b"DBG" && parts.get(1) == Some(&&b"PINCH"[..]) => {
-                    out = Out::Instr(Cmd::DbgPinch(if query { None } else { parse_num(arg).map(|v| v.clamp(0.0, 2.0) as u8) }))
+                    out = Out::Instr(Cmd::DbgPinch(if query { None } else { parse_num(arg).map(|v| v.fclamp(0.0, 2.0) as u8) }))
                 }
                 _ if p0 == b"DBG" && parts.get(1) == Some(&&b"GEST"[..]) => out = Out::Instr(Cmd::DbgGest),
                 _ if p0 == b"DBG" && query && parts.get(1) == Some(&&b"VIEW"[..]) => out = Out::Instr(Cmd::DbgView),
@@ -2912,7 +2916,7 @@ impl Scpi {
                         let mut v = [0u32, 3000];
                         for (i, part) in a.split(|&b| b == b',').take(2).enumerate() {
                             if let Some(x) = parse_num(part) {
-                                v[i] = x.max(0.0) as u32;
+                                v[i] = x.fmax(0.0) as u32;
                             }
                         }
                         Some(Inr::Data(v[0], v[1]))

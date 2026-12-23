@@ -11,6 +11,7 @@ impl Scope {
     /// (samples written) unwraps the 21 s DWT wrap. The samples before a
     /// generator restart get the new phase too (only later ones are
     /// searched; the GEN trace of that record is off by the restart).
+    #[inline(never)] // size
     pub(super) fn gen_resync(&mut self, wr: u64) {
         let Some(s0) = self.t_s0 else { return };
         let Some((t, shape)) = crate::gen::running() else { return };
@@ -32,6 +33,7 @@ impl Scope {
     }
 
     /// The trigger source is the DMM channel (MCX records with CH2 shown).
+    #[inline(never)] // size
     pub(super) fn ch2_src(&self) -> bool {
         self.s.tsrc == TSRC_CH2 && !self.wave && self.ch2_on
     }

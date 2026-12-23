@@ -199,7 +199,7 @@ impl<'a, B: UsbBus> Usbtmc<'a, B> {
     /// OUT_STALE_MS between two packets of one host message drops that
     /// message. Not while a complete command waits for the application
     /// (the endpoint is NAKed then, no byte can arrive).
-    #[inline(always)]
+    #[inline(never)] // size
     pub fn expire_partial(&mut self) {
         if self.partial() && crate::prof::cyc().wrapping_sub(OUT_CYC.load(Relaxed)) >= OUT_STALE_CYC {
             self.abort_out();
@@ -207,7 +207,7 @@ impl<'a, B: UsbBus> Usbtmc<'a, B> {
     }
 
     /// A Bulk-OUT message is part-way in (`expire_partial`).
-    #[inline(always)]
+    #[inline(never)] // size
     fn partial(&self) -> bool {
         !self.cmd_ready && (self.hdr_len > 0 || self.out_left > 0 || self.out_pad > 0 || self.cmd_len > 0)
     }

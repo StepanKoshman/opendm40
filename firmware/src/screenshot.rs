@@ -745,6 +745,7 @@ impl Job {
 
     /// Link the chain in FAT copy `fat_k`, block `fat_fb` (blocks between
     /// the first and the last cluster's that hold one of ours).
+    #[inline(never)] // size
     fn fat(&mut self, disk: &mut dyn BlockDevice) -> Option<Shot> {
         let v = self.vol();
         let last = self.cl[self.ncl as usize - 1] as u32 / FPER;
@@ -835,6 +836,7 @@ impl Job {
     }
 
     /// Re-read block `i` through the new FAT 1 chain; CRC at the end.
+    #[inline(never)] // size
     fn verify(&mut self, disk: &mut dyn BlockDevice) -> Option<Shot> {
         let v = self.vol();
         if self.i > 0 && self.i % v.spc == 0 && !self.linked {

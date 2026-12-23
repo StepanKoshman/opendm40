@@ -402,6 +402,8 @@ pub fn staged_read(c: u32, s: u32, b: &mut [u8]) -> bool {
 
 /// A host WRITE of sector `lba` (vdisk.rs write_block). False: refused,
 /// `last_error` says why.
+#[inline(never)] // size
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 pub fn write(lba: u32, d: &[u8]) -> bool {
     let w = w();
     let r = if !w.rw { Err(E_REFUSED) } else { classify(lba, d) };
@@ -696,6 +698,8 @@ fn rec_ok(idx: usize, d: &[u8], base: usize) -> bool {
     housekeeping(&nm[..n]) || (h[11] & 0x10 == 0 && update_name(h) && le32o(h, 0x1C) <= crate::upload::MAX_FULL)
 }
 
+#[inline(never)] // size
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 fn root(s: u32, d: &[u8], g: &[u8]) -> R {
     let per = (BS / 32) as u32;
     let mut need = 0usize;
@@ -911,6 +915,7 @@ fn stage(c: u32, s: u32, d: &[u8]) -> R {
 /// a declined firmware file's delete, a firmware file's check and commit,
 /// the timeout of an idle staging. `blocked` = the logger needs a constant
 /// interval (no SPI writes).
+#[inline(never)] // size
 pub fn poll(now: u64, blocked: bool) {
     let w = w();
     w.now = now;

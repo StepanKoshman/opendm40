@@ -89,6 +89,7 @@ pub fn dir_of(n: &[u8]) -> Option<&'static [u8; 11]> {
 }
 
 /// Clusters a directory of NEED entries takes.
+#[inline(never)] // size
 pub fn need_clusters(v: &Vol) -> u32 {
     (NEED * 32).div_ceil(v.spc * BLK as u32)
 }
@@ -96,6 +97,7 @@ pub fn need_clusters(v: &Vol) -> u32 {
 /// Directory blocks of the sequence "the root, then the subdirectory `d`"
 /// (`d.dn == 0`: the root alone): the scan the writers and readers use,
 /// legacy files of ours being in the root.
+#[cfg_attr(target_os = "none", link_section = ".text.fat_rd")]
 pub fn seq_blocks(d: &Vol) -> u32 {
     d.root_blocks + if d.dn > 0 { d.dblocks() } else { 0 }
 }

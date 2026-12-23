@@ -7,6 +7,7 @@
 //! and a second trace, CH2 (the DMM) or, with the CH2 flag, REF
 //! (scope_ref.rs): `inter`, the app's `meas_inter`.
 
+use crate::num::F32Ops;
 use crate::scope::Scope;
 
 /// Items (stock 0..20 and the inter-channel 20..23).
@@ -106,8 +107,8 @@ pub fn edge(n: usize, f: &dyn Fn(usize) -> f32) -> (f32, Option<f32>) {
     let (mut lo, mut hi) = (f32::INFINITY, f32::NEG_INFINITY);
     for i in 0..n {
         let v = f(i);
-        lo = lo.min(v);
-        hi = hi.max(v);
+        lo = lo.fmin(v);
+        hi = hi.fmax(v);
     }
     let (arm, mid) = (lo + 0.25 * (hi - lo), 0.5 * (lo + hi));
     if !(hi > lo) {
@@ -131,6 +132,7 @@ pub fn edge(n: usize, f: &dyn Fn(usize) -> f32) -> (f32, Option<f32>) {
 /// out[2], is the caller's): their first rising crossings `ta` / `tb` (s
 /// from the window's start), A's period `per` (s; NaN: the delay is not
 /// folded into +-half a period, no phase).
+#[inline(never)] // size
 pub fn inter(ta: Option<f32>, tb: Option<f32>, per: f32, out: &mut [f32]) {
     let (Some(ta), Some(tb)) = (ta, tb) else {
         out[0] = f32::NAN;

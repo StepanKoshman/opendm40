@@ -30,6 +30,7 @@
 //! A-PROT alert until the user acts and the current is gone (`dmm.rs`).
 //! Below that it only warns (A-JACK).
 
+use crate::num::F32Ops;
 use crate::hy3131::CFG_LEN;
 
 /// Alert enable mask bits (SYST:ALER:ENAB, Settings "Jack alerts").
@@ -170,6 +171,7 @@ pub enum Kind {
 
 impl Kind {
     /// What the kind detects: 0 nothing, 1 A-JACK, 2 V-JACK?.
+    #[inline(never)] // size
     pub fn family(self) -> u8 {
         match self {
             Kind::Off => 0,
@@ -950,7 +952,7 @@ pub fn overload_release_thr(barred: u8, back: Option<(u8, u8)>) -> f32 {
         Some((u, r)) => OVL_RELEASE_FRAC * current_fs(u, r),
         None => OVL_RELEASE_FRAC * current_fs(barred, 1),
     };
-    t.max(OVL_ZERO_A)
+    t.fmax(OVL_ZERO_A)
 }
 
 /// Hints (doc 4.4, grey, silent, toast once): enabled with V-JACK? (Settings
@@ -1007,6 +1009,7 @@ impl Held {
             self.t0 = None;
         }
     }
+    #[inline(never)] // size
     fn asserted(&self, now: u64, was: bool, assert_ms: u64, clear_ms: u64) -> bool {
         match self.t0 {
             Some(_) if was => now.saturating_sub(self.last) < clear_ms,
@@ -1381,6 +1384,7 @@ impl Sentinel {
     }
 
     /// Samples are blanked now (`blank`, `rearm`).
+    #[inline(never)] // size
     pub fn blanked(&self, now: u64) -> bool {
         now < self.blank_until
     }
@@ -1403,6 +1407,7 @@ impl Sentinel {
 
     /// OVERLOAD latch on / off (`dmm.rs`; not maskable: it reports a
     /// protective range change, not a guess).
+    #[inline(never)] // size
     pub fn set_overload(&mut self, now: u64, on: bool) {
         if on && !self.ovl {
             self.ovl_t0 = now;
@@ -1430,6 +1435,7 @@ impl Sentinel {
 
     /// The comparator / peak run in progress: since when hit windows came in
     /// a row (None: the last window had no hit).
+    #[inline(never)] // size
     pub fn run_since(&self) -> Option<u64> {
         (self.streak > 0).then_some(self.run_t0)
     }
@@ -1744,7 +1750,7 @@ impl Sentinel {
     /// V_GATE: the row's V side said "free" since the hit run began (+
     /// `vlag`), or the row has no gate. A-JACK's assertion and (DC mV) the
     /// A-PROT trip need it.
-    #[inline(always)]
+    #[inline(never)] // size
     pub fn v_free(&self) -> bool {
         let t0 = self.run_t0 + self.vlag as u64;
         !self.vgate || (!self.vdrv && self.vside_t.is_some_and(|t| t >= t0))

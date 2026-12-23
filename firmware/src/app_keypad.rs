@@ -1,10 +1,12 @@
 //! The number keypad (app.rs `App`): opening it for a value, its labels, the
 //! value it gives.
 
+use crate::num::F32Ops;
 use super::*;
 
 impl App {
     /// Keypad kind for the current target (ui::KP_*).
+    #[inline(never)] // size
     pub(super) fn kp_kind(&self) -> u8 {
         match self.kp_target {
             0 => ui::KP_FREQ,
@@ -178,14 +180,14 @@ impl App {
                 };
                 // Keep the typed value; the output clamps it to the wave's
                 // limit (gen::Gen::freq_clamped) and quantises it.
-                st.freq_hz = gen::clamp_freq((v * m + 0.5).max(1.0) as u32);
+                st.freq_hz = gen::clamp_freq((v * m + 0.5).fmax(1.0) as u32);
             }
             1 => st = st.with_amp(v),
             5 => st = st.with_offset(Some(v)),
             KP_MOD_F => st.mod_hz = v,
-            KP_AM_D => st.am_depth = v.clamp(0.0, 100.0) as u8,
-            KP_FM_DEV => st.fm_dev_hz = v.max(0.0),
-            _ => st.duty = (v.clamp(0.0, 100.0) * 100.0) as u16,
+            KP_AM_D => st.am_depth = v.fclamp(0.0, 100.0) as u8,
+            KP_FM_DEV => st.fm_dev_hz = v.fmax(0.0),
+            _ => st.duty = (v.fclamp(0.0, 100.0) * 100.0) as u16,
         }
         self.gen.apply(st);
     }

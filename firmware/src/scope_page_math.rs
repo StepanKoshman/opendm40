@@ -1,6 +1,7 @@
 //! The scope page: the generator row and the math / FFT trace (methods of
 //! `App`, scope_page.rs).
 
+use crate::num::F32Ops;
 use super::*;
 
 impl App {
@@ -38,7 +39,7 @@ impl App {
         let n = f.data.len();
         // On its own V/div (`gen_vdiv_idx`), CH1's zero row.
         let (z, k) = (140.0 + self.scope.s.pos as f32, 141.0 / (4.0 * su::VDIV_VAL[self.gen_vdiv_idx() as usize]));
-        let row = |v: f32| (z - v * k).clamp(-30000.0, 30000.0) as i16;
+        let row = |v: f32| (z - v * k).fclamp(-30000.0, 30000.0) as i16;
         for i in 0..scope::COLS {
             let (a, b) = if n >= scope::COLS {
                 ((i * n / scope::COLS) as f64, ((i + 1) * n / scope::COLS).max(i * n / scope::COLS + 1) as f64)
@@ -53,6 +54,7 @@ impl App {
         }
     }
 
+    #[inline(never)] // size
     pub(super) fn sp_math_frame(&mut self, f: &scope::Frame) {
         let m = self.sp.math;
         if !m.on {
@@ -183,10 +185,10 @@ impl App {
                     continue;
                 }
                 let (va, vb) = ((140 + c.pos - hi as i32) as f32 * vr, (140 + c.pos - lo as i32) as f32 * vr);
-                let top = va.abs().max(vb.abs());
+                let top = va.abs().fmax(vb.abs());
                 let bot = if va <= 0.0 && vb >= 0.0 { 0.0 } else { va.abs().min(vb.abs()) };
-                let ra = (zr as f32 - top / mv * 35.0).clamp(-30000.0, 30000.0) as i32;
-                let rb = (zr as f32 - bot / mv * 35.0).clamp(-30000.0, 30000.0) as i32;
+                let ra = (zr as f32 - top / mv * 35.0).fclamp(-30000.0, 30000.0) as i32;
+                let rb = (zr as f32 - bot / mv * 35.0).fclamp(-30000.0, 30000.0) as i32;
                 g.ma[j] = (su::trace_fy(h, ra), su::trace_fy(h, rb));
             }
             crate::prof::exit(crate::prof::FFT);
@@ -204,7 +206,7 @@ impl App {
             return;
         }
         let half = 5.0 * hzd;
-        let ctr = m.ctr.clamp(half, half.max(10.0 * full - half));
+        let ctr = m.ctr.fclamp(half, half.fmax(10.0 * full - half));
         self.sp.math.ctr = ctr;
         let f0 = ctr - half;
         let px = hzd / su::DIV_W as f32;
@@ -212,7 +214,7 @@ impl App {
         let ydiv_v = su::VDIV_VAL[m.vdiv.min(21) as usize];
         let row = |db: f32| -> i32 {
             let r = if m.vrms { zr as f32 - crate::fft::db_to_v(db) / ydiv_v * 35.0 } else { zr as f32 - db / ydiv_db * 35.0 };
-            r.clamp(-30000.0, 30000.0) as i32
+            r.fclamp(-30000.0, 30000.0) as i32
         };
         let mut prev = None;
         for j in 0..su::NCOL {

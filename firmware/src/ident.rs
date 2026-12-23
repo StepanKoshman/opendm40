@@ -37,6 +37,7 @@ pub fn model() -> (u8, u8) {
 }
 
 /// "DM40A" / "DM40B" / "DM40C".
+#[inline(never)] // size
 pub fn model_name() -> &'static str {
     match model().0 {
         1 => "DM40B",

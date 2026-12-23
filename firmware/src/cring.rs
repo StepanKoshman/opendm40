@@ -279,7 +279,7 @@ impl Ring {
     /// puts them) and whether the coded bytes stay behind the packed codes
     /// the in-place coder still has to read (`code_block`): bytes(bits up
     /// to j) <= the first byte of j + LA.
-    #[inline(always)]
+    #[inline(never)] // size
     fn plan(&mut self, x: i32) {
         let j = self.hj;
         // Residuals of orders 0..3 (s_pred): x - 512 and the 1st..3rd

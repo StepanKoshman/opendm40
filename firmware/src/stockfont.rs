@@ -11,9 +11,22 @@
 
 use crate::lcd::{self, Color};
 
-/// A font, keyed by its original stock font-object address.
-#[derive(Clone, Copy)]
-pub struct Font(pub u32);
+/// A font: its number in stockfont_data.rs.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct Font(u8);
+
+impl Font {
+    /// The font whose object is at `addr` in the stock firmware. For
+    /// constants: a load of the number is one short instruction, of the
+    /// address a word of flash per use and a search per glyph.
+    pub const fn stock(addr: u32) -> Font {
+        let mut i = 0;
+        while data::FONT_ADDRS[i] != addr {
+            i += 1;
+        }
+        Font(i as u8)
+    }
+}
 
 // The glyph struct and the per-font data-access layer (Font::valid/line_h/
 // descent/glyph and Glyph::alpha) live in `mod data`; its `Glyph` is
@@ -407,15 +420,15 @@ mod data {
 
     impl Font {
         pub fn line_h(&self) -> u16 {
-            font_data(self.0).map_or(0, |f| f.line_h)
+            font_data(self.0).line_h
         }
 
         pub fn descent(&self) -> i16 {
-            font_data(self.0).map_or(0, |f| f.descent)
+            font_data(self.0).descent
         }
 
         pub fn glyph(&self, code: u32) -> Option<Glyph> {
-            let fd = font_data(self.0)?;
+            let fd = font_data(self.0);
             if fd.fmt == HUF && !unsafe { *core::ptr::addr_of!(LUT_OK) } {
                 lut_init();
             }
@@ -449,22 +462,22 @@ mod data {
 }
 
 // Fonts used by the multimeter page (stock font-object addresses).
-pub const F78: Font = Font(0x0806_5070); // main readout
-pub const UNIT: Font = Font(0x0805_ECB8); // main unit
-pub const LETTERS: Font = Font(0x0805_DAB4); // button letters V/A, digits/units
-pub const F21: Font = Font(0x0806_67F8); // status bar
-pub const F14: Font = Font(0x0805_B138); // small labels, 1 bpp
-pub const HIST: Font = Font(0x0806_C3E8); // history boxes, 1 bpp
-pub const ASCII26: Font = Font(0x0805_92F0); // scope / generator
-pub const AUX_TAG: Font = Font(0x0805_965C);
-pub const MODE: Font = Font(0x0805_9D00); // 0x04 DC .. 0x08 diode, 32 px
-pub const BTN_GLYPH: Font = Font(0x0805_A9FC); // 04..08, 0x10 Hz, 0x11 cap, ohm, C
-pub const BATTERY: Font = Font(0x0804_FA4C); // 0x22..0x27
-pub const LOCK: Font = Font(0x0806_BF24); // 0x20 closed, 0x21 open
-pub const SAVE_BT: Font = Font(0x0805_B2E8); // 0x21 Bluetooth, 0x22 USB (ours)
-pub const ON_TAG: Font = Font(0x0806_C724);
-pub const LIGHTNING: Font = Font(0x0805_A0E0);
-pub const TEXT22: Font = Font(0x0806_B13C); // menu text, class B, 1 bpp (+ our ℃ / ℉)
+pub const F78: Font = Font::stock(0x0806_5070); // main readout
+pub const UNIT: Font = Font::stock(0x0805_ECB8); // main unit
+pub const LETTERS: Font = Font::stock(0x0805_DAB4); // button letters V/A, digits/units
+pub const F21: Font = Font::stock(0x0806_67F8); // status bar
+pub const F14: Font = Font::stock(0x0805_B138); // small labels, 1 bpp
+pub const HIST: Font = Font::stock(0x0806_C3E8); // history boxes, 1 bpp
+pub const ASCII26: Font = Font::stock(0x0805_92F0); // scope / generator
+pub const AUX_TAG: Font = Font::stock(0x0805_965C);
+pub const MODE: Font = Font::stock(0x0805_9D00); // 0x04 DC .. 0x08 diode, 32 px
+pub const BTN_GLYPH: Font = Font::stock(0x0805_A9FC); // 04..08, 0x10 Hz, 0x11 cap, ohm, C
+pub const BATTERY: Font = Font::stock(0x0804_FA4C); // 0x22..0x27
+pub const LOCK: Font = Font::stock(0x0806_BF24); // 0x20 closed, 0x21 open
+pub const SAVE_BT: Font = Font::stock(0x0805_B2E8); // 0x21 Bluetooth, 0x22 USB (ours)
+pub const ON_TAG: Font = Font::stock(0x0806_C724);
+pub const LIGHTNING: Font = Font::stock(0x0805_A0E0);
+pub const TEXT22: Font = Font::stock(0x0806_B13C); // menu text, class B, 1 bpp (+ our ℃ / ℉)
 
 /// Stock alignment 0..8: 0 left/top, 1 left/vcenter, 2 left/bottom, 3 right/top,
 /// 4 right/vcenter, 5 right/bottom, 6 hcenter/top, 7 hcenter/bottom, 8 center.
@@ -511,10 +524,10 @@ include!("stockfont_usb.rs");
 ///   Ω  ...###..  ..##.##.  .##...##  .##...##  .##...##  ..##.##.
 ///      ...#.#..  ...#.#..  .###.###        °  ..##.  .#..#  .#..#  ..##.
 ///   σ  .######  ##..##.  ##..##.  ##..##.  ##..##.  ##..##.  .####..
-static HAND_GLYPHS: [(u32, char, bool, u8, u8, u8, i8, &[u8]); 3] = [
-    (0x0804_F24C, '\u{3a9}', false, 8, 9, 8, 1, &[0x00, 0x1c, 0x5f, 0x38, 0xf8, 0x06, 0x3d, 0xf2, 0x71]),
-    (0x0804_F24C, '\u{b0}', false, 5, 4, 6, 6, &[0x06, 0x99, 0x60]),
-    (0x0805_B138, '\u{3c3}', false, 7, 7, 7, 0, &[0x7d, 0xfe, 0x0c, 0x1f, 0xff, 0xa0, 0x00]),
+static HAND_GLYPHS: [(Font, char, bool, u8, u8, u8, i8, &[u8]); 3] = [
+    (Font::stock(0x0804_F24C), '\u{3a9}', false, 8, 9, 8, 1, &[0x00, 0x1c, 0x5f, 0x38, 0xf8, 0x06, 0x3d, 0xf2, 0x71]),
+    (Font::stock(0x0804_F24C), '\u{b0}', false, 5, 4, 6, 6, &[0x06, 0x99, 0x60]),
+    (Font::stock(0x0805_B138), '\u{3c3}', false, 7, 7, 7, 0, &[0x7d, 0xfe, 0x0c, 0x1f, 0xff, 0xa0, 0x00]),
 ];
 
 /// Glyph of `ch`. The stock DMM fonts have only the units they need: no W in
@@ -526,7 +539,7 @@ fn glyph_or_twin(font: Font, ch: char) -> Option<(Glyph, i16)> {
     if let Some(g) = font.glyph(ch as u32) {
         return Some((g, 0));
     }
-    match OWN_GLYPHS.iter().chain(USB_GLYPHS.iter()).chain(HAND_GLYPHS.iter()).find(|o| o.0 == font.0 && o.1 == ch) {
+    match OWN_GLYPHS.iter().chain(USB_GLYPHS.iter()).chain(HAND_GLYPHS.iter()).find(|o| o.0 == font && o.1 == ch) {
         Some(&(_, _, four, w, h, adv, yoff, b)) => Some((Glyph::own(b, four, w, h, adv, yoff), 0)),
         None if ch == 'W' => font.glyph('V' as u32).map(|g| (g, (g.w as i16 * 9 + 8) / 16)),
         None => None,
@@ -773,6 +786,7 @@ pub fn label(font: Font, r: Rect, text: &str, fg: Color, bg: Color, align: u8, s
 /// rows 2k, 2k + 1 below/above the baseline become half-size row k, so odd
 /// glyph heights do not shift it. Used for the small +1 digit after the F78
 /// readout.
+#[inline(never)] // size
 pub fn label_half(font: Font, r: Rect, c: char, base: i16, fg: Color, bg: Color) {
     if r.w <= 0 || r.h <= 0 {
         return;
@@ -1133,16 +1147,16 @@ pub fn unit_text<'a>(u: &str, buf: &'a mut [u8; 16]) -> &'a str {
 
 /// Fonts of the stock scope page (stock font-object addresses; embedded by
 /// tools/mkstockfont.py).
-pub const SC_C: Font = Font(0x0805_4828); // 10x16 status letters ' R U N S T O P W A I D H
-pub const SC_F12: Font = Font(0x0804_F24C); // 12 px texts (ASCII of 0x0805471c + own table)
-pub const SC_F16: Font = Font(0x0804_F260); // 16 px popup texts (ASCII 0x080534c4)
-pub const SC_F20: Font = Font(0x0805_4148); // 20 px panel buttons
+pub const SC_C: Font = Font::stock(0x0805_4828); // 10x16 status letters ' R U N S T O P W A I D H
+pub const SC_F12: Font = Font::stock(0x0804_F24C); // 12 px texts (ASCII of 0x0805471c + own table)
+pub const SC_F16: Font = Font::stock(0x0804_F260); // 16 px popup texts (ASCII 0x080534c4)
+pub const SC_F20: Font = Font::stock(0x0805_4148); // 20 px panel buttons
 pub const SC_F22: Font = TEXT22; // 22 px tab labels, toasts
-pub const SC_PROBE: Font = Font(0x0805_4FC0); // coupling / probe glyph 0x2c..0x45
-pub const SC_EDGE: Font = Font(0x0805_5014); // trigger edge 0x20 rising / 0x21 falling
-pub const SC_MARK: Font = Font(0x0806_5558); // 12x12 marker glyphs 0x20..0x4b
-pub const SC_BATT: Font = Font(0x0806_BD44); // battery 0x22 outline, 0x23.. level
-pub const SC_DIGITS: Font = Font(0x0805_C5DC); // 20 px digits (generator / keypad)
+pub const SC_PROBE: Font = Font::stock(0x0805_4FC0); // coupling / probe glyph 0x2c..0x45
+pub const SC_EDGE: Font = Font::stock(0x0805_5014); // trigger edge 0x20 rising / 0x21 falling
+pub const SC_MARK: Font = Font::stock(0x0806_5558); // 12x12 marker glyphs 0x20..0x4b
+pub const SC_BATT: Font = Font::stock(0x0806_BD44); // battery 0x22 outline, 0x23.. level
+pub const SC_DIGITS: Font = Font::stock(0x0805_C5DC); // 20 px digits (generator / keypad)
 
 /// Row j (0 = outermost) of a rounded corner of radius r starts INSET[r][j]
 /// px in (FUN_0801d754 / FUN_0801d0e4 thresholded a > 0x7f; port
@@ -1186,6 +1200,7 @@ fn corner_inside(r: i16, k: i16, j: i16) -> bool {
 }
 
 impl Rect {
+    #[inline(never)] // size
     pub const fn has(&self, x: i16, y: i16) -> bool {
         x >= self.x && y >= self.y && x < self.x + self.w && y < self.y + self.h
     }

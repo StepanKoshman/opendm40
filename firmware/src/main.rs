@@ -18,6 +18,7 @@ mod gesture;
 mod guard;
 mod msc;
 mod muxprobe;
+mod num;
 mod spiflash;
 mod hy3131;
 mod hy3131_tables;
@@ -223,13 +224,14 @@ fn main() -> ! {
     // host expects answers within milliseconds, and a long pause here made it
     // give up on enumeration.
     let app = new_app(&mut clk);
+    app.boot(&mut clk);
     native::main_phase(0, clk.now_ms());
     run(clk, app)
 }
 
 /// The App lives in a static (`APP`), built by its own never-inlined
-/// function: App::new's ~11 KiB of temporaries (the sub-structs before they
-/// move into the App) are popped before `run`'s frame is pushed, instead of
+/// function: its temporaries (the sub-structs before they move into the App)
+/// are popped before `App::boot` and before `run`'s frame, instead of
 /// sitting in main's frame under every main-loop call (stack headroom).
 static mut APP: core::mem::MaybeUninit<app::App> = core::mem::MaybeUninit::uninit();
 

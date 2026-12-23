@@ -59,17 +59,17 @@ def main():
     path = os.path.join(SRC, 'stockfont_w.rs')
     w = open(path).read()
     # Drop earlier S entries (comment block + tuple).
-    w = re.sub(r"    // (UNIT|LETTERS) S\n(    //   .*\n)*    \(0x[0-9A-F]+, 'S',.*\n", '', w)
+    w = re.sub(r"    // (UNIT|LETTERS) S\n(    //   .*\n)*    \(Font::stock\(0x[0-9A-F]+\), 'S',.*\n", '', w)
     add = []
     for name, addr in FONTS:
         g = s_glyph(*h_box(data, name))
         add.append('    // %s S' % name)
         for row in g['px']:
             add.append('    //   ' + ''.join('.:-=+*#%@@'[min(9, v * 10 // 16)] for v in row))
-        add.append("    (0x%08X, 'S', true, %d, %d, %d, %d, b\"%s\")," % (addr, g['w'], g['h'], g['adv'], g['yoff'], ''.join('\\x%02x' % c for c in pack4(g))))
+        add.append("    (Font::stock(0x%08X), 'S', true, %d, %d, %d, %d, b\"%s\")," % (addr, g['w'], g['h'], g['adv'], g['yoff'], ''.join('\\x%02x' % c for c in pack4(g))))
     w = w.replace('\n];\n', '\n' + '\n'.join(add) + '\n];\n')
-    n = len(re.findall(r"^    \(0x[0-9A-F]+, '", w, re.M))
-    w = re.sub(r'OWN_GLYPHS: \[\(u32, char, bool, u8, u8, u8, i8, &\[u8\]\); \d+\]', 'OWN_GLYPHS: [(u32, char, bool, u8, u8, u8, i8, &[u8]); %d]' % n, w)
+    n = len(re.findall(r"^    \(Font::stock\(0x[0-9A-F]+\), '", w, re.M))
+    w = re.sub(r'OWN_GLYPHS: \[\(Font, char, bool, u8, u8, u8, i8, &\[u8\]\); \d+\]', 'OWN_GLYPHS: [(Font, char, bool, u8, u8, u8, i8, &[u8]); %d]' % n, w)
     open(path, 'w').write(w)
     print('src/stockfont_w.rs: S for UNIT, LETTERS (%d own glyphs)' % n)
 

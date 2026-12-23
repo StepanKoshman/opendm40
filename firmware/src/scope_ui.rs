@@ -17,6 +17,7 @@
 //! scaled), everything else as the stock.
 #![allow(dead_code)]
 
+use crate::num::F32Ops;
 use crate::lcd::{self, Color};
 use crate::stockfont::{self as sf, in_rbox, on_ring, paint, rect, Font, Ink, Rect};
 
@@ -189,6 +190,7 @@ pub const fn col_of_eng(e: i32) -> i32 {
     (if n >= 0 { n + d / 2 } else { n - d / 2 }) / d
 }
 /// Engine columns of a move of `dx` graph columns (rounded).
+#[inline(never)] // size
 pub const fn eng_dx(dx: i32) -> i32 {
     let n = dx * crate::scope::COLS as i32;
     let d = GW as i32;
@@ -232,7 +234,7 @@ pub fn set_wide(on: bool) -> bool {
 }
 
 /// Screen x of graph column `fx` (0: the left frame, GW: the right one).
-#[inline]
+#[inline(never)] // size
 pub fn scol(fx: i16) -> i16 {
     if wide() { ((fx as i32 * WIDE_R + GW as i32 / 2) / GW as i32) as i16 } else { GX + fx }
 }
@@ -589,6 +591,7 @@ impl Model {
     }
     /// Math colour: the palette entry (unblended, stock), grey while math
     /// is off (the pill).
+    #[inline(never)] // size
     pub fn math_pal(&self) -> Color {
         PALETTE[self.math_colour as usize % NPAL]
     }
@@ -605,6 +608,7 @@ impl Model {
         PAL_TEXT[self.colour as usize % NPAL]
     }
     /// Math-coloured text on the graph (PAL_TEXT).
+    #[inline(never)] // size
     pub fn math_text(&self) -> Color {
         PAL_TEXT[self.math_colour as usize % NPAL]
     }
@@ -822,7 +826,7 @@ pub fn record_bar(m: &Model) {
         txt = Ink::none();
         let (start, end) = if running { (0.0, 1.0) } else { m.record };
         let x0 = if start < 0.0 { 4 } else { (start * sw + 4.0) as i16 };
-        let len = (((end.min(1.0) - start.max(0.0)) * sw) as i16).max(0);
+        let len = (((end.fmin(1.0) - start.fmax(0.0)) * sw) as i16).max(0);
         line = Some((x0s + x0, len));
         // The stock brackets: 4 px boxes that cut the 6 px glyphs (the
         // stock geometry, stock-diff exact; exempt from ui-render's clip
@@ -1228,15 +1232,15 @@ pub fn panel_part(m: &Model, k: usize) {
     let c = *cands.iter().find(|c| (gl != 0 || !c.0.is_empty()) && w(c).2 <= room).unwrap_or(&cands[if gl != 0 { 6 } else { 4 }]);
     let (wn, ws, total) = w(&c);
     let mut x = r.x + (r.w - total) / 2;
-    let t1 = if wn > 0 { Ink::new(c.1, rect(x, r.y + (c.1.0 == f12.0) as i16, wn, r.h), c.0, 8, 0) } else { Ink::none() };
+    let t1 = if wn > 0 { Ink::new(c.1, rect(x, r.y + (c.1 == f12) as i16, wn, r.h), c.0, 8, 0) } else { Ink::none() };
     let sp = if gl != 0 { 3 } else { 4 };
     x += if wn > 0 { wn + sp } else { 0 };
     let t2 = if gl != 0 { Ink::icon(sf::SC_PROBE, rect(x, r.y + (r.h - 17) / 2, wg, 17), gl, 4) } else { Ink::none() };
     x += if gl != 0 { wg + sp } else { 0 };
-    let small = c.2.0 == f12.0;
+    let small = c.2 == f12;
     let mut t3 = Ink::new(c.2, rect(x, r.y + small as i16, ws, r.h), c.3, 8, 0);
     let mut t1 = t1;
-    if gl == 0 && wn > 0 && c.1.0 == c.2.0 {
+    if gl == 0 && wn > 0 && c.1 == c.2 {
         // Name and scale in one face, side by side: one text (one word gap).
         let mut b = Buf::new();
         b.push(c.0).push(" ").push(c.3);
@@ -1326,6 +1330,7 @@ pub fn meas_cell(m: &Model, i: usize, text: &str) {
 const MEAS_X: i16 = if GX < 4 { 4 } else { GX };
 
 /// Measurement cells in the bar.
+#[inline(never)] // size
 pub fn meas_cells() -> usize {
     if wide() { 5 } else { 4 }
 }
@@ -1420,6 +1425,7 @@ pub struct Mark {
 
 impl Mark {
     pub const NONE: Mark = Mark { x: i16::MIN, y: 0, icon: 0, mask: 0, col: 0 };
+    #[inline(never)] // size
     fn new(x: i16, y: i16, fam: u32, dir: u32, sel: bool, col: Color) -> Mark {
         Mark { x, y, icon: (fam + dir + if sel { 4 } else { 0 }) as u8, mask: ERASER[dir as usize] as u8, col }
     }
@@ -1901,6 +1907,7 @@ fn strip_rows(marks: &[Mark], y0: i16, y1: i16) {
 // ------------------------------------------------------------------ graph
 
 /// Frame row of a level row (markers, guide lines: stock "20 + row").
+#[inline(never)] // size
 pub fn line_fy(h: i16, row: i32) -> i16 {
     if h == 281 { row as i16 } else { (row * (h as i32 - 1) / 280) as i16 }
 }
@@ -2371,6 +2378,7 @@ fn band_run(sp: &mut [Color], tr: &[(i16, i16)], ps: &[(i16, i16)], ma: &[(i16, 
 
 impl Graph {
     /// Forget what is on the panel: the next flush repaints the whole graph.
+    #[inline(never)] // size
     pub fn invalidate(&mut self) {
         self.valid = false;
     }
@@ -2964,6 +2972,7 @@ pub fn regraph_rows(m: &Model, keep: Rect, y0: i16, y1: i16) {
 }
 
 /// Forget everything drawn (the next `update` draws the whole page).
+#[inline(never)] // size
 pub fn invalidate() {
     let s = shown();
     s.m = None;
@@ -3723,7 +3732,7 @@ fn slider(r: Rect, clip: Rect, pos: i16) {
 
 /// Slider value (0..1) of a touch at x.
 pub fn slider_value(x: i16) -> f32 {
-    ((x - 214 - 5) as f32 / 130.0).clamp(0.0, 1.0)
+    ((x - 214 - 5) as f32 / 130.0).fclamp(0.0, 1.0)
 }
 
 /// MF popup page height per tab (box h = 40 + page).
@@ -4622,7 +4631,7 @@ pub fn st_unit(unit: &str, letters: bool) -> (Font, Rect, u8) {
     let w = sf::text_width(f, unit, 1).clamp(1, ST_UNIT_W);
     // Smaller fonts: bottom-aligned 4 px above the box end, near the
     // digits' baseline.
-    let (h, align) = if f.0 == big.0 { (ST_UNIT_H, 1) } else { (ST_UNIT_H - 4, 2) };
+    let (h, align) = if f == big { (ST_UNIT_H, 1) } else { (ST_UNIT_H - 4, 2) };
     (f, rect(st_unit_x(), ST_UNIT_Y, w, h), align)
 }
 
@@ -4871,7 +4880,7 @@ pub fn pinch_step_mode(mode: u8, prev: Option<PinchState>, horizontal: bool, s0:
 /// lo..=hi. `div` gives the per-div value of a table index.
 pub fn pinch_snap(horizontal: bool, i0: usize, r: f32, lo: usize, hi: usize) -> usize {
     let div = |i: usize| -> f32 { if horizontal { crate::scope::SDIV[i] } else { crate::scope::VSTEPS[i] } };
-    let want = ln_f(div(i0)) - ln_f(r.max(1e-3));
+    let want = ln_f(div(i0)) - ln_f(r.fmax(1e-3));
     let mut best = i0.clamp(lo, hi);
     let mut bd = f32::MAX;
     for i in lo..=hi {

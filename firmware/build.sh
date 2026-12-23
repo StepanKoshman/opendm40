@@ -12,6 +12,7 @@
 # opendm40.bin, with every check (tools/build-variants/run.sh builds
 # the non-default feature sets this way, so a test
 # build never replaces the image reload.sh installs).
+# DM40_RUSTFLAGS: more rustc flags (tools/size-search.py's trials).
 set -e
 cd "$(dirname "$0")"
 # Toolchain: the repo's pinned one in ../toolchain (README "Toolchain") when
@@ -77,7 +78,7 @@ done
 # panic handler and no panic formatting code (~19 KB of regions B + C). The
 # magenta bar of main.rs `panic` is not drawn in this build.
 RUSTC_BOOTSTRAP=1 \
-RUSTFLAGS="-Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort -C link-arg=-T$SCRIPT -C target-cpu=cortex-m4$REMAP" CARGO_TARGET_DIR=$TDIR \
+RUSTFLAGS="-Zlocation-detail=none -Zunstable-options -Cpanic=immediate-abort -C link-arg=-T$SCRIPT -C target-cpu=cortex-m4$REMAP $DM40_RUSTFLAGS" CARGO_TARGET_DIR=$TDIR \
     cargo build --release -Zbuild-std=core "$@"
 ELF=$TDIR/thumbv7em-none-eabihf/release/opendm40
 
@@ -88,6 +89,7 @@ if ! python3 tools/stack-depth/stackdepth.py "$ELF" --check 20480 --top 0 > $TDI
     exit 1
 fi
 head -1 $TDIR/stackdepth.txt
+python3 tools/lr-check.py "$ELF"
 
 BODY=$TDIR/opendm40.body.bin
 rm -f $TDIR/regiona2.warn $TDIR/regionb.warn $TDIR/regionc.warn

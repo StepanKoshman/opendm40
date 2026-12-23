@@ -13,6 +13,7 @@
 //! (COUNTS_MODEL). The model byte itself (`model()`) still identifies the
 //! instrument (About page, BT name / cmd 00).
 
+use crate::num::F32Ops;
 use core::ptr::read_volatile;
 
 use crate::clock::Clock;
@@ -174,6 +175,7 @@ pub fn rec_crc_ok(word: impl Fn(usize) -> u32) -> bool {
 }
 
 /// The record's word at byte offset `off` (4-aligned), from the copy.
+#[inline(never)] // size
 pub fn rec_u32(off: u32) -> u32 {
     match REC_COPY.get(off as usize / 4) {
         Some(w) if REC_LOADED.load(core::sync::atomic::Ordering::Acquire) => w.load(core::sync::atomic::Ordering::Relaxed),
@@ -334,6 +336,7 @@ pub fn set_cap_class(k: u8) {
 /// 0.376 V/s over 240 points at 25 ms, 0.381 .. 0.386 at 255 ms);
 /// DBG:CAP:IDIS sets it (RAM only).
 static CAP_IDIS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(375);
+#[inline(never)] // size
 pub fn cap_idis() -> u32 {
     CAP_IDIS.load(core::sync::atomic::Ordering::Relaxed)
 }
@@ -767,6 +770,7 @@ pub fn tc_idx(mode: u8, range: i8) -> Option<usize> {
 }
 
 /// `x` rounded half away from zero (no f32::round in no_std).
+#[inline(never)] // size
 fn rnd16(x: f32) -> i16 {
     (if x < 0.0 { x - 0.5 } else { x + 0.5 }) as i16
 }
@@ -799,8 +803,9 @@ fn tc_unpack(w: &[u32]) -> ([i16; TC_N], i16, bool, bool) {
 /// The shunt self-heating model's state step (owner 2026-11-29, `sh_apply`):
 /// `x` follows drive `u` with time constant `tau` (s) over `dt` (s), e^-dt/tau
 /// as 1 / (1 + q + q^2 / 2) (no exp in no_std; within 1 % of it to q = 1).
+#[inline(never)] // size
 fn sh_step(x: f32, u: f32, dt: f32, tau: f32) -> f32 {
-    let q = dt / tau.max(1.0);
+    let q = dt / tau.fmax(1.0);
     u + (x - u) / (1.0 + q + q * q * 0.5)
 }
 
@@ -1020,7 +1025,7 @@ impl Ohm600 {
         let n = self.hn as usize;
         if n > 0 {
             let mean = self.hist[..n].iter().sum::<f32>() / n as f32;
-            if (k - mean).abs() > OHM600_STEP * mean.abs().max(floor) {
+            if (k - mean).abs() > OHM600_STEP * mean.abs().fmax(floor) {
                 self.hn = 0;
             }
         }
@@ -1235,9 +1240,11 @@ pub struct Val {
 }
 
 impl Val {
+    #[inline(never)] // size
     const fn new(v: f32, dec: u8, unit: &'static str) -> Self {
         Val { v, dec, unit, ol: false, ext: false }
     }
+    #[inline(never)] // size
     const fn ol(dec: u8, unit: &'static str) -> Self {
         Val { v: 0.0, dec, unit, ol: true, ext: false }
     }
@@ -1305,9 +1312,11 @@ impl Reading {
     }
 
     /// aux1 / aux2 are the AC / DC parts (AC+DC or AUTO coupling).
+    #[inline(never)] // size
     pub fn parts(&self) -> bool {
         self.acdc || self.cpl_auto
     }
+    #[inline(never)] // size
     pub fn is_ac(&self) -> bool {
         matches!(self.mode, 0 | 2 | 4 | 5 | 6)
     }
@@ -1369,6 +1378,7 @@ fn cal(off: u32, dflt: f32) -> f32 {
 }
 
 /// FUN_080160c6: EMA that jumps (0.99) when the step exceeds `thr`.
+#[inline(never)] // size
 fn ema(thr: f32, a: f32, x: f32, y: &mut f32) {
     let d = x - *y;
     let k = if d.abs() < thr { a } else { 0.99 };
@@ -1430,10 +1440,12 @@ fn dc_mode_of(m: u8) -> u8 {
 }
 
 /// The AC mode of a DC V / A mode (1 -> 0, 3 -> 2, 7..9 -> 4..6).
+#[inline(never)] // size
 fn ac_mode_of(dm: u8) -> u8 {
     if dm <= 3 { dm - 1 } else { dm - 3 }
 }
 
+#[inline(never)] // size
 fn part(x: f32, lim: f32, dec: u8, unit: &'static str) -> Val {
     // The value is kept with the OL flag: BT still sends it (bt_meas_v2_6.h:170).
     Val { v: x, dec, unit, ol: x.abs() / lim > 1.04, ext: false }
@@ -1478,6 +1490,7 @@ fn relay_pa(clk: &mut Clock, arg: u8) {
     unsafe { w32(GPIOA + 0x18, (1 << (9 + 16)) | (1 << (10 + 16))) };
 }
 
+#[inline(never)] // size
 fn relay_pe(arg: u8) {
     // Shunt select: 0: PE0=1 PE1=0, 1: PE0=0 PE1=1, 2: both 0.
     let bop = match arg {
@@ -1571,7 +1584,7 @@ pub(crate) fn gate_limit_ms(f_khz: f32, edges: bool) -> u32 {
         return FREQ_GATE_MAX_MS;
     }
     let p = if f_khz > 0.0 { 3.5 / f_khz + 150.0 } else { FREQ_NOEDGE_MS as f32 };
-    (p.min(FREQ_NOEDGE_MS as f32) as u32).max(FREQ_CHECK_MS as u32)
+    (p.fmin(FREQ_NOEDGE_MS as f32) as u32).max(FREQ_CHECK_MS as u32)
 }
 
 /// A counter check (`Dmm::freq_gate`).
@@ -2744,6 +2757,8 @@ impl AcPhaseDiag {
 }
 
 impl Dmm {
+    #[inline(never)] // size
+    #[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
     pub fn new() -> Self {
         hy::init_pins();
         // Stock rule (docs/model-variants.md): calibration byte 0, clamped to
@@ -3003,6 +3018,7 @@ impl Dmm {
     pub fn hy_mode(&self) -> u8 {
         self.mode
     }
+    #[inline(never)] // size
     pub fn range(&self) -> i8 {
         self.cap_disp.unwrap_or(self.range)
     }
@@ -3374,6 +3390,7 @@ impl Dmm {
         self.sent.v_side(now, drv);
     }
 
+    #[inline(never)] // size
     fn reading(&self, main: Val, si: f32) -> Reading {
         Reading {
             mode: self.mode,
@@ -3431,6 +3448,7 @@ impl Dmm {
     /// An R22 write of `osr` / `poll_ohm` that changed the OSR: within
     /// R22_DROP_WIN_MS of the row write, drop the next R22_DROP_N
     /// conversions.
+    #[inline(never)] // size
     fn r22_dropping(&mut self) {
         if R22_DROP_N != 0 && self.r22_early() {
             self.r22_drop = R22_DROP_N;
@@ -3439,6 +3457,7 @@ impl Dmm {
 
     /// Within R22_DROP_WIN_MS of the row write: an R22 change now would
     /// cost R22_DROP_N conversions (R22_LATE).
+    #[inline(never)] // size
     fn r22_early(&self) -> bool {
         self.t_poll < self.row_t + R22_DROP_WIN_MS
     }
@@ -3458,6 +3477,7 @@ impl Dmm {
     /// a vetted one, or the second over-range one in a row on the row (a
     /// held one alone can be the bad first conversion after a row write,
     /// OVER_TWICE). AC+DC as before (every conversion).
+    #[inline(never)] // size
     fn over_ok(&mut self, over: bool, vet: bool) -> bool {
         let ok = over && (vet || self.over_prev || self.acdc || !OVER_TWICE);
         self.over_prev = over;

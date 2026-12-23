@@ -1,5 +1,6 @@
 //! Volts and amperes (dmm.rs `Dmm`): DC, AC, AC+DC and the burden voltage.
 
+use crate::num::F32Ops;
 use super::*;
 
 impl Dmm {
@@ -12,7 +13,7 @@ impl Dmm {
     pub(super) fn mv_clip_holds(&mut self, now: u64, ac: f32) -> bool {
         if self.mv_clip < 0.0 {
             if now >= self.row_t + MV_CLIP_SETTLE_MS {
-                self.mv_clip = ac.max(1e-6);
+                self.mv_clip = ac.fmax(1e-6);
             }
         } else if self.mv_clip > 0.0 && (ac - self.mv_clip).abs() > 0.1 * self.mv_clip + 0.002 {
             self.mv_clip = 0.0;
@@ -26,7 +27,7 @@ impl Dmm {
             return true;
         }
         let p = core::mem::replace(&mut self.aca_prev, ac);
-        if (ac - p).abs() <= ACA_VET_REL * ac.max(p) + ACA_VET_FS * lim || now >= self.aca_vet_t + ACA_VET_MAX_MS {
+        if (ac - p).abs() <= ACA_VET_REL * ac.fmax(p) + ACA_VET_FS * lim || now >= self.aca_vet_t + ACA_VET_MAX_MS {
             self.aca_vet_t = 0;
             return true;
         }
@@ -89,7 +90,7 @@ impl Dmm {
             if r == 0 && v.abs() / 20000.0 > 3e-5 {
                 v += 1e-4 - v.abs() / 20000.0;
             }
-            (v, (f * DEC4[r]).min(1000.0), 4 - r as u8, "V", 1.0, ext)
+            (v, (f * DEC4[r]).fmin(1000.0), 4 - r as u8, "V", 1.0, ext)
         } else {
             let (code, ext) = if vet { self.avg_code(ad1, slow) } else { (ad1 as f32, false) };
             let mv = code * (1.25 / 0.9) / MV_DIV[r] / (AD1_DIV / 1000.0) * cal(0x24 + 4 * r as u32, 1.0)
@@ -288,7 +289,7 @@ impl Dmm {
             ema(0.0007, 0.15, a, &mut self.f_dc);
             a = self.f_dc;
         }
-        let lim = (self.factor() * DEC4[u + r]).min(if m == 7 { 10.0 } else { f32::MAX });
+        let lim = (self.factor() * DEC4[u + r]).fmin(if m == 7 { 10.0 } else { f32::MAX });
         let ov = self.over();
         let mag = if self.acdc { hypot(self.ac_raw, raw) } else { a.abs() };
         // OVERLOAD (doc 4.3): the uA / mA shunt over range -> 10 A at once
@@ -537,9 +538,9 @@ impl Dmm {
             _ => (ACA_WIN[(m - 4) as usize * 2 + r], 0.15, 0.35),
         };
         let lim = match m {
-            0 => (f * DEC4[r]).min(1000.0),
+            0 => (f * DEC4[r]).fmin(1000.0),
             2 => f * [10.0, 100.0][r],
-            _ => (f * DEC4[(m - 4) as usize + r]).min(if m == 4 { 10.0 } else { f32::MAX }),
+            _ => (f * DEC4[(m - 4) as usize + r]).fmin(if m == 4 { 10.0 } else { f32::MAX }),
         };
         // Plain AC A: over-range results within AC_OVER_HOLD_MS of the
         // first result after a row write are held back (no reading, no range

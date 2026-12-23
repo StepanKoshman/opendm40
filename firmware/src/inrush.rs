@@ -36,6 +36,8 @@
 //! of largest |I| in the post-trigger part, signed), the idle rms (the
 //! pre-trigger part), and OL when a sample reached the AD2 rail.
 
+use crate::num::F32Ops;
+
 /// AD2 stream rate (a logger ladder rung): 960 samples in 100 ms.
 pub const RATE_HZ: u32 = 9600;
 /// Pre-trigger part of the trace (200 ms) and the post-trigger part (1.8 s):
@@ -224,6 +226,7 @@ impl Cap {
     }
 
     /// A new step threshold (codes) without losing the history.
+    #[inline(never)] // size
     pub fn set_step(&mut self, step_codes: u32) {
         self.step_sum = step_codes.max(1).saturating_mul(SHORT as u32);
     }
@@ -353,7 +356,7 @@ impl Cap {
             }
             let n = s.len().max(1) as f32;
             let f = zf - self.z as f32;
-            ((s2 as f32 - 2.0 * f * s1 as f32) / n + f * f).max(0.0)
+            ((s2 as f32 - 2.0 * f * s1 as f32) / n + f * f).fmax(0.0)
         };
         // From the zero-current code: with an AD2 offset larger than the
         // inrush, a start at code 0 would report minus the offset.
@@ -537,8 +540,9 @@ pub fn round_i(x: f32) -> i32 {
 }
 
 /// The step threshold in codes for `amps` at `b` A per code.
+#[inline(never)] // size
 pub fn step_codes(amps: f32, b: f32) -> u32 {
-    let k = amps / b.max(1e-9) + 0.5;
+    let k = amps / b.fmax(1e-9) + 0.5;
     if k < 1.0 { 1 } else { k as u32 }
 }
 

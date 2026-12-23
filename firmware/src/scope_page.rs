@@ -45,6 +45,7 @@
 //! AUTO (autoset) follows the stock AUTO-set (scope_gen_ui_v2_6.h sec. 4)
 //! with UF-04 (the user's coupling is kept; DC only if AC finds nothing).
 
+use crate::num::F32Ops;
 use super::*;
 use crate::gesture::{Axis, Gesture};
 use crate::scope_ui::{self as su, Model};
@@ -227,6 +228,8 @@ fn cache() -> &'static mut Cache {
 
 /// Set the page buffers up in place (their statics are not loaded on the
 /// device): the frame cache here, the graph in scope_ui.
+#[inline(never)] // size
+#[cfg_attr(target_os = "none", link_section = ".text.tcor_cold")]
 pub(super) fn sp_init() {
     let c = cache();
     for i in 0..scope::COLS {
@@ -317,7 +320,7 @@ fn fft() -> &'static mut crate::fft::Fft {
 /// `fresh` = a new job's load). None while a disk job holds it, or a disk
 /// user wrote it since the load: the job in flight, if any, is dropped (the
 /// last result stays) and the frame is asked again.
-#[inline(always)]
+#[inline(never)] // size
 fn fft_work(fresh: bool) -> Option<&'static mut crate::fft::Work> {
     let w = crate::diskbuf::fft_work(fresh);
     if w.is_none() {
@@ -561,7 +564,7 @@ fn dpo_screen(w: &crate::pack10::Codes, n: usize, at: (f32, f32), end: i32, hire
     // Whole numbers from here on, 1 / 4096 of a 1/16 row (codes to 1023: a
     // trace up to 58 graphs off its place).
     const Q: f32 = 4096.0;
-    let (q0, q1) = ((at.0.clamp(-262_144.0, 262_144.0) * Q) as i32, (at.1.clamp(-255.0, 255.0) * Q) as i32);
+    let (q0, q1) = ((at.0.fclamp(-262_144.0, 262_144.0) * Q) as i32, (at.1.fclamp(-255.0, 255.0) * Q) as i32);
     let gw = su::GW as usize;
     // The column before (none: a bar that joins nothing).
     let (mut pa, mut pb) = (i32::MIN, i32::MAX);
@@ -733,6 +736,7 @@ impl App {
 
     /// The unit of CH1's values: "A" in the Wave view's current rows and with
     /// CH1 type Cur, else "V".
+    #[inline(never)] // size
     fn ch1_unit(&self) -> &'static str {
         if if self.scope.wave_on() { self.scope.wave_scale_now().amps } else { self.sp.ch1_cur } { "A" } else { "V" }
     }
@@ -756,6 +760,7 @@ impl App {
 
     /// A scope page (Scope / DMM+Scope) is entered: no flash for the
     /// timebase it opens with; Halves: the intro tabs on the first entries.
+    #[inline(never)] // size
     pub(super) fn sp_enter(&mut self, now: u64) {
         self.sp.flash_tb = self.scope.s.tb as u8;
         self.sp.flash_until = 0;
@@ -792,6 +797,7 @@ impl App {
 
     /// A stock-replica scope page is shown (the Scope page, or the combined
     /// view: the same page with the meter strip).
+    #[inline(never)] // size
     pub(super) fn sp_on(&self) -> bool {
         matches!(self.view, View::Scope | View::DmmScope)
     }
@@ -925,6 +931,7 @@ impl App {
 
     /// The wide graph shown: wanted, in the scope view or the combined one
     /// (owner 2026-12-05; one setting for both).
+    #[inline(never)] // size
     fn sp_wide_on(&self) -> bool {
         self.sp.wide && matches!(self.view, View::Scope | View::DmmScope)
     }

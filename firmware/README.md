@@ -18,8 +18,9 @@ tools/doc-lang-check.sh origin/main  # English and Russian README/manual in step
 ```
 
 `build.sh` links with [`link-native.x`](link-native.x), checks the stack
-([`tools/stack-depth/stackdepth.py`](tools/stack-depth/stackdepth.py)) and
-the flash / SRAM budgets, and packs the body into the stock update format with
+([`tools/stack-depth/stackdepth.py`](tools/stack-depth/stackdepth.py)), the
+return addresses ([`tools/lr-check.py`](tools/lr-check.py): a compiler fault
+seen once) and the flash / SRAM budgets, and packs the body into the stock update format with
 [`../stock/dm40fw.py`](../stock/dm40fw.py). The emulator
 ([emu/README.md](../emu/README.md)) needs a flash dump of your own meter (not
 in the repo).
@@ -31,6 +32,14 @@ the USB disk texts, the CSV headers and the install file name
 `dm40_opendm40_v<version>.bin` take it. Any `dm40*.bin` name installs: the
 FS-loader takes the first `dm40*.bin` in the root, and a long name's 8.3
 alias (`DM40_O~1.BIN`) starts with `DM40` too.
+
+`#[inline(never)] // size` marks a function that the compiler would copy
+into its callers at a loss; [`tools/size-search.py`](tools/size-search.py)
+found them by building with and without (20 KB of flash in 2026-12) and finds
+the next ones. Such a mark on a function of a `.cold` module moves it to the
+slow flash: see the tool's notes before adding one. For the same reason
+ordinary code uses `fmax` / `fmin` / `fclamp` of
+[`src/num.rs`](src/num.rs), loops over samples core's own.
 
 ### Toolchain
 

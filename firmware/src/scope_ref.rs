@@ -12,6 +12,7 @@
 //! of the same signal lies on it. Its colour is C_REF (scope_ui `c_gen`).
 //! RAM: N i16 (2 KB, .sram_bss; scope::CAP gave up 1 K samples for it).
 
+use crate::num::F32Ops;
 use crate::pack10::Src;
 
 /// Points of a REF (the screen's samples averaged per point).
@@ -48,7 +49,7 @@ pub fn r() -> &'static mut Ref {
 }
 
 /// REF is shown (the GEN trace's colour is C_REF meanwhile).
-#[inline]
+#[inline(never)] // size
 pub fn shown() -> bool {
     let r = r();
     r.on && r.ok
@@ -83,7 +84,7 @@ pub fn take<S: Src + ?Sized>(rec: &S, a: f32, b: f32) -> bool {
     };
     let mut vmax = 1e-9f32;
     for j in 0..m {
-        vmax = vmax.max(mean(j).abs());
+        vmax = vmax.fmax(mean(j).abs());
     }
     r.vk = vmax / 32000.0;
     for j in 0..m {
@@ -108,7 +109,7 @@ pub fn cols(gseg: &mut [(i16, i16)], off: usize, n: usize, fs: u32, t0: usize, z
         return;
     }
     let (fs, kt) = (fs as f32, 1.0 / r.dt);
-    let row = |p: usize| (z - r.v[p] as f32 * r.vk * k).clamp(-30000.0, 30000.0) as i16;
+    let row = |p: usize| (z - r.v[p] as f32 * r.vk * k).fclamp(-30000.0, 30000.0) as i16;
     for (i, g) in gseg.iter_mut().enumerate() {
         let (a, b) = if n >= cols {
             ((i * n / cols) as f32, ((i + 1) * n / cols).max(i * n / cols + 1) as f32)
@@ -122,8 +123,8 @@ pub fn cols(gseg: &mut [(i16, i16)], off: usize, n: usize, fs: u32, t0: usize, z
         if pb < 0.0 || pa > (m - 1) as f32 {
             continue;
         }
-        let ia = (pa.max(0.0) as usize).min(m - 1);
-        let ib = ((pb + 1.0).max(0.0) as usize).min(m - 1);
+        let ia = (pa.fmax(0.0) as usize).min(m - 1);
+        let ib = ((pb + 1.0).fmax(0.0) as usize).min(m - 1);
         let (mut lo, mut hi) = (i16::MAX, i16::MIN);
         for p in ia..=ib.max(ia) {
             let w = row(p);

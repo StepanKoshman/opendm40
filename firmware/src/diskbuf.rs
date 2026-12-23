@@ -76,7 +76,7 @@ fn disk_job() -> bool {
 /// false: a job already loaded) a disk user wrote it since the load.
 /// `fresh` true = a new job that fills every entry it uses (fft.rs `load`).
 /// Main loop only; the caller keeps no reference across passes.
-#[inline(always)]
+#[inline(never)] // size
 pub fn fft_work(fresh: bool) -> Option<&'static mut [f32; FFT_WORK]> {
     if disk_job() || STRIP_HELD.load(Ordering::Relaxed) {
         return None;
@@ -103,7 +103,7 @@ static STRIP_GEN: AtomicU32 = AtomicU32::new(0);
 
 /// The arena as `3 * BLK / 2` RGB565 pixels for the strip renderer, or
 /// None (a disk job holds it). Give it back with `strip_give`.
-#[inline(always)]
+#[inline(never)] // size
 pub(crate) fn strip_take() -> Option<&'static mut [u16; 3 * BLK / 2]> {
     if disk_job() {
         return None;

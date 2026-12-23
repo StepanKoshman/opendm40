@@ -2,6 +2,8 @@
 //! triggers) on synthetic 10-bit records, and of the comparator record
 //! layout (src/hwtrig.rs pre_for / post_for / post_rec). Needs no hardware.
 //!   tools/trig-test/run.sh
+#[path = "../../src/num.rs"]
+mod num;
 #[allow(dead_code)]
 #[path = "../../src/pack10.rs"]
 mod pack10;

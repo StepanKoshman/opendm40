@@ -5,6 +5,7 @@
 //! wave view's and the inrush page's requests: their streams take over);
 //! the DMM reading pauses while it runs, as in the wave view.
 
+use crate::num::F32Ops;
 use super::*;
 use crate::scope::WaveScale;
 use crate::scope_ch2;
@@ -358,8 +359,8 @@ impl App {
             if let Some(off) = self.scope.record().offset_of(&f.data) {
                 // The window in REF's points.
                 let ts = (off as f32 - t0i as f32) / fs;
-                let pa = ((ts - r.t0) / r.dt).max(0.0) as usize;
-                let pb = (((ts + n as f32 / fs - r.t0) / r.dt).max(0.0) as usize).min(r.n as usize);
+                let pa = ((ts - r.t0) / r.dt).fmax(0.0) as usize;
+                let pb = (((ts + n as f32 / fs - r.t0) / r.dt).fmax(0.0) as usize).min(r.n as usize);
                 if pb > pa + 4 {
                     let (pp, ib) = crate::scope_meas::edge(pb - pa, &|i| r.v[pa + i] as f32);
                     let tb = ib.map(|x| (pa as f32 + x) * r.dt + r.t0 - ts);
@@ -384,7 +385,7 @@ impl App {
         let st = scope_ch2::store();
         let k = 141.0 / (4.0 * self.ch2.vdiv);
         let z = 140.0 + self.ch2.pos as f32;
-        let row = |v: f32| (z - v * k).clamp(-30000.0, 30000.0) as i16;
+        let row = |v: f32| (z - v * k).fclamp(-30000.0, 30000.0) as i16;
         // Columns left to right (rising times): one anchor search per frame
         // and f32 maths per column (`Store::span_run`).
         let mut run = st.run();
@@ -423,7 +424,7 @@ impl App {
             } else {
                 (i as f32 * kn, (i as f32 + 1.0) * kn)
             };
-            put(i, t0.wrapping_add((a * step) as u32), ((b - a) * step).max(1.0));
+            put(i, t0.wrapping_add((a * step) as u32), ((b - a) * step).fmax(1.0));
         }
     }
 }

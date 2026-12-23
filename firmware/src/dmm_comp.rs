@@ -2,6 +2,7 @@
 //! ohms, OCOMP, the temperature correction and its sensors, the T/C and RTD
 //! parameters.
 
+use crate::num::F32Ops;
 use super::*;
 
 impl Dmm {
@@ -97,12 +98,13 @@ impl Dmm {
     /// Set null cell `k` (0..3; ohm, 0 = empty), 0..OHM_NULL_MAX in whole
     /// mohm (the settings words' unit).
     pub fn set_null_cell(&mut self, k: usize, ohm: f32) {
-        let o = if ohm.is_finite() { ohm.clamp(0.0, OHM_NULL_MAX) } else { 0.0 };
+        let o = if ohm.is_finite() { ohm.fclamp(0.0, OHM_NULL_MAX) } else { 0.0 };
         self.null_cells[k % 3] = (o * 1000.0 + 0.5) as u32 as f32 * 1e-3;
         self.null_pick(self.null_sel);
     }
 
     /// Make cell `sel` (1..3) the null, 0 = off.
+    #[inline(never)] // size
     pub fn null_pick(&mut self, sel: u8) {
         self.null_sel = sel.min(3);
         self.ohm_null = if self.null_sel == 0 { 0.0 } else { self.null_cells[self.null_sel as usize - 1] };
@@ -114,12 +116,13 @@ impl Dmm {
     }
 
     /// Offset of sensor `k` in C (TC: applied to the cold junction).
+    #[inline(never)] // size
     pub fn t_offs(&self, k: u8) -> f32 {
         self.t_offs[k as usize % 7] as f32 * 0.1
     }
 
     pub fn set_t_offs(&mut self, k: u8, c: f32) {
-        self.t_offs[k as usize % 7] = (c.clamp(-20.0, 20.0) * 10.0 + if c < 0.0 { -0.5 } else { 0.5 }) as i16;
+        self.t_offs[k as usize % 7] = (c.fclamp(-20.0, 20.0) * 10.0 + if c < 0.0 { -0.5 } else { 0.5 }) as i16;
     }
 
     /// Persisted form: 7 offsets (0.1 C, i16) packed 2 per word.
@@ -137,7 +140,7 @@ impl Dmm {
 
     pub fn set_ntc_user(&mut self, r25: f32, beta: f32) {
         if r25.is_finite() && beta.is_finite() {
-            self.ntc_user = (r25.clamp(100.0, 10.0e6), beta.clamp(1000.0, 10_000.0));
+            self.ntc_user = (r25.fclamp(100.0, 10.0e6), beta.fclamp(1000.0, 10_000.0));
         }
     }
 
@@ -153,6 +156,7 @@ impl Dmm {
     }
 
     /// A deg C value in the display unit: (value, unit).
+    #[inline(never)] // size
     pub fn t_disp(&self, c: f32) -> (f32, &'static str) {
         if self.t_f { (c * 1.8 + 32.0, "\u{b0}F") } else { (c, "\u{b0}C") }
     }
@@ -224,7 +228,7 @@ impl Dmm {
         }
         let r = self.range.clamp(1, 6);
         let rref = OHM_RREF[r as usize] * 1e3;
-        let i = ohm_test_current(r, 0)? * rref / (rref + self.t_res.max(0.0));
+        let i = ohm_test_current(r, 0)? * rref / (rref + self.t_res.fmax(0.0));
         Some((r, self.t_res, i, i * i * self.t_res.max(0.0)))
     }
 
@@ -349,17 +353,18 @@ impl Dmm {
     /// Set slot `i` to `ppm` ppm / C (0.1 steps, +-3000).
     #[inline(never)]
     pub fn set_tc_coef(&mut self, i: usize, ppm: f32) {
-        self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.clamp(-3000.0, 3000.0) * 10.0);
+        self.tc_coef[i.min(TC_N - 1)] = rnd16(ppm.fclamp(-3000.0, 3000.0) * 10.0);
     }
 
     /// T0 in C: the temperature the correction is 0 at.
+    #[inline(never)] // size
     pub fn tc_t0(&self) -> f32 {
         25.0 + self.tc_t0 as f32 / 100.0
     }
 
     #[inline(never)]
     pub fn set_tc_t0(&mut self, c: f32) {
-        self.tc_t0 = rnd16((c.clamp(-40.0, 85.0) - 25.0) * 100.0);
+        self.tc_t0 = rnd16((c.fclamp(-40.0, 85.0) - 25.0) * 100.0);
     }
 
     /// The settings record's words (app.rs W_TCOR): the 18 slots, T0 and

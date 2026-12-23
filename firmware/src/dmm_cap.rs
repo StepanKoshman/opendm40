@@ -1,6 +1,7 @@
 //! Capacitance (dmm.rs `Dmm`): the ramp method, the discharge, the ranges;
 //! the temperature functions' readings.
 
+use crate::num::F32Ops;
 use super::*;
 
 impl Dmm {
@@ -383,14 +384,14 @@ impl Dmm {
                 // 60 uF: its 0.1 Hz window let every gate through (~5 uF:
                 // 4.77 .. 4.97 uF, device bc205357): a quarter of each gate
                 // within 3 %, a jump at once.
-                ema((0.03 * self.f_cap).max(CAP_WIN[r]), 0.25, f, &mut self.f_cap);
+                ema((0.03 * self.f_cap).fmax(CAP_WIN[r]), 0.25, f, &mut self.f_cap);
             } else {
                 ema(CAP_WIN[r], 0.05, f, &mut self.f_cap);
             }
             self.cap_over = self.cap_over.saturating_add(1);
-            let fk = self.f_cap.max(1e-9);
+            let fk = self.f_cap.fmax(1e-9);
             // Negative results are clamped to 0 as in the stock (m+0x18 == 0).
-            let c = (cal(0x170 + 4 * r as u32, 1.0) * 0.72135 / (CAP_K[r] * fk) - cal(0x190, 0.0)).clamp(0.0, 1.06 * lim);
+            let c = (cal(0x170 + 4 * r as u32, 1.0) * 0.72135 / (CAP_K[r] * fk) - cal(0x190, 0.0)).fclamp(0.0, 1.06 * lim);
             self.cap_dbg[5] = c;
             let ol = c / lim > ov;
             if self.manual && self.cap_disp.is_some_and(|d| d > r as i8) && ol {
@@ -735,8 +736,8 @@ impl Dmm {
                 e[1] = v_mv;
                 self.cap_vext_n = 1;
             }
-            e[0] = e[0].max(v_mv);
-            e[1] = e[1].min(v_mv);
+            e[0] = e[0].fmax(v_mv);
+            e[1] = e[1].fmin(v_mv);
         }
         if !part || self.ramp.med_i == 0 {
             if self.ramp.med_i == 0 {
@@ -773,7 +774,7 @@ impl Dmm {
             }
         }
         let craw = cal(0x170 + 4 * r as u32, 1.0) * CAP_K[r] * dt / dvm;
-        let c = craw.clamp(0.0, 1.06 * lim);
+        let c = craw.fclamp(0.0, 1.06 * lim);
         self.cap_dbg[3] = dvm;
         self.cap_dbg[4] = c;
         if self.ramp.n < 35 && !part {
@@ -785,7 +786,7 @@ impl Dmm {
         // slope looked steady, and an odd first sample after a range change
         // gave 3 "agreeing" first values 8 % high, emulator).
         let craw_i = cal(0x170 + 4 * r as u32, 1.0) * CAP_K[r] * dt / dv;
-        let cinst = craw_i.clamp(0.0, 1.06 * lim);
+        let cinst = craw_i.fclamp(0.0, 1.06 * lim);
         let row_new = core::mem::take(&mut self.cap_row_new);
         if !row_new {
             self.cap_inst[self.cap_inst_n as usize % 3] = cinst;
@@ -886,7 +887,7 @@ impl Dmm {
             // 60 mV of swing for 10.5 mV per poll).
             let e = self.cap_vext;
             let widen = self.cap_vext_n >= 2 && cap_class() == 0 && self.ramp.class < 3 && self.cap_dvh_n >= 3 && {
-                let span = e[0].max(e[2]) - e[1].min(e[3]);
+                let span = e[0].fmax(e[2]) - e[1].fmin(e[3]);
                 self.cap_dv_ref() >= CAP_WIDEN * span
             };
             self.cap_vext = [v_mv, v_mv, e[0], e[1]];
@@ -944,7 +945,7 @@ impl Dmm {
                     // Within CAP_RATIO_MAX: the device's two directions differ by ~1 %;
                     // a pair across a drift (an electrolytic's absorption, emulator:
                     // 5.31 then 4.36 mF for 4.7 mF) is not that.
-                    self.cap_ratio = [(p / d).clamp(1.0 - CAP_RATIO_MAX, 1.0 + CAP_RATIO_MAX), (p / u).clamp(1.0 - CAP_RATIO_MAX, 1.0 + CAP_RATIO_MAX)];
+                    self.cap_ratio = [(p / d).fclamp(1.0 - CAP_RATIO_MAX, 1.0 + CAP_RATIO_MAX), (p / u).fclamp(1.0 - CAP_RATIO_MAX, 1.0 + CAP_RATIO_MAX)];
                     if !self.cap_ratio_ok && self.ramp.first {
                         // The first value: the median of every poll of the
                         // two half ramps just finished (one up, one down),

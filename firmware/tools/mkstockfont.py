@@ -524,15 +524,18 @@ def main():
     out.append('];')
     out.append('')
 
-    # Address -> embedded FontData dispatch, so stockfont::Font can stay keyed
-    # by the original stock flash address (no call site changes).
-    out.append('/// Resolve a stock font-object address to its embedded data.')
-    out.append('pub fn font_data(addr: u32) -> Option<&\'static FontData> {')
-    out.append('    match addr {')
+    # stockfont::Font is a number; the sources name a font by its original
+    # stock flash address (`Font::stock`, resolved at compile time).
+    out.append("/// The stock address of each font object, by font number (`Font::stock`).")
+    out.append('pub const FONT_ADDRS: [u32; %d] = [' % len(fonts))
     for name, a, _ in fonts:
-        out.append('        0x%08X => Some(&%s_FD),' % (a, name))
-    out.append('        _ => None,')
-    out.append('    }')
+        out.append('    0x%08X, // %s' % (a, name))
+    out.append('];')
+    out.append('static FONTS: [&FontData; %d] = [%s];' % (len(fonts), ', '.join('&%s_FD' % name for name, _, _ in fonts)))
+    out.append('')
+    out.append('/// Font number -> its embedded data.')
+    out.append("pub fn font_data(n: u8) -> &'static FontData {")
+    out.append('    FONTS[n as usize]')
     out.append('}')
     out.append('')
 

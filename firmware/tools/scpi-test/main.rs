@@ -2,6 +2,8 @@
 //! modules scpi.rs refers to are stubs here; the vdisk DBG block is left out
 //! (no `vdisk` feature). run.sh builds and runs it.
 
+#[path = "../../src/num.rs"]
+mod num;
 #[path = "../../src/ident.rs"]
 mod ident;
 #[allow(dead_code)]

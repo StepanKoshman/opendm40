@@ -107,6 +107,7 @@ pub struct Result {
 }
 
 impl Result {
+    #[inline(never)] // size
     const fn new(status: Status) -> Self {
         Result {
             status,
@@ -155,6 +156,7 @@ pub(crate) const DIR_MAX_CL: usize = 16;
 impl Vol {
     /// Blocks of the directory this view addresses (the root or `dcl`).
     #[cfg_attr(target_os = "none", link_section = ".text.fat_rd")]
+    #[inline(never)] // size
     pub fn dblocks(&self) -> u32 {
         if self.dn == 0 { self.root_blocks } else { self.dn as u32 * self.spc }
     }

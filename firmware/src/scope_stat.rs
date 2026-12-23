@@ -11,6 +11,7 @@
 //! RAM: the windows in .sram_bss (2 KB: scope::CAP gave 1 K samples), the
 //! rest in the backup SRAM (.bkp_bss).
 
+use crate::num::F32Ops;
 use crate::scope_ui::Txt;
 
 /// Largest window.
@@ -129,8 +130,8 @@ pub fn push(k: usize, v: f32, fmt: &dyn Fn(&mut [u8; 24], f32) -> usize) {
     c.n = (c.n + 1).min(l);
     let (mut lo, mut hi, mut sum) = (f32::INFINITY, f32::NEG_INFINITY, 0.0f32);
     for &x in &w[..c.n as usize] {
-        lo = lo.min(x);
-        hi = hi.max(x);
+        lo = lo.fmin(x);
+        hi = hi.fmax(x);
         sum += x;
     }
     let mut b = [0u8; 24];

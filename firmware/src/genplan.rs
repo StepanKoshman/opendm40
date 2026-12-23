@@ -21,6 +21,8 @@
 //! jitter by one sample period, so a square always uses K = 1.
 #![allow(dead_code)]
 
+use crate::num::F32Ops;
+
 /// Timer kernel clock of TIM6 and TIM12 (APB1 x4, TIMPRE; clock.rs).
 pub const TIM_CLK_HZ: u32 = 200_000_000;
 /// Smallest TIM6 divisor: 10 MS/s, the stock's DAC update rate.
@@ -228,7 +230,7 @@ impl Settings {
         s.amp_v = if s.amp_v.is_finite() { s.amp_v.clamp(AMP_MIN, AMP_MAX) } else { AMP_MAX };
         s.duty = s.duty.min(10000);
         s.offset_v = match s.offset_v {
-            Some(o) if o.is_finite() => Some(o.clamp(s.amp_v / 2.0, V_FS - s.amp_v / 2.0)),
+            Some(o) if o.is_finite() => Some(o.fclamp(s.amp_v / 2.0, V_FS - s.amp_v / 2.0)),
             _ => None,
         };
         s.mod_hz = if s.mod_hz.is_finite() { s.mod_hz.clamp(MOD_F_MIN, MOD_F_MAX) } else { 100.0 };
@@ -239,6 +241,7 @@ impl Settings {
 
     /// The output is modulated: modulation on and the DAC path (a square
     /// above 50 kHz runs on the PWM timer, unmodulated).
+    #[inline(never)] // size
     pub fn modulated(&self) -> bool {
         self.modu != Mod::Off && !(self.wave == Wave::Square && target_hz(self.wave, self.freq_hz) > SQUARE_DAC_MAX)
     }
@@ -247,9 +250,9 @@ impl Settings {
     /// fits around that offset: the value being set is the one clamped.
     pub fn with_amp(self, v: f32) -> Settings {
         let mut s = self;
-        let mut v = if v.is_finite() { v.clamp(AMP_MIN, AMP_MAX) } else { s.amp_v };
+        let mut v = if v.is_finite() { v.fclamp(AMP_MIN, AMP_MAX) } else { s.amp_v };
         if let Some(o) = s.offset_v {
-            v = v.min(2.0 * o).min(2.0 * (V_FS - o)).max(AMP_MIN);
+            v = v.fmin(2.0 * o).fmin(2.0 * (V_FS - o)).fmax(AMP_MIN);
         }
         s.amp_v = v;
         s.normalised()
@@ -272,6 +275,7 @@ pub fn clamp_freq(f: u32) -> u32 {
 /// The frequency the output aims at for `wave` (before quantisation): the
 /// set value clamped to the wave's limit. Never 0 (UF-14 removed the stock's
 /// silent 0 Hz and its 1 kHz rounding between 1 and 50 kHz).
+#[inline(never)] // size
 pub fn target_hz(wave: Wave, f: u32) -> u32 {
     f.clamp(F_MIN, wave.max_hz())
 }
@@ -345,6 +349,7 @@ struct Cand {
 }
 
 impl Cand {
+    #[inline(never)] // size
     fn new(f: u32, psc: u16, arr: u16, len: u32, cycles: u32, path: Path) -> Cand {
         let t = Timing { path, psc, arr, len: len as u16, cycles: cycles as u16 };
         let den = t.div() * len as u64;
@@ -507,7 +512,7 @@ pub fn levels(s: &Settings) -> (f32, f32) {
         (None, _) => (0.0, s.amp_v * k),
         (Some(o), _) => ((o - s.amp_v / 2.0) * k, (o + s.amp_v / 2.0) * k),
     };
-    (lo.clamp(0.0, CODE_FS), hi.clamp(0.0, CODE_FS))
+    (lo.fclamp(0.0, CODE_FS), hi.fclamp(0.0, CODE_FS))
 }
 
 /// What the output actually does for a set of settings: the values the UI
@@ -537,6 +542,7 @@ pub struct Out {
 
 impl Out {
     /// Actual (quantised) output frequency, Hz.
+    #[inline(never)] // size
     pub fn hz(&self) -> f64 {
         self.timing.hz()
     }
@@ -582,8 +588,9 @@ fn square_high(len: u32, duty: u16) -> u32 {
 /// FM deviation the output uses for `s` at carrier `fc`: the set one, at
 /// most the carrier (no negative frequency) and the wave's limit less the
 /// carrier.
+#[inline(never)] // size
 pub fn fm_dev(s: &Settings, fc: f32) -> f32 {
-    s.fm_dev_hz.min(fc).min(s.wave.max_hz() as f32 - fc).max(0.0)
+    s.fm_dev_hz.fmin(fc).fmin(s.wave.max_hz() as f32 - fc).fmax(0.0)
 }
 
 /// Timing of a modulated output (`Settings::modulated`) and whether the
@@ -729,7 +736,7 @@ pub fn fill(table: &mut [u16], s: &Settings, t: &Timing) {
             }
             Wave::Ramp => ph,
         };
-        *w = (lo + span * shape + 0.5).clamp(0.0, CODE_FS) as u16;
+        *w = (lo + span * shape + 0.5).fclamp(0.0, CODE_FS) as u16;
     }
 }
 
@@ -757,7 +764,7 @@ fn fill_mod(table: &mut [u16], s: &Settings, t: &Timing) {
             _ => (k * x, (1.0 + m * sx) / (1.0 + m)),
         };
         let u = 0.5 + (sh.unit(ph) - 0.5) * env;
-        *w = (lo + (hi - lo) * u + 0.5).clamp(0.0, CODE_FS) as u16;
+        *w = (lo + (hi - lo) * u + 0.5).fclamp(0.0, CODE_FS) as u16;
     }
 }
 
@@ -836,8 +843,8 @@ impl Shape {
         let (mut lo, mut hi) = (f32::MAX, f32::MIN);
         let mut add = |u: f32| {
             let v = self.lo_v + (self.hi_v - self.lo_v) * u;
-            lo = lo.min(v);
-            hi = hi.max(v);
+            lo = lo.fmin(v);
+            hi = hi.fmax(v);
         };
         add(self.unit(a));
         add(self.unit(b));
@@ -919,6 +926,7 @@ fn floor(x: f32) -> f32 {
 
 /// The generator's position in time, ticks of the 200 MHz timer clock: a
 /// table of K periods takes `q` = M L ticks (PWM: q = D, K = 1).
+#[inline(never)] // size
 pub fn loop_ticks(t: &Timing) -> (u64, u32) {
     match t.path {
         Path::Pwm => (t.div(), 1),

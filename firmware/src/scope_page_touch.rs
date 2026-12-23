@@ -552,6 +552,7 @@ impl App {
 
     /// Release of the scope touch: tap = timebase step; a drag applies its
     /// settings once.
+    #[inline(never)] // size
     pub(super) fn sp_release(&mut self, now: u64) {
         let Some(t) = self.sp.touch.take() else { return };
         self.sp.guide_until = now + GUIDE_MS;
