@@ -20,6 +20,9 @@ foreign bytes stand out by many codes.
     phosphor (Persist DPO), on the scope page;
   * --mix N: N random steps (timebase, RUN / STOP / SINGle, recording, CH2,
     persistence) with every stopped record checked.
+Run it alone: with other work on the host the emulator's time jumps, the
+packing interrupt then sees itself lapped (DBG:HWTRIG:STAT? laps) and the
+record falls back to 65 520 samples.
 Exit status 0 = all passed.
 """
 import argparse
