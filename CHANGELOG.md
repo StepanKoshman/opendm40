@@ -80,10 +80,15 @@ section named after the tag as the release notes; how to cut a release:
   clear) are assembler with load / store multiple and the DSP instructions
   (`src/arm.rs`). In the emulator at 200 us/div: 99 frames per second
   instead of 73, the main loop twice as often.
-- **Longer scope record: 48 128 samples** instead of 44 032 up to 5 ms/div
-  and in Single; with Persist DPO / HOT 33 792, on the slow timebases
-  50 772. The memory comes from the stack's reserve, of which 20 KB were
-  never used.
+- **A stopped scope capture holds up to 106 000 samples** (owner; 44 032 in
+  0.4.31, 65 520 in the stock): 65 520 up to 50 µs/div, 103 000 at 100 µs/div,
+  106 000 from 200 µs to 10 ms/div. STOP, Single and `DIGitize` take the
+  memory of the CSV recording, CH2 and the data logger while those stand
+  idle, and from 25 MS/s down the samples are packed as they come. With CH2
+  on 86 000, with Persist DPO / HOT 83 000, while a recording runs 80 000;
+  one of those switched on later shortens a stopped capture around its
+  trigger point. Running frames: 48 128 samples as the stack's unused
+  reserve allows (44 032 before).
 - **18 KB of flash free again** (owner: more room), 13.6 KB of it in the
   fast half: a search by trial builds (`tools/size-search.py`) for functions
   the compiler copied into their callers at a loss, fonts by number instead

@@ -181,6 +181,9 @@ mod dlog;
 mod wordram;
 #[path = "../../src/csvlog.rs"]
 mod csvlog;
+#[path = "../../src/recmem.rs"]
+#[allow(dead_code)]
+mod recmem;
 #[path = "../../src/fastenc.rs"]
 #[allow(dead_code)]
 mod fastenc;
@@ -906,7 +909,7 @@ fn lock(imgp: &str, data: &str) -> bool {
 }
 
 fn recording(img: &mut Img, t: &mut dyn FnMut(&str, bool)) {
-    t("csvlog start", csvlog::start("DC V", "V", "AUTO", 1000));
+    t("csvlog start", csvlog::start("DC V", "V", "AUTO", 1000, recmem::Lent(())));
     let mut now = 1000;
     for _ in 0..50 {
         now += 200;

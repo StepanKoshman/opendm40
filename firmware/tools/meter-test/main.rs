@@ -32,6 +32,9 @@ mod meter;
 mod fastenc;
 #[path = "../../src/logger.rs"]
 mod logger;
+#[allow(dead_code)]
+#[path = "../../src/recmem.rs"]
+mod recmem;
 // logger.rs `start` / `dc_prepare` (the DC rows' AD2 row), dmm.rs acdcm.rs
 // (AC+DC method C): chip access only.
 mod ad2exp {
@@ -104,6 +107,26 @@ mod meas {
             for j in 0..20 {
                 assert!(a.v[j] == b.v[j] || a.v[j].is_nan() && b.v[j].is_nan(), "k {k} v[{j}] {} vs {}", a.v[j], b.v[j]);
             }
+        }
+    }
+
+    // The long record zoomed out: more than 65 535 samples, all but one of
+    // them one code (a 16-bit count per code): mean, RMS and the extremes.
+    #[test]
+    fn a_quiet_long_record_counts_right() {
+        for n in [65_535, 65_536, 100_000, 106_464, 200_001] {
+            let mut d = vec![600u16; n];
+            for k in [1, n / 400] {
+                let r = compute_codes(&d, 1e6, -2.0, 0.01, k);
+                assert!((r.v[19] - 4.0).abs() < 1e-4 && (r.v[11] - 4.0).abs() < 1e-4 && r.v[10] == 0.0, "{n} k {k}: mean {} rms {} Vpp {}", r.v[19], r.v[11], r.v[10]);
+            }
+            d[n / 2 | 1] = 900;
+            let r = compute_codes(&d, 1e6, -2.0, 0.01, 1);
+            assert!((r.v[12] - 7.0).abs() < 1e-4 && (r.v[19] - 4.0).abs() < 1e-3, "{n}: Vmax {} mean {}", r.v[12], r.v[19]);
+            // A square over the whole of it: mean, amplitude, frequency.
+            let d = square(n, 1e6, 100.0, 0.0);
+            let r = compute_codes(&d, 1e6, 0.0, 0.01, 1);
+            assert!((r.v[0] - 100.0).abs() < 0.1 && (r.v[16] - 6.0).abs() < 1e-4 && (r.v[1] - 50.0).abs() < 0.1, "{n}: {} {} {}", r.v[0], r.v[16], r.v[1]);
         }
     }
 

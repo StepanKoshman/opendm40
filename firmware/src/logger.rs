@@ -122,6 +122,7 @@ use crate::hy3131 as hy;
 use crate::mmio::r32;
 #[cfg_attr(not(feature = "ad2-isr"), allow(unused_imports))]
 use crate::trigsoft::{Stream, StreamCfg};
+#[cfg(not(target_os = "none"))]
 use core::cell::UnsafeCell;
 use core::sync::atomic::{
     AtomicU32,
@@ -138,6 +139,8 @@ const CYC_PER_US: u32 = crate::clock::HCLK_HZ / 1_000_000; // 200
 /// main stack and not inside `Logger` (the stream ISR writes it).
 pub const CAP: usize = 2048;
 const _: () = assert!(CAP.is_power_of_two());
+#[cfg(target_os = "none")]
+const _: () = assert!(core::mem::size_of::<[Rec; CAP]>() == crate::recmem::RING_B);
 
 /// Default AD1OSR code, applied at startup (main.rs). OSR 2048 chopped (R22 =
 /// 0x13, 25 ms, 40/s) is the stock's fastest setting; faster ones are opt-in
@@ -218,6 +221,8 @@ pub const GAP_BUCKETS: usize = 5;
 /// producer, `tail` the consumer; Release on `head` / Acquire on the other
 /// side order the record slots. All-zero = empty (`new`, `reset`).
 pub struct Ring {
+    /// The slots (the device's: `recmem::ring`, lent by the scope record).
+    #[cfg(not(target_os = "none"))]
     buf: UnsafeCell<[Rec; CAP]>,
     /// Records pushed this session (slot = head % CAP).
     head: AtomicU32,
@@ -270,6 +275,7 @@ const Z: AtomicU32 = AtomicU32::new(0);
 impl Ring {
     pub const fn new() -> Self {
         Ring {
+            #[cfg(not(target_os = "none"))]
             buf: UnsafeCell::new([Rec { ts_us: 0, raw: 0 }; CAP]),
             head: Z,
             tail: Z,
@@ -295,6 +301,15 @@ impl Ring {
             trg_first_at: Z,
             trg_first_gen: Z,
         }
+    }
+
+    /// The slots.
+    #[inline(always)]
+    fn recs(&self) -> *mut Rec {
+        #[cfg(target_os = "none")]
+        return crate::recmem::ring() as *mut Rec;
+        #[cfg(not(target_os = "none"))]
+        return self.buf.get() as *mut Rec;
     }
 
     /// New session (main loop, no producer running).
@@ -336,7 +351,7 @@ impl Ring {
         }
         // SAFETY: slot h is outside [tail, head): the consumer does not read
         // it until the Release store below publishes it.
-        unsafe { (self.buf.get() as *mut Rec).add(h as usize & (CAP - 1)).write_volatile(Rec { ts_us, raw }) };
+        unsafe { self.recs().add(h as usize & (CAP - 1)).write_volatile(Rec { ts_us, raw }) };
         self.head.store(h.wrapping_add(1), Release);
         true
     }
@@ -352,6 +367,20 @@ fn inc(a: &AtomicU32) {
 /// resets it; the slots' contents do not matter).
 #[cfg_attr(target_os = "none", link_section = ".dmabuf")]
 pub static RING: Ring = Ring::new();
+
+/// The slots' use: 0 free, 1 a session runs, 2 a host session ended (its
+/// records can still be read).
+static HELD: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
+
+/// The ring's memory is in use: a session runs or the host has not read all
+/// of its last one (the scope record then ends below it, recmem.rs).
+pub fn held() -> bool {
+    match HELD.load(Relaxed) {
+        0 => false,
+        1 => true,
+        _ => RING.len() > 0,
+    }
+}
 
 /// The producer side's clock and per-sample statistics: the main loop's in
 /// `Logger` (AD1, main-loop AD2), the stream ISR's own copy in `isr::PROD`
@@ -825,8 +854,8 @@ impl Logger {
     /// bus to the stream ISR. `mode`/`range` are the current DMM function
     /// (for the preamble); the caller must have selected a mode `mode_ok`
     /// for the source, written its full row (dmm.start) and powered the
-    /// analog side.
-    pub fn start(&mut self, mode: u8, range: i8) {
+    /// analog side. `lent`: the scope has left the ring's memory.
+    pub fn start(&mut self, mode: u8, range: i8, _lent: crate::recmem::Lent) {
         let keep = core::mem::take(&mut self.dc_keep) && (mode, range) == (self.mode, self.range);
         self.stop();
         let period_ns = self.plan(mode, range);
@@ -837,6 +866,7 @@ impl Logger {
         } else if on_isr {
             hy::stream::use_div(hy::DIV, false);
         }
+        HELD.store(1, Relaxed);
         self.ring().reset();
         self.drained = false;
         // The chip set-up is the last main-loop bus access of an ISR session.
@@ -886,16 +916,20 @@ impl Logger {
     /// A session for the DMM wave view (scope page, source DMM): AD2 at
     /// `hz` (a ladder rung) in the current AC row, the host's LOG:SOURce /
     /// LOG:SRATe untouched. Same chip set-up and ISR hand-off as `start`.
-    pub fn start_wave(&mut self, mode: u8, range: i8, hz: u32) {
+    pub fn start_wave(&mut self, mode: u8, range: i8, hz: u32, lent: crate::recmem::Lent) {
         self.stop();
         (self.saved_ad2, self.saved_hz) = (self.ad2, self.req_hz);
         self.ad2 = true;
         self.req_hz = hz;
-        self.start(mode, range);
+        self.start(mode, range, lent);
         self.wave = true;
     }
 
+    /// A session ended: whose it was.
     fn end_wave(&mut self) {
+        if HELD.load(Relaxed) == 1 {
+            HELD.store(if self.wave { 0 } else { 2 }, Relaxed);
+        }
         if self.wave {
             self.wave = false;
             (self.ad2, self.req_hz) = (self.saved_ad2, self.saved_hz);
@@ -1116,7 +1150,7 @@ impl Logger {
         let ring = self.ring();
         let t = ring.tail.load(Relaxed);
         let n = (ring.head.load(Acquire).wrapping_sub(t) as usize).min(out.len() / REC_BYTES);
-        let base = ring.buf.get() as *const Rec;
+        let base = ring.recs() as *const Rec;
         let mut last = 0u32;
         for i in 0..n {
             let k = t.wrapping_add(i as u32);
@@ -1149,7 +1183,7 @@ impl Logger {
         let ring = self.ring();
         let t = ring.tail.load(Relaxed);
         let n = (ring.head.load(Acquire).wrapping_sub(t) as usize).min(out.len());
-        let base = ring.buf.get() as *const Rec;
+        let base = ring.recs() as *const Rec;
         for (i, o) in out[..n].iter_mut().enumerate() {
             // SAFETY: as `drain`.
             let r = unsafe { base.add(t.wrapping_add(i as u32) as usize & (CAP - 1)).read_volatile() };
@@ -1215,7 +1249,7 @@ impl Logger {
     #[inline(always)]
     fn rec(&self, k: u32) -> Rec {
         // SAFETY: as `drain`.
-        unsafe { (self.ring().buf.get() as *const Rec).add(k as usize & (CAP - 1)).read_volatile() }
+        unsafe { self.ring().recs().add(k as usize & (CAP - 1)).read_volatile() }
     }
 
     /// The reply of LOG:DATA? in the current LOG:FORMat into `out` (the
@@ -1382,8 +1416,8 @@ impl Logger {
 /// The stream ISR (feature `ad2-isr`; AD2, and AD1 unchopped at 160 .. 640 S/s with
 /// R00..R02 / AD1F in place of R03..R05 / AD2F, CPU frames at /16, the
 /// timer at 20 ns << KSH per count; ../docs/history/decisions-2026-10-22.md #3,
-/// docs/dmm-input-scope-feasibility.md 10): TIMER6 (STM32 TIM7, IRQ 55, the
-/// only interrupt opendm40 ever enables), phase-locked to the HY3131's
+/// docs/dmm-input-scope-feasibility.md 10): TIMER6 (STM32 TIM7, IRQ 55,
+/// above the scope's one in priority), phase-locked to the HY3131's
 /// conversion grid by src/ad2pll.rs. Entry A, once per conversion period,
 /// half way between two conversion edges: R03..R05 blind (one 3-byte SPI2
 /// frame, the flag is not needed: the register holds the result for a whole
@@ -2546,7 +2580,7 @@ pub mod wave {
         let ring = &RING;
         let t = ring.tail.load(Relaxed);
         let n = ring.head.load(Acquire).wrapping_sub(t);
-        let base = ring.buf.get() as *const Rec;
+        let base = ring.recs() as *const Rec;
         for i in 0..n {
             // SAFETY: below the Acquire-loaded head (Logger::drain).
             let r = unsafe { base.add(t.wrapping_add(i) as usize & (CAP - 1)).read_volatile() };
@@ -2561,7 +2595,7 @@ pub mod wave {
         let ring = &RING;
         let t = ring.tail.load(Relaxed);
         let n = ring.head.load(Acquire).wrapping_sub(t);
-        let base = ring.buf.get() as *const Rec;
+        let base = ring.recs() as *const Rec;
         for i in 0..n {
             // SAFETY: below the Acquire-loaded head (Logger::drain).
             let r = unsafe { base.add(t.wrapping_add(i) as usize & (CAP - 1)).read_volatile() };

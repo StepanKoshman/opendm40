@@ -91,6 +91,24 @@ mod meter;
 mod scope_ch2;
 #[path = "../../src/scope.rs"]
 mod scope;
+#[allow(dead_code)]
+#[path = "../../src/recmem.rs"]
+mod recmem;
+#[allow(dead_code)]
+#[path = "../../src/packring.rs"]
+mod packring;
+// Who else has the scope record's memory (scope.rs `room`): nobody.
+mod csvlog {
+    pub fn fifo_used() -> bool {
+        false
+    }
+    pub fn cat_drop() {}
+}
+mod logger {
+    pub fn held() -> bool {
+        false
+    }
+}
 // DBG:MUX (scope.rs apply): none here.
 mod muxprobe {
     pub fn row(g: [u8; 4]) -> [u8; 4] {

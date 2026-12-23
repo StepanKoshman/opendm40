@@ -195,7 +195,7 @@ fn sum_sq(n: u32, s1: u64, s2: u64, v_0: f32, v_k: f32) -> f64 {
 /// the old f32 running sums to their rounding.
 ///
 /// Hi-res (`k` >= 2, owner 2026-11-20): the histogram holds the means of
-/// consecutive blocks of `k` samples (each counted k times), so Vmax / Vmin
+/// consecutive blocks of `k` samples, so Vmax / Vmin
 /// / Vpp / Vtop / Vbas / Vamp / Vrms are those of the averaged signal (the
 /// noise out, as a hi-res scope's) and the edge levels follow from them; the
 /// edges, Freq and the duty still look at every sample (their timing), and
@@ -213,6 +213,10 @@ pub fn compute_codes<S: Src + ?Sized>(d: &S, fs: f32, v_0: f32, v_k: f32, k: usi
     let (mut rlo, mut rhi) = (1023u16, 0u16);
     // The view in chunks (Src::read: a packed one 4 codes a step).
     let mut buf = [0u16; crate::pack10::CHUNK];
+    // A long record zoomed out: every 2nd (4th) sample, so that no count
+    // passes 65 535 (a quiet input is all one code); the extremes still
+    // see every sample.
+    let st = if k >= 2 { 1 } else { 1 << ((n > 65_535) as usize + (n > 131_070) as usize) };
     if k >= 2 {
         // Whole blocks of k only (n / k of them).
         let (mut s, mut kn) = (0u32, 0usize);
@@ -227,7 +231,7 @@ pub fn compute_codes<S: Src + ?Sized>(d: &S, fs: f32, v_0: f32, v_k: f32, k: usi
                 kn += 1;
                 if kn == k {
                     let c = ((s + k as u32 / 2) / k as u32) as usize;
-                    hist[c] = hist[c].saturating_add(k as u16);
+                    hist[c] = hist[c].saturating_add(1);
                     (s, kn) = (0, 0);
                 }
             }
@@ -237,9 +241,17 @@ pub fn compute_codes<S: Src + ?Sized>(d: &S, fs: f32, v_0: f32, v_k: f32, k: usi
         let mut i = 0;
         while i < n {
             let m = d.read(i, &mut buf);
-            for &c in &buf[..m] {
-                let c = c.min(1023) as usize;
+            let mut j = 0;
+            while j < m {
+                let c = buf[j % crate::pack10::CHUNK].min(1023) as usize;
                 hist[c] = hist[c].saturating_add(1);
+                j += st;
+            }
+            if st > 1 {
+                for &c in &buf[..m] {
+                    rlo = rlo.min(c.min(1023));
+                    rhi = rhi.max(c.min(1023));
+                }
             }
             i += m.max(1);
         }
@@ -258,12 +270,16 @@ pub fn compute_codes<S: Src + ?Sized>(d: &S, fs: f32, v_0: f32, v_k: f32, k: usi
             s2 += h as u64 * (c * c) as u64;
         }
     }
+    if st > 1 {
+        (lo, hi) = (rlo, rhi);
+    }
     let (vmax, vmin) = (volts(hi as f32), volts(lo as f32));
     r.v[12] = vmax;
     r.v[13] = vmin;
-    // The moments over what the histogram holds (Hi-res: whole blocks only;
+    // The moments over what the histogram holds (Hi-res: whole blocks, one
+    // count each;
     // the count must match s1 / s2, a large offset v_0 cancels in them).
-    let nh = if k >= 2 { n / k * k } else { n };
+    let nh = if k >= 2 { n / k } else { n.div_ceil(st) };
     r.v[19] = ((v_0 as f64 * nh as f64 + v_k as f64 * s1 as f64) / nh as f64) as f32;
     r.v[11] = sqrt((sum_sq(nh as u32, s1, s2, v_0, v_k) / nh as f64) as f32);
     let (rlo, rhi) = if k >= 2 { (rlo, rhi) } else { (lo, hi) };

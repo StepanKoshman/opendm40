@@ -131,7 +131,7 @@ cfree = END - syms['__image_end']
 print("  region C free    = %d bytes (.cold below 0x080A0000; link fails below 2.5 KiB)" % cfree)
 if cfree < 8192:
     open(sys.argv[3] + '/regionc.warn', 'w').write('%d\n' % cfree)
-print("  SRAM free        = %d bytes (above .sram_bss; >= 8 KiB)" % (0x20030000 - syms['__sram_bss_end']))
+print("  SRAM free        = %d bytes (above .sram_bss; the reserve is recmem.rs XTRA)" % (0x20030000 - syms['__sram_bss_end']))
 # The extra RAM areas (link-native.x: CPU-only buffers; the link fails when
 # one overflows): backup SRAM after the settings record up to its sequence
 # words, the USBHS FIFO RAM.
@@ -223,6 +223,17 @@ if 'ad2_stream_irq' in syms:
     hits = ['%s: 0x%08x' % (chain(f), w) for f in sorted(seen) for w in funcs[f][0] if any(a <= w < b for a, b in xr)]
     assert len(seen) > 1 and not hits, 'the AD2 stream ISR reaches the extra RAM areas: %s' % hits
     print("  AD2 stream ISR   = %d functions, no extra-RAM address" % len(seen))
+    # The scope's long-record interrupt (scope_fast.rs) too, and all of it in
+    # zero-wait flash: it has 26 us at 25 MS/s before the DMA laps it.
+    seen, todo = set(), [owner(syms['scope_dma_irq'] & ~1)]
+    while todo:
+        f = todo.pop()
+        if f is None or f in seen:
+            continue
+        seen.add(f)
+        todo += [owner(t) for t in funcs[f][1]]
+    far = [names[f] for f in seen if f >= 0x08080000]
+    assert not far, 'scope_dma_irq runs slow flash: %s' % far
 PY
 python3 ../stock/dm40fw.py info "$OUT"
 # The FS-loader mis-decodes a short last 128-byte block whose key position is

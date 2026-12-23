@@ -479,8 +479,8 @@ pub fn plan_bytes(dur_s: u32, hz: u32, ad2: bool) -> u32 {
 /// Start a session (main.rs, LOG:STATe ON with LOG:DEST DISK or the Record
 /// page): `bytes` = `plan_bytes` (the free space bounds it), `dur_s` = the
 /// recording length in device time (0 = until stopped / full). Err: why
-/// not (an SCPI error text).
-pub fn begin(bytes: u32, dur_s: u32) -> Result<(), &'static str> {
+/// not (an SCPI error text). `_lent`: the scope has left the FIFO.
+pub fn begin(bytes: u32, dur_s: u32, _lent: crate::recmem::Lent) -> Result<(), &'static str> {
     if active() {
         return Err("Settings conflict");
     }

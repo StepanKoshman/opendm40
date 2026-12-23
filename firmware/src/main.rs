@@ -32,9 +32,9 @@ mod ad2exp;
 mod ad2pll;
 
 /// The critical-section implementation: compiler fences only, no PRIMASK.
-/// The only interrupts are the hang timer (guard.rs: it never returns) and
-/// the AD2 stream ISR (decision #3), and that ISR touches nothing a `critical_section::with`
-/// protects (synopsys-usb-otg's endpoint buffers and register RMWs, the
+/// The interrupts are the hang timer (guard.rs: it never returns), the AD2
+/// stream ISR (decision #3) and the scope's long record (scope_fast.rs), and
+/// the two ISRs touch nothing a `critical_section::with` protects (synopsys-usb-otg's endpoint buffers and register RMWs, the
 /// only users): masking it there only delayed it (device b48048e: max_lat
 /// 4.7 us, every worst case inside Endpoint<Out>::read). Main-loop code
 /// shares state with the ISR through atomics only (logger.rs RING).
@@ -57,6 +57,8 @@ mod power;
 mod prof;
 mod pack10;
 mod cring;
+mod packring;
+mod recmem;
 mod scope;
 mod decode;
 mod host;
@@ -545,7 +547,7 @@ fn run(mut clk: Clock, app: &'static mut app::App) -> ! {
                 }
                 let (conflict, go) = fast_events(app, &mut clk, logger, ev, fa, fast_prev, now);
                 if go {
-                    logger.start(app.dmm.mode(), app.dmm.range());
+                    logger.start(app.dmm.mode(), app.dmm.range(), app.scope.vacate(recmem::Part::Ring));
                 }
                 if conflict {
                     for s in scpis.iter_mut() {
@@ -1408,7 +1410,7 @@ fn fast_req(app: &mut app::App, logger: &mut logger::Logger, r: app::FastReq, no
     match r {
         app::FastReq::Stop => fastlog::request_stop(),
         app::FastReq::Inrush => {
-            let ok = !logger.active() && fastlog::begin(app::App::inrush_save_bytes(), 0).is_ok();
+            let ok = !logger.active() && fastlog::begin(app::App::inrush_save_bytes(), 0, app.scope.vacate(recmem::Part::Fifo)).is_ok();
             app.inrush_save_begun(ok, now);
         }
         app::FastReq::Start(dur) => {
@@ -1423,7 +1425,7 @@ fn fast_req(app: &mut app::App, logger: &mut logger::Logger, r: app::FastReq, no
             logger.set_ad2(ad2);
             let hz = fast_next_hz(logger, ad2);
             let b = fastlog::plan_bytes(dur, hz, ad2);
-            if fastlog::begin(b, dur).is_err() {
+            if fastlog::begin(b, dur, app.scope.vacate(recmem::Part::Fifo)).is_err() {
                 app.fast_ended(now, fastlog::State::Error, None);
             } else {
                 fast_probe_if(ad2, hz);
@@ -1458,7 +1460,7 @@ fn log_on_check(app: &mut app::App, logger: &mut logger::Logger, disk: bool, dur
     if logger.active() || !logger::Logger::mode_ok(logger.ad2(), app.dmm.mode()) || matches!(app.dmm.func(), 16 | 17 | dmm::FUNC_V_AUTO | dmm::FUNC_A_AUTO) {
         return Some("Settings conflict");
     }
-    Some(match fastlog::begin(fastlog::plan_bytes(dur_s, hz, logger.ad2()), dur_s) {
+    Some(match fastlog::begin(fastlog::plan_bytes(dur_s, hz, logger.ad2()), dur_s, app.scope.vacate(recmem::Part::Fifo)) {
         Ok(()) => {
             fast_probe_if(logger.ad2(), hz);
             ""

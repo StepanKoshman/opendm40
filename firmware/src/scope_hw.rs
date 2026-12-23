@@ -41,6 +41,9 @@ impl Scope {
         if live {
             rg().wrap = tc || self.raw_wr() < wr0;
         }
+        if self.busy && rg().fast {
+            self.fast_end();
+        }
         self.hw.disarm();
         self.hw_mode = false;
         self.stream = false;
@@ -90,12 +93,13 @@ impl Scope {
         let head = if was_hw { HEAD_HW } else { 0 };
         let pk = rg().pk;
         let Some((wr, wrapped)) = self.pos(now) else { return true };
+        let fast = rg().fast;
         let (off, len) = if was_rolling || was_stream || was_hw {
             self.span(wrapped, wr)
-        } else if if pk { self.roll_written >= self.rec as u64 } else { ndtr == 0 } {
+        } else if if pk { self.roll_written >= self.rec as u64 } else if fast { wrapped || wr >= self.rec } else { ndtr == 0 } {
             // Shown: drawn now; else kept untriggered (`finish`).
             return self.finish(now).is_some();
-        } else if pk {
+        } else if pk || fast {
             self.span(wrapped, wr)
         } else {
             // Samples written so far, less the discarded front (DMA.pre).
@@ -125,16 +129,15 @@ impl Scope {
         let r = rg();
         if r.raw {
             r.raw = false;
-            if head > 0 && len > head {
-                // SAFETY: main loop, the DMA is stopped (raw ring of CAP).
-                let b = unsafe { &mut *core::ptr::addr_of_mut!(DMA.buf) };
-                let cap = ringn();
-                let v = b[(off + head) % cap] & 0x3FF;
-                for i in 0..head {
-                    b[(off + i) % cap] = v;
-                }
-            }
             pack10::pack_in_place(base(), ((off + len).min(ringn()) + 3) & !3);
+        }
+        if !r.pk && head > 0 && len > head {
+            let cap = self.cap();
+            let v = pack10::get(base(), (off + head) % cap);
+            for i in 0..head {
+                let b = (off + i) % cap * 10;
+                pack10::set_at(base(), b >> 3, (b & 7) as u32, v);
+            }
         }
         r.off = off;
         // The coded ring's views: cap 0 (pack10::Codes).
@@ -174,7 +177,14 @@ impl Scope {
 
     /// Size of the ring in flight (samples).
     pub(super) fn cap(&self) -> usize {
-        if rg().pk { pcap() } else { ringn() }
+        let r = rg();
+        if r.pk {
+            pcap()
+        } else if r.fast {
+            r.cap
+        } else {
+            ringn()
+        }
     }
 
     /// The ring's samples oldest first, (first slot, count), from the next
@@ -197,7 +207,8 @@ impl Scope {
         // ms * S/s in u32 (fs <= PK_FS): samples in the gap, x 1000.
         let lost = (now.saturating_sub(r.t).min(100_000) as u32) * self.sample_rate() + 64_000 >= STG as u32 * 1000;
         r.t = now;
-        let stg = unsafe { &(&*core::ptr::addr_of!(DMA.buf))[stg0()..stg0() + STG] };
+        // SAFETY: the staging ring at the top of the memory (`start`).
+        let stg = unsafe { core::slice::from_raw_parts(recmem::at(stg0()), STG) };
         let (mut rd, mut n) = (r.rd, self.roll_written);
         // Roll: the columns' min / max as the samples come (as wave_drain;
         // roll_poll draws them without reading the ring).
@@ -245,6 +256,10 @@ impl Scope {
             // The written count; "wrapped": the oldest samples are gone.
             return self.pk_drain(now).then(|| (self.roll_written as usize, crate::cring::first() != 0));
         }
+        if rg().fast {
+            let cap = self.cap() as u64;
+            return self.fast_n().map(|n| ((n % cap) as usize, n >= cap));
+        }
         // HISR TCIF4 while it runs: the ring has wrapped at least once;
         // stopped: as `halt` saw it.
         let wr = self.raw_wr();
@@ -268,25 +283,24 @@ impl Scope {
         let (_, psc, arr, ccr4) = *HW.iter().find(|h| h.0 == fs).unwrap_or(&HW[0]);
         // Slow rates: the DMA fills the staging ring, the polls pack it.
         let pk = fs <= PK_FS;
-        // The phosphor's tail of BUF: taken / given back here only. (The
-        // check here: dpo_claim is region C, and a record may start while the
-        // DMM streams CH2.)
-        let on = self.dpo_eff();
-        if on != self.dpo_mem() {
-            self.dpo_claim(on);
-        }
+        // The memory of this record (recmem.rs): a STOP's capture, Single
+        // and DIGitize take all that is free, from FAST_FS down packed while
+        // it comes (scope_fast.rs).
+        let long = self.one_shot || self.s.mode == TrigMode::Single;
+        let fast = self.take_mem(pk, long, fs);
         SHORT_RING.store(0, core::sync::atomic::Ordering::Relaxed);
-        *rg() = Ring { pk, raw: !pk, rd: 0, t: 0, off: 0, cap: 0, wrap: false };
+        *rg() = Ring { pk, raw: !pk && !fast, fast, rd: 0, t: 0, off: 0, cap: if fast { scope_fast::size(capn(), fs).1 } else { 0 }, wrap: false };
         if pk {
             // Coded blocks for the long captures only (Single / DIGitize,
             // roll): the running frames' records fit the packed ring, and
             // its plain views cost no decoding (cring.rs).
+            crate::cring::fit(rbn() as u32);
             crate::cring::reset(self.long_rec());
         }
         // Linear: Single / DIGitize take the record rec_split waits for.
         let (p, q) = self.rec_split();
         self.rec = lin_len(fs).max(p + q);
-        let buf = unsafe { core::ptr::addr_of!(DMA.buf) } as u32 + if pk { 2 * stg0() as u32 } else { 0 };
+        let buf = recmem::at(if pk { stg0() } else { 0 }) as u32;
         let k_lin = crate::dlog::scope_stale_head(fs);
         unsafe {
             w32(LIFCR, 0x3D << 22);
@@ -350,7 +364,7 @@ impl Scope {
             if hw && !pk && !self.long_rec() && !self.one_shot && !self.stop_req && !self.dpo_eff() {
                 let n = self.screen + WIN + 64;
                 let r = (n + 1024 + 3) & !3;
-                if r < capn() {
+                if r < capn() && !fast {
                     SHORT_RING.store(r, core::sync::atomic::Ordering::Relaxed);
                     self.rec = n;
                 }
@@ -360,14 +374,24 @@ impl Scope {
             // the record's sample 0 is TIM1 period k_lin. The rings (and the
             // staging ring at <= PK_FS, sample 0 read >= 40 us after the
             // start) keep every sample.
+            // (Packed on the way: dropped by `finish`.)
             let ring = pk || self.rolling || hw || stream;
-            self.lin_pre = if ring { 0 } else { k_lin };
-            let (len, circ) = if pk {
-                (STG as u32, 1 << 8)
+            self.lin_pre = if ring || fast { 0 } else { k_lin };
+            let (buf, len, circ) = if pk {
+                (buf, STG as u32, 1 << 8)
+            } else if fast {
+                if !ring {
+                    self.rec = self.rec / packring::BLK * packring::BLK;
+                }
+                // Half / full interrupts.
+                let (a, n) = self.fast_arm(fs, if ring { u64::MAX } else { self.rec as u64 });
+                (a, n, 1 << 8 | 1 << 4 | 1 << 3)
             } else if ring {
-                (ringn() as u32, 1 << 8)
+                (buf, ringn() as u32, 1 << 8)
             } else {
-                ((self.rec + self.lin_pre) as u32, 0)
+                // (The DMA counts to 65 535.)
+                self.rec = self.rec.min(65_532 - PRE);
+                (buf, (self.rec + self.lin_pre) as u32, 0)
             };
             w32(S4 + 0x0C, buf - 2 * self.lin_pre as u32);
             self.roll_written = 0;
@@ -393,6 +417,9 @@ impl Scope {
             let g = if gen && !self.wave { crate::gen::now() } else { None };
             w32(TIM1, 1);
             let d_en = r32(DWT_CYCCNT);
+            if fast {
+                self.fast_go();
+            }
             self.t_step = ((psc + 1) * (arr + 1)) as f32;
             let c0 = ccr4 + self.lin_pre as u32 * (arr + 1);
             self.t_s0 = (!hw).then(|| d_en.wrapping_add(c0 * (psc + 1)));
@@ -411,7 +438,7 @@ impl Scope {
 
     /// Samples before / after the trigger point an acquisition waits for:
     /// the screen's (hw_split), or in Single / DIGitize the record's, split
-    /// at the trigger position: the whole raw ring above PK_FS; from
+    /// at the trigger position: the whole ring above PK_FS; from
     /// 100 ms/div (packed / coded ring) `lin_len` (26 624 samples), at least
     /// the screen, so a Single takes as long as a running frame (1.1 s at
     /// 100 ms/div), as before the record grew.
@@ -429,12 +456,14 @@ impl Scope {
         let top = if ring { (crate::cring::NB - 2) * crate::cring::BLK as usize } else { self.cap() - 64 - WIN };
         // A STOP's capture (stop_req): the screen + 0.5 s (its deadline
         // gives 0.5 s more to the trigger: poll_frame).
+        // Single / DIGitize at 50 ms/div: the stock's length (1.3 s; the
+        // whole ring would take 2).
         let lim = if self.stop_req {
             self.screen + fs / 2
         } else if fs <= PK_FS as usize {
             lin_len(fs as u32)
         } else {
-            usize::MAX
+            fs.max(65_520)
         };
         let n = top.min(lim).max(self.screen);
         let p = n * self.s.hpos.clamp(0, COLS as i32) as usize / COLS;
@@ -494,7 +523,7 @@ impl Scope {
             return (off, len);
         }
         let n = (hwtrig::pre_for(self.rec_split().0, WIN) + self.hw_post()).min(len);
-        let off = if rg().pk { off + (len - n) } else { (off + (len - n)) % ringn() };
+        let off = if rg().pk { off + (len - n) } else { (off + (len - n)) % self.cap() };
         (off, n)
     }
 

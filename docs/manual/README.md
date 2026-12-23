@@ -387,7 +387,7 @@ lightning from 100 V). opendm40 adds:
 | Cursors | Through the Measure tab | One tap on **CUR** |
 | FFT readouts | No scale | [Scale, centre frequency and peak readout](#fft) |
 | FFT windows | — | Also Flat-top |
-| Capture length | 65 520 samples | From 100 ms/div 65 520 or more, up to 262 144 (what the signal allows); 48 128 faster |
+| Capture length | 65 520 samples | About [106 000](#stop-zoom-and-pan) up to 10 ms/div (65 520 up to 50 µs/div); from 100 ms/div 65 520 or more, up to 262 144 (what the signal allows) |
 | Serial decoding | — | [UART and DALI](#protocol-decoder) under the trace |
 
 ![The touchable top bar](img/new-scope-topbar.png)
@@ -459,8 +459,6 @@ lightning from 100 V). opendm40 adds:
 #### What the stock firmware has and opendm40 does not
 
 - Chinese menus: opendm40 is English only.
-- The 65 520-sample scope capture at timebases faster than 100 ms/div
-  (opendm40: 48 128 there).
 
 ## Multimeter
 
@@ -1717,11 +1715,22 @@ trace; tap the title again while its popup is open to turn it off.
 Press **RUN** (or tap the run state) to stop. The scope takes one more
 capture (the trigger point at the trigger position, as **Single**; up to
 the screen's time + 1 s), then stops; press again to stop at once. The
-capture stays in memory (from 100 ms/div a roll capture: at least 65 520
-samples, up to 262 144 for a smooth signal). A triggered capture while
-running holds 48 128 samples up to 5 ms/div and 26 624 from 10 ms/div (one
-triggered in software, with CH2 on or the generator as the source, can be
-shorter); a **Single** capture 48 128, from 100 ms/div 26 624:
+capture stays in memory. This and a **Single** capture take all the memory
+that is free, up to 10 ms/div:
+
+| Samples in a stopped capture | up to 50 µs/div (50 MS/s) | 100 µs/div .. 10 ms/div |
+|---|---|---|
+| Nothing else uses the memory | 65 520 | 103 000 .. 106 000 |
+| With CH2 on | 56 000 | 86 000 |
+| With **Persist** DPO / HOT | 54 000 | 83 000 |
+| While a CSV recording runs | 52 000 | 80 000 |
+| With CH2 and **Persist** DPO / HOT | 42 000 | 63 000 |
+
+At 20 and 50 ms/div it is the screen and 0.5 s more (87 500 and 50 000), a
+**Single** one 106 000 and 65 520; from 100 ms/div a **Single** capture holds
+26 624, a roll capture at least 65 520, up to 262 144 for a smooth signal.
+CH2 or a recording switched on later shortens the stopped capture to what is
+left, around the trigger point. In a stopped capture you can:
 
 - change the timebase to zoom in or out of the stored capture (zoom in stops
   at **Max zoom**, 16 samples across the screen);
@@ -1775,10 +1784,9 @@ gone fades: **0.1s**, **0.2s**, **0.3s**, **1s** (default), **3s**, **10s** or *
 On the fast timebases every
 triggered screen of a record is added, not only the shown one, so a rare
 event appears at once. A drag, a pinch, a settings change, roll and STOP
-show the plain trace and start the count over. While DPO / HOT is on the
-scope record is 14 K samples shorter (33 K; 50 772 on the slow timebases):
-the counts use the end of its memory. Roll and the other Persist settings
-have the whole record.
+show the plain trace and start the count over. While DPO / HOT is on a
+[stopped capture](#stop-zoom-and-pan) is shorter: the counts use a part of
+its memory. Roll and the other Persist settings have the whole of it.
 
 **GEN** (**Trace**; or a tap on the **GEN** title) draws the generator's output
 in cyan (**Color** beside it, a tap: the next one) under CH1, on CH1's position and its own V/div (the **GEN** block's

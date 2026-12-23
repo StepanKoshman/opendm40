@@ -108,7 +108,8 @@ def parse(lines):
 
 # Interrupt handlers (vector table symbols) whose stack adds to the main
 # path when present in the image.
-ISRS = ['ad2_stream_irq']
+# Each at its own priority: they nest, all of them count.
+ISRS = ['ad2_stream_irq', 'scope_dma_irq']
 EXC_FRAME = 26 * 4 + 4
 
 # Known indirect calls, (caller regex, callee regex): every function matching
@@ -170,10 +171,9 @@ def main():
             d, ip = depth(isr)
             isr_paths.append((isr, d, ip))
     if isr_paths:
-        isr, d, ip = max(isr_paths, key=lambda t: t[1])
         worst_main = worst
-        worst = worst_main + d + EXC_FRAME
-        isr_txt = ' (main %d + ISR %s %d + exception frame %d)' % (worst_main, isr, d, EXC_FRAME)
+        worst = worst_main + sum(d + EXC_FRAME for _, d, _ in isr_paths)
+        isr_txt = ' (main %d%s, each + exception frame %d)' % (worst_main, ''.join(' + ISR %s %d' % (i, d) for i, d, _ in isr_paths), EXC_FRAME)
     syms = {}
     nm = subprocess.run([tool('llvm-nm'), a.elf], capture_output=True, text=True).stdout
     for line in nm.split('\n'):

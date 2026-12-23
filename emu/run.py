@@ -243,11 +243,25 @@ def set_model(flash, letter):
     struct.pack_into('<HH', flash, CAL_REC, c, c ^ 0xffff)
 
 
-def compose_flash(mode, app, out_path, base=DUMP, zero_marker=False, model=None):
+def set_trig_map(flash):
+    """The comparator trigger's map (record + 0x148: per edge the codes at DAC
+    1780 / 2401, firmware/src/hwtrig.rs) at the values the emulator's
+    comparator has, when the record holds none (the blank flash: without a
+    map the firmware uses the software trigger)."""
+    for e in (0, 8):
+        if not 0 < struct.unpack_from('<f', flash, CAL_REC + 0x148 + e)[0] < 1024:
+            struct.pack_into('<ff', flash, CAL_REC + 0x148 + e, 300.0, 780.0)
+    struct.pack_into('<I', flash, CAL_REC + 4, 1)
+    set_model(flash, MODELS[min(flash[MODEL_OFF], 2)] if flash[MODEL_OFF] != 0xff else 'A')
+
+
+def compose_flash(mode, app, out_path, base=DUMP, zero_marker=False, model=None, trig_map=False):
     flash = bytearray(read(base))
     assert len(flash) == 0x100000, 'flash dump must be 1 MiB'
     if model:
         set_model(flash, model)
+    if trig_map:
+        set_trig_map(flash)
     if app == 'dump':
         pass
     else:
@@ -371,6 +385,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('mode', choices=['stock', 'fwrs', 'chain'])
     ap.add_argument('--flash', help='use this 1 MiB flash image as-is (no composition)')
+    ap.add_argument('--trig-map', action='store_true',
+                    help='a comparator trigger map in the calibration record when it has none (blank flash)')
     ap.add_argument('--base', default=DUMP, help='1 MiB flash dump to compose from')
     ap.add_argument('--app', help='application: .dec.bin / packed dm40*.bin / body / ELF, or "dump"')
     ap.add_argument('--rev', default='HEAD', help='fwrs: build opendm40 from this commit of the main repo (default HEAD)')
@@ -471,7 +487,7 @@ def main(argv=None):
         else:
             app = app_from_file(STOCK_DEC)
         flash = compose_flash(a.mode, app, os.path.join(OUT, 'flash-%s.bin' % (a.name or a.mode)), a.base,
-                              a.zero_marker, a.model)
+                              a.zero_marker, a.model, a.trig_map)
     print('flash image:', rel(flash), '(model DM40%s)' % flash_model(read(flash)))
 
     # ---- SPI disk ----

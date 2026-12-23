@@ -706,7 +706,9 @@ pub fn keepalive_left(deadline: u64, now: u64) -> u32 {
 ///                           flip00,flip01,flip10,flip11,map0lo,map0hi,map1lo,
 ///                           map1hi,hyst,slope,code0,code1 or the error name
 ///   DBG:HWTRIG:STAT?        hits,misses,delta_last,delta_min,delta_max,mean
-///                           (samples, refined crossing - hardware estimate)
+///                           (samples, refined crossing - hardware estimate),
+///                           laps,worst (scope_fast.rs: long records the DMA
+///                           lapped, the packing's worst use of its time, %)
 ///   DBG:HWTRIG:STAT:RESET   clear the statistics
 ///   DBG:LCD? x,y,w,h,n      n raw GRAM words after RAMRD (#4 block)
 ///   DBG:TE?                 panel TE probe (lcd.rs te_probe, ~0.3 s)

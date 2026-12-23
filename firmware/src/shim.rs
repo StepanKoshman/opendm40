@@ -14,9 +14,10 @@
 //! Exceptions all go to `default_handler`: src/fault.rs writes the fault
 //! record to the backup SRAM and resets, and the shim boots opendm40 again
 //! (the FWDGT, started by the shim, still covers a hang). The table runs
-//! to IRQ 55 (TIMER6 = STM32 TIM7), the AD2 stream ISR of the `ad2-isr`
-//! feature (../docs/history/decisions-2026-10-22.md #3); IRQ 30 is the hang
-//! timer (src/guard.rs, which clears PRIMASK).
+//! to IRQ 60: IRQ 55 (TIMER6 = STM32 TIM7) is the AD2 stream ISR of the
+//! `ad2-isr` feature (../docs/history/decisions-2026-10-22.md #3), IRQ 60
+//! the scope's long record (src/scope_fast.rs), IRQ 30 the hang timer
+//! (src/guard.rs, which clears PRIMASK).
 
 use core::arch::global_asm;
 
@@ -77,11 +78,18 @@ __VECTORS:
     .word default_handler
     .endr
     /* IRQ 55, TIMER6 (STM32 TIM7): the AD2 stream ISR (logger.rs `isr`,
-       feature ad2-isr, the only interrupt opendm40 takes); without the
+       feature ad2-isr); without the
        feature default_handler, never enabled either. */
     .word "#,
     irq55!(),
     r#"
+    .word default_handler      /* 56 .. 59 */
+    .word default_handler
+    .word default_handler
+    .word default_handler
+    /* IRQ 60, DMA1 channel 4 (STM32 DMA2 stream 4): the scope's long record
+       (scope_fast.rs), only while one is captured. */
+    .word scope_dma_irq
 
     .section .shim, "ax", %progbits
     .thumb_func

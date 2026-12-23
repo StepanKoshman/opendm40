@@ -5,7 +5,8 @@ wait, STOP, wait for TRIG:STAT? STOP, read the whole record (WAV:POIN MAX,
 WORD) and check it:
 
   * length: the STOP's capture (scope.rs `rec_split`, `stop_req`): the
-    screen + 0.5 s, at most 43 168 .. 44 032 samples (37 500 at 100 ms/div,
+    screen + 0.5 s, at most 79 300 .. 106 496 samples (what records or CH2
+    leaves free; 65 520 at 50 MS/s; 37 500 at 100 ms/div,
     untriggered up to ~50 000); STOP done within the screen's time + 1 s;
   * the trigger point (WAV:PRE? x origin) inside the record, on the level
     (the generator's offset: the sine's mid code) and rising;
@@ -71,10 +72,11 @@ class Dev:
 
 def expected(fs):
     # The STOP's capture (scope.rs rec_split, stop_req): the screen (25 000
-    # samples) + 0.5 s, at most the raw ring less the margins (43 168);
+    # samples) + 0.5 s, at most the ring less the margins (79 300 while a
+    # recording runs);
     # at the deadline (untriggered) what is in, up to the ring.
-    lo = min(43168, 25000 + int(fs) // 2 - 500)
-    return (lo, 65520 if fs <= 25000 else 44032)
+    lo = min(64600 if fs > 25e6 else 79300, 25000 + int(fs) // 2 - 500)
+    return (lo, 65520 if fs <= 25000 or fs > 25e6 else 106496)
 
 
 def check_record(y, pre, fs):

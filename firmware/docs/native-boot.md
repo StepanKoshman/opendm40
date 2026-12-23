@@ -635,7 +635,10 @@ Candidates left (measured or estimated, not done):
 - region B (`.text`, hot) fits below `0x08080000` and leaves >= 8 KiB free
   (`build.sh` ends with a warning banner on stderr below 16 KiB);
 - TCM stack (64 KiB - .data/.bss) >= 42 KiB;
-- SRAM >= 8 KiB free above `.sram_bss`.
+- SRAM >= 512 bytes free above `.sram_bss`; the 8 KiB reserve for new
+  buffers is part of the scope record's memory since 2026-12-23
+  ([ram-budget.md](ram-budget.md#the-scope-record-raw-ring-and-coded-ring),
+  `recmem::XTRA`).
 
 `build.sh` also requires >= 20 KiB between the TCM stack and the static
 worst call path (`tools/stack-depth/stackdepth.py --check 20480`, incl. the

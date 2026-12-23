@@ -583,7 +583,7 @@ pub fn log(
                     // Guarantee the full row is applied before the
                     // logger overrides R22 (AD1OSR) / R26 (AD2).
                     app.dmm.start(clk);
-                    logger.start(m, app.dmm.range());
+                    logger.start(m, app.dmm.range(), app.scope.vacate(crate::recmem::Part::Ring));
                 } else {
                     scpi.set_err("Settings conflict");
                 }

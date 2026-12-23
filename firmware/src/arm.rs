@@ -298,6 +298,66 @@ arm_pack10:
     bne   1b
     pop   {{r4, r5}}
     bx    lr
+
+    /* void arm_pack16(const u16 *src, u8 *dst, u32 blocks): 16 raw u16 (low 10
+       bits) at src + 32 b to 20 bytes at dst + 20 b (word-aligned both);
+       blocks > 0. 2.9 cycles a code: the long scope record at 25 MS/s is
+       packed while it is captured (packring.rs). Each word of 2 raw codes
+       becomes their 20 bits, 8 of those 5 words. Single loads and stores
+       (as fast here as ldm / stm): a multiple one holds its SRAM bank for
+       the whole burst, and the DMA that latches the ADC at 50 MHz would
+       come late: a sample 20..40 ns off its time. */
+    .section .text.arm_pack16, "ax", %progbits
+    .balign 8
+    .thumb_func
+    .global arm_pack16
+arm_pack16:
+    push  {{r4-r11, lr}}
+1:  ldr   r3, [r0]
+    ldr   r4, [r0, #4]
+    ldr   r5, [r0, #8]
+    ldr   r6, [r0, #12]
+    ldr   r7, [r0, #16]
+    ldr   r8, [r0, #20]
+    ldr   r9, [r0, #24]
+    ldr   r10, [r0, #28]
+    adds  r0, #32
+    ubfx  r11, r3, #16, #10
+    bfi   r3, r11, #10, #22
+    ubfx  r11, r4, #16, #10
+    bfi   r4, r11, #10, #22
+    ubfx  r11, r5, #16, #10
+    bfi   r5, r11, #10, #22
+    ubfx  r11, r6, #16, #10
+    bfi   r6, r11, #10, #22
+    ubfx  r11, r7, #16, #10
+    bfi   r7, r11, #10, #22
+    ubfx  r11, r8, #16, #10
+    bfi   r8, r11, #10, #22
+    ubfx  r11, r9, #16, #10
+    bfi   r9, r11, #10, #22
+    ubfx  r11, r10, #16, #10
+    bfi   r10, r11, #10, #22
+    orr   r3, r3, r4, lsl #20
+    lsr   r4, r4, #12
+    orr   r4, r4, r5, lsl #8
+    orr   r4, r4, r6, lsl #28
+    lsr   r5, r6, #4
+    orr   r5, r5, r7, lsl #16
+    lsr   r6, r7, #16
+    orr   r6, r6, r8, lsl #4
+    orr   r6, r6, r9, lsl #24
+    lsr   r7, r9, #8
+    orr   r7, r7, r10, lsl #12
+    str   r3, [r1]
+    str   r4, [r1, #4]
+    str   r5, [r1, #8]
+    str   r6, [r1, #12]
+    str   r7, [r1, #16]
+    adds  r1, #20
+    subs  r2, r2, #1
+    bne   1b
+    pop   {{r4-r11, pc}}
 "#
 );
 
@@ -307,6 +367,7 @@ extern "C" {
     fn arm_scan10(p: *const u8, groups: u32, out: *mut u32);
     fn arm_unpack10(p: *const u8, groups: u32, out: *mut u16);
     fn arm_pack10(p: *mut u8, groups: u32);
+    fn arm_pack16(src: *const u16, dst: *mut u8, blocks: u32);
 }
 
 /// `n` words at `a` and `b` are equal (any alignment).
@@ -385,6 +446,28 @@ pub unsafe fn pack10(p: *mut u8, groups: usize) {
         let lo = (a & 0x3FF) | ((a >> 16) & 0x3FF) << 10 | (b & 0x3FF) << 20 | (b >> 16) << 30;
         p.add(5 * g).cast::<u32>().write_unaligned(lo);
         p.add(5 * g + 4).write((b >> 18) as u8);
+    }
+}
+
+/// 16 x `blocks` raw codes (u16, the low 10 bits) at `src` packed to 20 x
+/// `blocks` bytes at `dst`.
+///
+/// # Safety
+/// Both runs are the caller's, word-aligned, and do not overlap.
+#[inline(always)]
+pub unsafe fn pack16(src: *const u16, dst: *mut u8, blocks: usize) {
+    if blocks == 0 {
+        return;
+    }
+    #[cfg(target_os = "none")]
+    arm_pack16(src, dst, blocks as u32);
+    #[cfg(not(target_os = "none"))]
+    for g in 0..4 * blocks {
+        let c = |i: usize| (src.add(4 * g + i).read() & 0x3FF) as u64;
+        let w = c(0) | c(1) << 10 | c(2) << 20 | c(3) << 30;
+        for k in 0..5 {
+            dst.add(5 * g + k).write((w >> (8 * k)) as u8);
+        }
     }
 }
 

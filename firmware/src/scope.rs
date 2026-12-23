@@ -17,11 +17,14 @@ use crate::num::F32Ops;
 use crate::hwtrig::{self, HwTrig, Status};
 use crate::mmio::{modify32, r32, w32};
 use crate::pack10::{self, Codes};
+use crate::packring;
 
 #[path = "scope_level.rs"]
 mod scope_level;
 #[path = "scope_hw.rs"]
 mod scope_hw;
+#[path = "scope_fast.rs"]
+pub mod scope_fast;
 #[path = "scope_stream.rs"]
 mod scope_stream;
 #[path = "scope_wave.rs"]
@@ -67,35 +70,34 @@ const WIN: usize = 800;
 const STREAM_FS: u32 = 1_250_000;
 /// Longest busy-wait inside a poll for the post-trigger samples (us).
 const STREAM_SPIN_US: u64 = 1000;
-/// Record buffer in SRAM0 (94 KB, the SRAM budget: docs/native-boot.md
-/// "Memory budget"), as CAP u16: the raw ring of the fast acquisitions
-/// (fs > PK_FS), packed in place (pack10.rs) when it stops. Slow ones
-/// (fs <= PK_FS) and the wave view keep a packed ring of PCAP samples in
-/// its first RB bytes, filled each poll from a DMA staging ring of STG
-/// raw samples at its top (`pk_drain`). Every stored record is packed.
-/// The largest 1 K step that leaves the 8 KiB SRAM floor. Debug builds with
-/// RAM-hungry features (dbg-touch 1.9 KB, acdc-trace 1.8 KB, acdc-meth
-/// 0.5 KB) give up 1 K samples each to stay above it. 47 K since
-/// 2026-12-23 (41 K before): the page's column cache, the statistics, REF
-/// and the decoder's notes moved into the TCM's unused stack reserve.
-pub const CAP: usize = (47
-    - cfg!(feature = "dbg-touch") as usize
-    - cfg!(feature = "acdc-trace") as usize
-    - cfg!(feature = "acdc-meth") as usize)
-    * 1024;
+/// The record's memory (recmem.rs), in raw samples: CAP of its own, and
+/// for a long capture (STOP, Single, DIGitize) and the phosphor's cells the
+/// buffers above it that nothing uses at the time (`room`, up to
+/// recmem::ALL). As the raw ring of the fast acquisitions (fs > PK_FS),
+/// packed in place (pack10.rs) when it stops; the long ones from 25 MS/s
+/// down are packed while they come (scope_fast.rs). Slow ones (fs <= PK_FS)
+/// and the wave view keep a packed ring of PCAP samples in its first RB
+/// bytes, filled each poll from a DMA staging ring of STG raw samples at its
+/// top (`pk_drain`). Every stored record is packed.
+pub use crate::recmem::CAP;
+use crate::recmem::{self, Part, PRE};
 /// The digital phosphor's counts (scope_dpo.rs, 27 230 B, 8-bit since
-/// 0.4.25) live in the last DPO_K samples of BUF, but only while the
-/// phosphor is shown (`dpo_eff`): the rings are then that much shorter
-/// (33 K raw, 50 772 packed). Roll,
+/// 0.4.25) take DPO_K samples just below the lowest part of the memory in
+/// use (`room`), but only while the phosphor is shown (`dpo_eff`): with
+/// nothing recording and CH2 off that is above CAP, and a STOP keeps
+/// 83 000 samples. Its running frames have RUN_K samples as before. Roll,
 /// the wave view, the decoder's log and Persist other than DPO / HOT have
 /// the whole record (owner 2026-11-12). The claim changes in `start` only,
-/// where the record before is given up anyway.
+/// where the record before is given up anyway (and in `vacate`).
 pub const DPO_K: usize = 14 * 1024 * cfg!(feature = "dpo") as usize;
-/// The tail is the phosphor's now / wanted by the page (Persist DPO / HOT).
-static DPO_MEM: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+const RUN_K: usize = CAP - DPO_K;
+/// The cells' first slot (0: none) / wanted by the page (Persist DPO / HOT).
+static DPO_AT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 static DPO_WANT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
 /// Counts each claim (the phosphor zeroes its counts on a new one).
 static DPO_GEN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+/// The end of the rings in flight / of the stored record's (samples).
+static TOP: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(CAP);
 /// A running comparator record's raw ring (samples; 0: the whole BUF,
 /// `capn`): only the screen and the trigger search window, so a frame is
 /// captured and packed in microseconds instead of a full record (43 K
@@ -116,21 +118,27 @@ fn ringn() -> usize {
 /// same pass when the signal repeats faster than that.
 const HW_SPIN: u32 = 50_000;
 
-/// BUF's samples for the rings in flight (CAP, less the phosphor's tail).
-#[inline(never)] // size
+/// The memory's samples for the rings in flight.
+#[inline(always)]
 fn capn() -> usize {
-    if DPO_MEM.load(core::sync::atomic::Ordering::Relaxed) { CAP - DPO_K } else { CAP }
+    TOP.load(core::sync::atomic::Ordering::Relaxed)
 }
 
-/// The phosphor's memory (BUF's tail, DPO_K * 2 bytes) and its claim count,
-/// while it is claimed.
+/// The cells' first slot (0: none).
+#[inline(always)]
+fn dpo_at() -> usize {
+    DPO_AT.load(core::sync::atomic::Ordering::Relaxed)
+}
+
+/// The phosphor's memory (DPO_K * 2 bytes) and its claim count, while it is
+/// claimed.
 #[inline(never)] // size
 pub fn dpo_tail() -> Option<(*mut u8, u32)> {
-    if DPO_K == 0 || !DPO_MEM.load(core::sync::atomic::Ordering::Relaxed) {
+    let at = dpo_at();
+    if DPO_K == 0 || at == 0 {
         return None;
     }
-    // SAFETY: the rings in flight end at capn() (`start`).
-    Some((unsafe { (core::ptr::addr_of_mut!(DMA.buf) as *mut u8).add((CAP - DPO_K) * 2) }, DPO_GEN.load(core::sync::atomic::Ordering::Relaxed)))
+    Some((recmem::at(at) as *mut u8, DPO_GEN.load(core::sync::atomic::Ordering::Relaxed)))
 }
 /// The decoder's frame log (app_log.rs): its raw ring (16 K samples: 13 ms
 /// at LOG_FS_MAX) at the start of BUF, the rest the log's memory.
@@ -185,28 +193,14 @@ fn lin_len(fs: u32) -> usize {
 /// Stale samples held at the front of a comparator ring record
 /// (dlog::scope_hold_head; device 2026-11-01 at 12.5 MS/s, also after the
 /// ring wrapped: why there, unknown). The linear records discard theirs
-/// instead (PRE); the stream path (fs <= STREAM_FS: sample 0 read 400 ns
-/// or more after the start) showed none.
+/// instead (recmem::PRE); the stream path (fs <= STREAM_FS: sample 0 read
+/// 400 ns or more after the start) showed none.
 const HEAD_HW: usize = 2;
-/// Slots in front of the record for the samples a linear record discards
-/// (dlog::scope_stale_head, at most 21 at 50 MS/s): the DMA starts at
-/// pre[PRE - k], so the record's sample 0 lands at buf[0].
-const PRE: usize = 24;
 const _: () = assert!(crate::dlog::scope_stale_head(50_000_000) <= PRE);
 
-/// BUF (`DMA.buf`) with the linear records' discard slots in front;
-/// word-aligned (PRE * 2 = 48 bytes: `buf` too) for pack10 / cring word
-/// access through `base()`.
-#[repr(C, align(4))]
-struct DmaBuf {
-    pre: [u16; PRE],
-    buf: [u16; CAP],
-}
-
-#[link_section = ".dmabuf"]
-static mut DMA: DmaBuf = DmaBuf { pre: [0; PRE], buf: [0; CAP] };
+#[inline(always)]
 fn base() -> *mut u8 {
-    unsafe { core::ptr::addr_of_mut!(DMA.buf) as *mut u8 }
+    recmem::at(0) as *mut u8
 }
 
 /// Ring state (SRAM, not the TCM `Scope`: the stack is at its budget).
@@ -215,6 +209,8 @@ struct Ring {
     pk: bool,
     /// BUF holds raw DMA samples not yet packed (fast acquisitions).
     raw: bool,
+    /// The long record packed while it comes (scope_fast.rs).
+    fast: bool,
     /// Coded ring: staging read index, time of the last drain.
     rd: usize,
     t: u64,
@@ -227,7 +223,7 @@ struct Ring {
 }
 
 #[link_section = ".sram_bss"]
-static mut RING: Ring = Ring { pk: false, raw: false, rd: 0, t: 0, off: 0, cap: 0, wrap: false };
+static mut RING: Ring = Ring { pk: false, raw: false, fast: false, rd: 0, t: 0, off: 0, cap: 0, wrap: false };
 
 fn rg() -> &'static mut Ring {
     // SAFETY: main loop only, no reference kept across calls.
@@ -238,7 +234,14 @@ fn rg() -> &'static mut Ring {
 /// record in flight.
 #[inline(always)]
 fn ring_at(i: usize, n: u64) -> u16 {
-    if rg().raw { unsafe { (*core::ptr::addr_of!(DMA.buf))[i] & 0x3FF } } else { crate::cring::at(n as u32) }
+    if rg().raw {
+        // SAFETY: i < the ring's size.
+        unsafe { *recmem::at(i) & 0x3FF }
+    } else if rg().fast {
+        pack10::get(base(), i)
+    } else {
+        crate::cring::at(n as u32)
+    }
 }
 
 #[link_section = ".dmabuf"]
@@ -1352,7 +1355,11 @@ impl Scope {
     /// (`stored_drawn`), so a STOP before the next start keeps it; the next
     /// start drops it.
     fn finish(&mut self, now: u64) -> Option<(usize, Option<usize>)> {
-        let n = self.rec;
+        // A record packed on the way begins with the samples a raw one
+        // drops (`lin_pre`): here they go, and it starts `cut` samples
+        // after the acquisition (the searches below count from that).
+        let cut = if rg().fast { crate::dlog::scope_stale_head(self.sample_rate()) } else { 0 };
+        let n = self.rec - cut;
         // Pre-trigger samples: the trigger point lands on column hpos. Every
         // trigger position with a full screen around it is searched (the
         // stock 800-sample window is the refinement around its comparator
@@ -1364,12 +1371,13 @@ impl Scope {
         // the whole record (rec_split), not of its first screen.
         let lo = self.rec_split().0.min(pre + win);
         // Pack once here (snapshot_mark), then search in the packed record.
-        self.snapshot_mark(0, n, 0, None, false, 0);
+        self.rec_base = cut as u64;
+        self.snapshot_mark(cut, n, 0, None, false, 0);
         let data = self.rec_view();
         let trig = if self.gen_src() {
-            self.gen_next(lo as u64).map(|t| t as usize).filter(|&t| t <= pre + win)
+            self.gen_next((cut + lo) as u64).map(|t| t as usize - cut).filter(|&t| t <= pre + win)
         } else if self.ch2_src() {
-            self.ch2_next(lo as u64, (pre + win + 1) as u64).0.map(|t| t as usize)
+            self.ch2_next((cut + lo) as u64, (cut + pre + win + 1) as u64).0.map(|t| t as usize - cut)
         } else if self.s.ttype != 0 { self.find_soft(data, lo, pre + win) } else { self.find_trigger(data.sub(lo, pre + win)).map(|i| i + lo) };
         let show = match (trig, self.s.mode) {
             (Some(_), _) => true,
@@ -1493,24 +1501,140 @@ impl Scope {
         DPO_K != 0 && DPO_WANT.load(core::sync::atomic::Ordering::Relaxed) && !self.roll_ok() && !self.wave && !self.log
     }
 
-    /// Give BUF's tail to the phosphor (`on`) or back to the rings; a
-    /// change empties the coded ring (its length) and the stored record.
+    /// The memory's samples below the lowest part in use now (recmem.rs).
+    fn room(&self) -> usize {
+        if crate::csvlog::fifo_used() {
+            recmem::FIFO_AT
+        } else if self.ch2_on {
+            recmem::STORE_AT
+        } else if crate::logger::held() {
+            recmem::RING_AT
+        } else {
+            recmem::ALL
+        }
+    }
+
+    /// The memory of the record `start` begins: TOP and the phosphor's
+    /// cells. True: packed while it comes (scope_fast.rs). (The check here:
+    /// dpo_claim is region C, and a record may start while the DMM streams
+    /// CH2.)
+    pub(self) fn take_mem(&mut self, pk: bool, long: bool, fs: u32) -> bool {
+        let room = self.room();
+        let on = self.dpo_eff();
+        let at = if on { room - DPO_K } else { 0 };
+        if at != dpo_at() {
+            self.dpo_claim(at);
+        }
+        let top = if on { at } else { room };
+        let fast = long && !pk && fs <= scope_fast::FAST_FS;
+        let top = if pk {
+            top.min(CAP)
+        } else if fast {
+            top
+        } else if long {
+            // The DMA counts to 65 535: the stock's record.
+            top.min(65_520)
+        } else if on {
+            top.min(RUN_K)
+        } else {
+            CAP
+        };
+        TOP.store(top, core::sync::atomic::Ordering::Relaxed);
+        self.reach(if on { at + DPO_K } else { top });
+        fast
+    }
+
+    /// The scope's use of the memory ends at `end` from now on: what stood
+    /// in the parts below it is gone.
+    fn reach(&mut self, end: usize) {
+        recmem::REACH.store(end, core::sync::atomic::Ordering::Relaxed);
+        if end > recmem::FIFO_AT {
+            crate::csvlog::cat_drop();
+        }
+        if end > recmem::STORE_AT {
+            crate::scope_ch2::store().restart();
+        }
+    }
+
+    /// Only the record's own part from now on (the wave view, the log).
+    pub(self) fn own_mem(&mut self) {
+        self.dpo_claim(0);
+        SHORT_RING.store(0, core::sync::atomic::Ordering::Relaxed);
+        TOP.store(CAP, core::sync::atomic::Ordering::Relaxed);
+        self.reach(CAP);
+        crate::cring::fit(rbn() as u32);
+    }
+
+    /// A borrower is about to write from `part` on (recmem.rs): a capture
+    /// or the phosphor's cells that reach it end (the next poll starts
+    /// again with what is left), a stopped record is shortened to what is
+    /// left, around its trigger point.
+    pub fn vacate(&mut self, part: Part) -> recmem::Lent {
+        if recmem::REACH.load(core::sync::atomic::Ordering::Relaxed) > part as usize {
+            self.vacate_now(part as usize);
+        }
+        recmem::Lent(())
+    }
+
+    /// `vacate` may run now: no save or host read of a stopped record that
+    /// reaches the part.
+    pub fn lendable(&self, part: Part) -> bool {
+        !self.held() || recmem::REACH.load(core::sync::atomic::Ordering::Relaxed) <= part as usize
+    }
+
+    #[inline(never)] // .cold (link-native.x): a long record or the cells only
+    fn vacate_now(&mut self, lim: usize) {
+        let own = !self.wave && !self.log && !self.lent;
+        if own && self.busy {
+            self.halt();
+            self.stored_valid = false;
+            self.deadline = 0;
+        }
+        if dpo_at() + DPO_K > lim {
+            self.dpo_claim(0);
+        }
+        // The stored record's end (packed).
+        let r = rg();
+        if own && self.stored_valid && !r.pk && r.cap * 5 > lim * 8 {
+            let keep = lim * 2 / 20 * packring::BLK;
+            let mid = self.stored_trig.unwrap_or(self.stored_anchor);
+            let from = mid.saturating_sub(keep / 2).min(self.stored_len.saturating_sub(keep));
+            // SAFETY: the stopped record's ring (`start`), nothing writes it.
+            let (skip, len) = unsafe { packring::shorten(base(), r.off, self.stored_len, r.cap, from, keep) };
+            (r.off, r.cap) = (0, keep);
+            self.stored_len = len;
+            self.stored_anchor = self.stored_anchor.saturating_sub(skip).min(len.saturating_sub(1));
+            self.stored_trig = self.stored_trig.and_then(|t| t.checked_sub(skip)).filter(|&t| t < len);
+            let k = skip as f64;
+            self.stored_t0 = self.stored_t0.map(|t| t.wrapping_add((k * self.t_step as f64) as u64 as u32));
+            if let Some(g) = &mut self.stored_gen {
+                g.t0 = crate::gen::wrap(g.t0 + k * g.s, g.q);
+            }
+            self.stored_valid = len >= 2;
+            self.rec_gen = self.rec_gen.wrapping_add(1);
+            self.refresh();
+        }
+        self.reach(lim);
+    }
+
+    /// Give the phosphor its cells from slot `at` (0: none); the stored
+    /// record is gone.
     #[inline(never)] // .cold (link-native.x): a Persist change only
-    fn dpo_claim(&mut self, on: bool) {
-        if DPO_K == 0 || DPO_MEM.load(core::sync::atomic::Ordering::Relaxed) == on {
+    fn dpo_claim(&mut self, at: usize) {
+        if DPO_K == 0 || dpo_at() == at {
             return;
         }
-        DPO_MEM.store(on, core::sync::atomic::Ordering::Relaxed);
+        DPO_AT.store(at, core::sync::atomic::Ordering::Relaxed);
         DPO_GEN.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-        crate::cring::init(base(), rbn() as u32);
-        self.stored_valid = false;
+        // The painter lets go of the old cells now, not at its next frame.
+        crate::scope_dpo::attach(None);
     }
 
     /// The page's Persist DPO / HOT (each pass): a change restarts a
     /// running acquisition, so `start` moves the tail.
     pub fn dpo_want(&mut self, on: bool) {
         DPO_WANT.store(on, core::sync::atomic::Ordering::Relaxed);
-        if self.dpo_eff() != DPO_MEM.load(core::sync::atomic::Ordering::Relaxed) && self.s.run && self.busy && !self.stop_req && !self.one_shot && !self.wave && !self.log && !self.lent {
+        if self.dpo_eff() != self.dpo_mem() && self.s.run && self.busy && !self.stop_req && !self.one_shot && !self.wave && !self.log && !self.lent {
             self.halt();
         }
     }
@@ -1539,7 +1663,7 @@ impl Scope {
 
     /// The phosphor's tail is claimed (the page draws from its counts).
     pub fn dpo_mem(&self) -> bool {
-        DPO_MEM.load(core::sync::atomic::Ordering::Relaxed)
+        dpo_at() != 0
     }
 
     fn roll_ok(&self) -> bool {
@@ -1732,6 +1856,15 @@ impl Scope {
             if self.roll_written < self.rec as u64 {
                 return None;
             }
+        } else if rg().fast {
+            match self.fast_n() {
+                None => {
+                    self.halt();
+                    return None;
+                }
+                Some(n) if n < self.rec as u64 => return None,
+                _ => {}
+            }
         } else if unsafe { r32(S4 + 0x04) } != 0 {
             return None;
         }
@@ -1842,7 +1975,7 @@ pub fn debug() -> [u32; 4] {
         [
             core::ptr::read_volatile(core::ptr::addr_of!(LATCH[0])),
             r32(S4 + 0x04),
-            core::ptr::read_volatile(core::ptr::addr_of!(DMA.buf[0])) as u32,
+            core::ptr::read_volatile(recmem::at(0)) as u32,
             r32(GPIOB_IDR),
         ]
     }

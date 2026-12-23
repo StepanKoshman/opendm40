@@ -25,6 +25,8 @@ use crate::scope::WaveScale;
 /// 2400 S/s (100 ms/div: 1 s), 3.4 s at 1200 S/s (roll from 200 ms/div:
 /// a 2 s screen; slower roll screens show their newest 3.4 s).
 pub const CAP: usize = 4096;
+#[cfg(target_os = "none")]
+const _: () = assert!(CAP == crate::recmem::STORE_N);
 /// Samples per anchor and anchors kept (covering CAP).
 const EVERY: u64 = 128;
 const NANCH: usize = CAP / EVERY as usize + 2;
@@ -43,6 +45,8 @@ pub fn set_lag_us(us: i32) {
 }
 
 pub struct Store {
+    /// The samples (the device's: `recmem::store`, lent by the scope record).
+    #[cfg(not(target_os = "none"))]
     codes: [i16; CAP],
     /// Samples pushed since the reset (the next sample's index).
     tot: u64,
@@ -64,7 +68,7 @@ pub struct Store {
     gap_us: u32,
 }
 
-#[cfg_attr(target_os = "none", link_section = ".dmabuf")]
+#[cfg_attr(target_os = "none", link_section = ".sram")]
 static mut STORE: Store = Store::NEW;
 
 /// The store (set up by `init` before any other use; main loop only).
@@ -89,6 +93,7 @@ pub fn init() {
 
 impl Store {
     const NEW: Store = Store {
+        #[cfg(not(target_os = "none"))]
         codes: [0; CAP],
         tot: 0,
         anc: [(0, 0); NANCH],
@@ -99,6 +104,29 @@ impl Store {
         last_ts: 0,
         gap_us: u32::MAX,
     };
+
+    #[inline(always)]
+    fn codes(&self) -> &[i16; CAP] {
+        #[cfg(target_os = "none")]
+        // SAFETY: main loop only; the part is CH2's while it has samples
+        // (`Scope::vacate`; the scope empties the store when it takes it).
+        return unsafe { &*crate::recmem::store() };
+        #[cfg(not(target_os = "none"))]
+        return &self.codes;
+    }
+
+    #[inline(always)]
+    fn put(&mut self, i: usize, c: i16) {
+        #[cfg(target_os = "none")]
+        // SAFETY: as `codes`.
+        unsafe {
+            (*crate::recmem::store())[i] = c;
+        }
+        #[cfg(not(target_os = "none"))]
+        {
+            self.codes[i] = c;
+        }
+    }
 
     /// Empty, for a stream that began at DWT `c0` with `fs` samples/s on
     /// the row of scale `sc`.
@@ -138,7 +166,7 @@ impl Store {
         }
         self.last_ts = ts_us;
         let n = self.tot;
-        self.codes[(n % CAP as u64) as usize] = (raw >> 3) as i16;
+        self.put((n % CAP as u64) as usize, (raw >> 3) as i16);
         if n % EVERY == 0 {
             let t = self.c0.wrapping_add(ts_us.wrapping_mul(200)).wrapping_sub((lag_us() * 200) as u32);
             self.anc[self.nanc % NANCH] = (n, t);
@@ -241,7 +269,7 @@ impl Store {
         let at = |j: u64| t1.wrapping_sub(((bi.wrapping_sub(j) as i32 as f32 + bf) * self.period) as u32);
         let mut prev: Option<f32> = None;
         for j in a..b {
-            let v = self.si(self.codes[(j % CAP as u64) as usize]);
+            let v = self.si(self.codes()[(j % CAP as u64) as usize]);
             if let Some(p) = prev {
                 if if rising { p < level && v >= level } else { p > level && v <= level } {
                     let t = at(j);
@@ -260,7 +288,7 @@ impl Store {
     pub fn meas_src(&self, ia: u64, ib: u64) -> (crate::pack10::Codes, f32, f32) {
         let (mut lo, mut hi) = (i16::MAX, i16::MIN);
         for n in ia..ib {
-            let c = self.codes[(n % CAP as u64) as usize];
+            let c = self.codes()[(n % CAP as u64) as usize];
             lo = lo.min(c);
             hi = hi.max(c);
         }
@@ -268,14 +296,14 @@ impl Store {
         let (s_lo, s_hi) = (self.si(lo), self.si(hi));
         let v_k = if span > 0 { (s_hi - s_lo) / MEAS_SPAN as f32 } else { 0.0 };
         crate::pack10::set_ch2_q(lo, span);
-        let v = crate::pack10::Codes::new(self.codes.as_ptr().cast(), (ia % CAP as u64) as usize, (ib - ia) as usize, crate::pack10::CH2_VIEW);
+        let v = crate::pack10::Codes::new(self.codes().as_ptr().cast(), (ia % CAP as u64) as usize, (ib - ia) as usize, crate::pack10::CH2_VIEW);
         (v, s_lo - v_k, v_k)
     }
 
     fn min_max(&self, ia: u64, ib: u64) -> (f32, f32) {
         let (mut lo, mut hi) = (i16::MAX, i16::MIN);
         for n in ia..ib {
-            let c = self.codes[(n % CAP as u64) as usize];
+            let c = self.codes()[(n % CAP as u64) as usize];
             lo = lo.min(c);
             hi = hi.max(c);
         }

@@ -1326,10 +1326,15 @@ impl App {
                         }
                         out.put_bytes(b",");
                         out.put_f32(if st.hits > 0 { st.delta_sum as f32 / st.hits as f32 } else { 0.0 });
+                        for v in crate::scope::scope_fast::stats() {
+                            out.put_bytes(b",");
+                            crate::put_u32(out, v);
+                        }
                         Some(())
                     }
                     _ => {
                         hw.reset_stats();
+                        crate::scope::scope_fast::reset_stats();
                         None
                     }
                 }

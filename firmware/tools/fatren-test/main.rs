@@ -258,6 +258,9 @@ mod wordram;
 #[path = "../../src/csvlog.rs"]
 #[allow(dead_code)]
 mod csvlog;
+#[path = "../../src/recmem.rs"]
+#[allow(dead_code)]
+mod recmem;
 #[path = "../../src/fastenc.rs"]
 #[allow(dead_code)]
 mod fastenc;
@@ -1596,7 +1599,7 @@ fn csv(a: &[String], img: &mut Img) {
             let (ii, di, n): (u8, u8, u32) = (a[4].parse().unwrap(), a[5].parse().unwrap(), a[6].parse().unwrap());
             csvlog::set_next(ii, di);
             assert_eq!(csvlog::next(), (ii, di));
-            assert!(csvlog::start("DC V", "V", "AUTO", T0));
+            assert!(csvlog::start("DC V", "V", "AUTO", T0, recmem::Lent(())));
             let mut now = T0;
             for i in 0..n {
                 now = T0 + 100 * i as u64;
@@ -1649,7 +1652,7 @@ fn csv(a: &[String], img: &mut Img) {
             csvlog::set_next(csvlog::ON_CHANGE, 0);
             csvlog::set_change(ci);
             assert_eq!((csvlog::next().0, csvlog::change()), (csvlog::ON_CHANGE, ci));
-            assert!(csvlog::start("DC V", "V", "AUTO", T0));
+            assert!(csvlog::start("DC V", "V", "AUTO", T0, recmem::Lent(())));
             let mut now = T0;
             for i in 0..1310u32 {
                 now = T0 + 100 * i as u64;
@@ -1678,7 +1681,7 @@ fn csv(a: &[String], img: &mut Img) {
             return;
         }
         "busydel" => {
-            assert!(csvlog::start("DC V", "V", "AUTO", T0));
+            assert!(csvlog::start("DC V", "V", "AUTO", T0, recmem::Lent(())));
             for k in 0..20 {
                 csvlog::poll_on(img, T0 + k);
             }
@@ -1747,8 +1750,8 @@ fn csv(a: &[String], img: &mut Img) {
         }
     }
     mc.store(false, Relaxed);
-    assert!(csvlog::start("DC V", "\u{3a9}", "AUTO 6 V", T0));
-    assert!(!csvlog::start("DC V", "V", "AUTO", T0), "second start must be refused");
+    assert!(csvlog::start("DC V", "\u{3a9}", "AUTO 6 V", T0, recmem::Lent(())));
+    assert!(!csvlog::start("DC V", "V", "AUTO", T0, recmem::Lent(())), "second start must be refused");
     let mut shot_res = vec![];
     let mut host_writes = 0usize;
     let mut mount_writes = 0usize;
@@ -1915,7 +1918,7 @@ fn fast(a: &[String], img: &mut Img) {
     let par = dlog::FPar { a: -0.0012, b: 4.76837e-6, rate_mhz: rate * 1000, flags: dlog::FP_SCALED, src: 2, mode: 2, range: 0 };
     let text = b"# fatren-test fast log\r\nt_s,raw,value_V,lost_before\r\n";
     let bytes = fastlog::plan_bytes(dur, rate, true);
-    fastlog::begin(bytes, dur).expect("begin");
+    fastlog::begin(bytes, dur, recmem::Lent(())).expect("begin");
     let mut ring: VecDeque<(u32, i32)> = VecDeque::new();
     let mut drained: Vec<(u32, i32)> = Vec::new();
     let (mut i, mut ring_drops, mut polls) = (0u32, 0u32, 0u64);

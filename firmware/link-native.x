@@ -397,6 +397,8 @@ SECTIONS
          * Persist change, entering / leaving the wave view, the decoder's
          * log start, a tap on the MF popup). */
         *(.text.*8opendm405scope*9dpo_claim*);
+        *(.text.*8opendm405scope*10vacate_now*);
+        *(.text.*8opendm408packring7shorten*);
         *(.text.*8opendm405scope*10wave_enter*);
         *(.text.*8opendm405scope*9wave_exit*);
         *(.text.*8opendm405scope*9log_begin*);
@@ -716,8 +718,10 @@ ASSERT(0x080A0000 - __image_end >= 2560, "less than 2.5 KiB of region C (.cold) 
  *   the static path agrees with the measured one (soaks of 13 000 random
  *   inputs: 24.8 KB at most, static 25.5 then), and 20 KiB never used were
  *   worth more as scope record.
- *   SRAM: >= 8 KiB free above .sram_bss (the last SRAM section) for DMA
- *   descriptors / buffers still to come.
+ *   SRAM: 8 KiB for DMA descriptors / buffers still to come. A free block
+ *   above .sram_bss until 2026-12-23; since then it is part of the scope's
+ *   memory (recmem.rs XTRA: only the long records use it), and a new
+ *   buffer takes from there.
  *   Region C: >= 2.5 KiB free below 0x080A0000 (4 KiB until 2026-11-28, the
  *   owner gave 1 KiB to the DMM temperature correction, 0.5 KiB more on
  *   2026-11-29 to the sensor current and the bar temperature; build.sh warns below 8 KiB;
@@ -746,5 +750,5 @@ ASSERT(__bkp_bss_start >= __bkp_record_end, ".bkp_bss starts inside the settings
 ASSERT(__bkp_bss_end <= 0x40024F80, ".bkp_bss reaches the fault record at 0x40024F80 (fault.rs): move a buffer out");
 ASSERT(__usbhs_bss_start >= 0x40060000 && __usbhs_bss_end <= 0x40061000, ".usbhs_bss outside the 4 KiB USBHS FIFO RAM");
 ASSERT(_stack_top - __bss_end >= 30K, "TCM stack below 30 KiB (worst path ~23 KiB + 8 KiB headroom): move CPU-only statics to .sram_bss");
-ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 8K, "less than 8 KiB of SRAM free: overlay or shrink a buffer (docs/native-boot.md memory map)");
+ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 512, "less than 512 bytes of SRAM free: take from the scope record's reserve (recmem.rs XTRA)");
 ASSERT(0x08080000 - __b_end >= 6K, "less than 6 KiB of zero-wait flash (region B) free: move rarely run code to .cold");

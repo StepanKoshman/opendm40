@@ -106,6 +106,7 @@ seconds.
 | `--key NAME[@T]` | `menu`, `run`, `auto`, `mf`, `power`, `power-hold`, `pa2` |
 | `--dmm SPEC[@T]` | what is connected to the DMM jacks, several specs with `;`: elements such as `vsrc:1.234`, `isrc:0.0123`, `r:4700`, `c:100e-9`, `open`, or the older keys `dcv:1.234`, `acv:1.0@50`, `ohm:4700`. Syntax: [emu/hy3131/README.md](hy3131/README.md) |
 | `--vin V[@T]` | DC volts on V-COM (older form of `--dmm`) |
+| `--trig-map` | a comparator trigger map in the calibration record when it has none (the blank flash: without one the firmware triggers in software) |
 | `--scope SHAPE,HZ,VPP[,OFFSET][@T]` | scope input: `sine`, `square`, `triangle`, `ramp`, `dc`, `noise` |
 | `--script FILE` | timed events, one per line: `T tap X Y`, `drag`, `key K`, `shot PNG`, `dmm SPEC`, `vin V`, `scope SPEC`, `monitor <Renode command>` |
 | `--usbip T`, `--usbip-port P` | start the USB/IP server at T (default port 3240) |
@@ -250,6 +251,7 @@ recorded.
 | Test | What it checks | Runtime | Port |
 |---|---|---|---|
 | [`wavtest.py`](wavtest.py) | waveform readout (WAV:DATA?, DIGitize, preamble) against the input sine, over USBTMC and Bluetooth | ~5 min | 24140, BT 24141 |
+| [`longrectest.py`](longrectest.py) | the long scope record (STOP / SINGle / DIGitize, 50 MS/s .. 50 kS/s): its length, every sample on the input sine; the memory handed over to a CSV recording, CH2 and Persist DPO and back, under running, waiting and stopped captures; Save CSV of it; `--mix N` random steps | ~20 min | free |
 | [`hwtrigrectest.py`](hwtrigrectest.py) | comparator trigger (on, Normal): DIGitize / SINGle records at 1 us .. 200 ms/div are the whole record (`rec_split`, trimmed to `pre_for` + `post_rec`; from 100 ms/div the coded ring's span), the edge at the estimate, the input sine; `--sw` prints the software trigger's lengths | | 24170 |
 | [`hy3131/wavetest.py`](hy3131/wavetest.py) | the DMM Wave view (scope page, source DMM); build with `--features ad2-isr` | | 3591 |
 | [`railstest.py`](railstest.py) | analog rails (PE2 / PC4, `run.py --rail-log`) after a boot with Both always and a switch to Auto on the Scope page: the scope rail comes on, never both rails off | | free (50000-50999) |

@@ -10,11 +10,11 @@ the comparator on (the default), Normal sweep; other trigger positions
 Two emulator runs (one input sine each: 20 kHz for 1 us .. 1 ms/div,
 100 Hz for 10 .. 200 ms/div). Per timebase and mode the record (WAV:POIN
 MAX, WORD) must be
-  * DIG / SING: the whole record (scope.rs rec_split: the raw ring above
-    25 kS/s, lin_len = 26 624 samples from 100 ms/div, at least the screen;
-    the trigger at the trigger position of all of it), trimmed to pre_for +
-    post_rec (44 032 from 5 ms/div down, 44 000 at 10 and 20 ms/div, 27 456
-    at 200 ms/div);
+  * DIG / SING: the whole record (scope.rs rec_split: the raw ring of
+    65 520 at 50 MS/s, the ring packed on the way from 25 MS/s down,
+    lin_len = 26 624 samples from 100 ms/div, at least the screen; the
+    trigger at the trigger position of all of it), trimmed to pre_for +
+    post_rec (27 456 at 200 ms/div);
   * triggered by the comparator (DBG:HWTRIG:STAT? hits grow, misses rare)
     at the edge estimate (post_rec samples before the end), refined within
     the 800-sample window around it;
@@ -36,7 +36,7 @@ ROOT = os.path.dirname(HERE)
 ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 ap.add_argument('--app', required=True, help='opendm40 native ELF / image')
 ap.add_argument('--port', type=int, default=24170, help='USB/IP port (default 24170)')
-ap.add_argument('--cap', type=int, default=44032, help='scope::CAP of the build (default 44032)')
+ap.add_argument('--cap', type=int, default=48128, help='recmem::CAP of the build (default 48128)')
 ap.add_argument('--vpp', type=float, default=1.0, help='input sine Vpp')
 ap.add_argument('--mips', default='200')
 ap.add_argument('--sw', action='store_true', help='software trigger, lengths only')
@@ -48,6 +48,19 @@ import usbip_client as uc  # noqa: E402
 
 FAIL = []
 PCAP = 65520
+
+
+def ring(sr):
+    """(The memory's samples, the ring's) of a long record: recmem.rs, every
+    part free; scope_fast.rs `size`."""
+    top = A.cap + 4096 + 16384
+    if sr <= 25000:
+        return A.cap, A.cap
+    if sr > 25e6:
+        return PCAP, PCAP
+    return top, (top - (4096 if sr > 12.5e6 else 2048)) * 2 // 20 * 16
+
+
 GROUPS = [('fast', 20000.0, (1e-6, 1e-5, 1e-4, 1e-3)), ('slow', 100.0, (1e-2, 2e-2, 1e-1, 2e-1))]
 
 
@@ -157,16 +170,17 @@ def step(t, hz, tb, mode):
     if A.sw:
         print('  %s: %d points, trigger index %d' % (tag, n, ti), flush=True)
         return n
-    # DIG / SING take the whole record (scope.rs rec_split: the raw ring,
+    # DIG / SING take the whole record (scope.rs rec_split: the ring,
     # lin_len from 100 ms/div, the trigger at the trigger position); the
     # comparator's post count is post_rec(rec, p, q), and the record is
     # trimmed to pre_for(p) + that (hw_trim), the edge estimate post_n
     # samples before its end.
     screen = round(10 * tb * sr)
     pre = screen * 200 // 400
-    lin = min(max(int(sr) // 10, 26 * 1024), A.cap)
+    top, cap = ring(sr)
+    lin = min(max(int(sr) // 10, 26 * 1024), top)
     pk = sr <= 25000
-    m = max(min(lin if pk else 1 << 30, A.cap - 64 - 800), screen)
+    m = max(min(lin if pk else max(int(sr), PCAP), cap - 64 - 800), screen)
     p = m * 200 // 400
     q = min(m - p, PCAP - 64 - 800 - pre) if pk else m - p
     p, q = max(p, pre), max(q, screen - pre)
@@ -205,7 +219,7 @@ def run(name, hz, tbs):
     cmd = [sys.executable, os.path.join(HERE, 'run.py'), 'fwrs', '--mips', A.mips, '--app', A.app,
            '--usbip', '0.01', '--usbip-port', str(A.port), '--run-for', '3000',
            '--name', tag, '--log', os.path.join(HERE, 'out', tag + '.log'),
-           '--scope', 'sine,%g,%g' % (hz, A.vpp)]
+           '--trig-map', '--scope', 'sine,%g,%g' % (hz, A.vpp)]
     emu = subprocess.Popen(cmd, cwd=ROOT, stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT, start_new_session=True)
     lens = {}
     try:

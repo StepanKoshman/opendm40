@@ -137,6 +137,12 @@ impl Scope {
         if rg().pk {
             return self.pk_drain(now).then_some(self.roll_written);
         }
+        if rg().fast {
+            let n = self.fast_n()?;
+            self.roll_written = n;
+            self.roll_last_wr = (n % self.cap() as u64) as usize;
+            return Some(n);
+        }
         let wr = self.raw_wr();
         let d = (wr + capn() - self.roll_last_wr) % capn();
         self.roll_written += d as u64;

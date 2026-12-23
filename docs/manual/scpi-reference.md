@@ -949,7 +949,7 @@ unless shown otherwise.
 | `DBG:HWTRIG?` | | Comparator trigger state | USB |
 | `DBG:HWTRIG:ENABLE` | `1` or `0` | | USB |
 | `DBG:HWTRIG:CAL?` | | Calibration result or the error name | USB |
-| `DBG:HWTRIG:STAT?` | | `<hits>,<misses>,<last>,<min>,<max>,<mean>` | USB |
+| `DBG:HWTRIG:STAT?` | | `<hits>,<misses>,<last>,<min>,<max>,<mean>,<laps>,<worst>`: the last two are the long record's packing: captures it was too late for, its worst use of the time it has (%) | USB |
 | `DBG:HWTRIG:STAT:RESET` | | Clears the statistics. | USB |
 | `DBG:GENTRIG:LAG[?]` | ns the generator's output reaches CH1 later than its timers say (GEN trigger and trace; not kept) | `+1.850000E+02` (37 ticks of 5 ns) | USB |
 | `DBG:GENTRIG:STAT?` | | `<readings>,<failed>,<last window>,<failed window>`: the generator phase readings for the GEN trigger and trace (failed = no consistent reading; the windows in CPU cycles: the last reading's, the narrowest try of the last failure) | USB |

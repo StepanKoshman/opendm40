@@ -20,8 +20,7 @@ impl Scope {
         wv().mcx = self.s;
         self.stored_valid = false;
         self.wave = true;
-        self.dpo_claim(false);
-        SHORT_RING.store(0, core::sync::atomic::Ordering::Relaxed);
+        self.own_mem();
         wv().sc = sc;
         wv().fs = 0; // apply: restart at the timebase's rate
         let mut s = ws;
@@ -71,9 +70,8 @@ impl Scope {
         if !self.log {
             self.lend_buf();
             self.log = true;
-            // The log's memory is BUF to its end (`log_mem`).
-            self.dpo_claim(false);
-            SHORT_RING.store(0, core::sync::atomic::Ordering::Relaxed);
+            // The log's memory is the record's own part (`log_mem`).
+            self.own_mem();
         } else {
             self.halt();
         }
@@ -113,7 +111,7 @@ impl Scope {
             w32(S3 + 0x04, 2);
             w32(S3, (7 << 25) | (3 << 16) | (1 << 13) | (1 << 11) | (1 << 8) | 1);
             w32(S4 + 0x08, core::ptr::addr_of!(LATCH) as u32);
-            w32(S4 + 0x0C, core::ptr::addr_of!(DMA.buf) as u32);
+            w32(S4 + 0x0C, base() as u32);
             w32(S4 + 0x04, LOG_RING as u32);
             w32(S4, (6 << 25) | (3 << 16) | (1 << 13) | (1 << 11) | (1 << 10) | (1 << 8) | 1);
             w32(TIM8, 1);
@@ -212,13 +210,13 @@ impl Scope {
     pub fn log_ring(&self) -> (&'static [u16], u32) {
         // SAFETY: main loop only; the DMA writes the ring, readers take
         // samples well behind its position (app_log.rs).
-        (unsafe { &(&*core::ptr::addr_of!(DMA.buf))[..LOG_RING] }, self.log_fs)
+        (unsafe { core::slice::from_raw_parts(recmem::at(0), LOG_RING) }, self.log_fs)
     }
 
     /// The log's memory: BUF above the ring (bytes).
     #[cfg_attr(not(feature = "dec-log"), allow(dead_code))]
     pub fn log_mem(&self) -> (*mut u8, usize) {
-        (unsafe { (core::ptr::addr_of_mut!(DMA.buf) as *mut u8).add(LOG_RING * 2) }, (CAP - LOG_RING) * 2)
+        (recmem::at(LOG_RING) as *mut u8, (CAP - LOG_RING) * 2)
     }
 
     /// Lend BUF to the inrush capture (src/app_inrush.rs): the MCX
@@ -237,7 +235,7 @@ impl Scope {
     pub fn lent_buf(&self) -> Option<&'static mut [u16]> {
         // SAFETY: main loop only; while lent nothing else in scope.rs
         // touches BUF (poll_frame returns at once, no DMA runs).
-        self.lent.then(|| unsafe { &mut (&mut *core::ptr::addr_of_mut!(DMA.buf))[..INRUSH_LEN] })
+        self.lent.then(|| unsafe { core::slice::from_raw_parts_mut(recmem::at(0), INRUSH_LEN) })
     }
 
     /// BUF back to the scope: the next poll starts an acquisition.
@@ -341,7 +339,7 @@ impl Scope {
             self.stored_valid = false;
         }
         // The wave record is the packed ring, written by wave_drain.
-        (rg().pk, rg().raw) = (true, false);
+        (rg().pk, rg().raw, rg().fast) = (true, false, false);
         self.rolling = self.roll_ok();
         let (pre, _) = self.hw_split();
         let w = wv();

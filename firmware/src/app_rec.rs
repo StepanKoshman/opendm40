@@ -252,9 +252,13 @@ impl App {
     #[inline(never)] // .cold (link-native.x): once per recording
     pub fn rec_start(&mut self, now: u64) -> bool {
         let Some(r) = self.meter.live().copied() else { return false };
+        // A scope record being saved / read reaches the FIFO: not now.
+        if !self.scope.lendable(crate::recmem::Part::Fifo) {
+            return false;
+        }
         let func = crate::meter::func_of(&r);
         let range = if r.auto { "AUTO" } else { "MANUAL" };
-        if !crate::csvlog::start(crate::csvlog::func_label(func), crate::meter::base_unit(r.main.unit), range, now) {
+        if !crate::csvlog::start(crate::csvlog::func_label(func), crate::meter::base_unit(r.main.unit), range, now, self.scope.vacate(crate::recmem::Part::Fifo)) {
             return false;
         }
         self.rec_func = func;

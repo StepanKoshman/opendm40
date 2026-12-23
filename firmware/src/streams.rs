@@ -18,7 +18,7 @@ pub fn poll(now: u64, app: &mut app::App, clk: &mut Clock, logger: &mut logger::
     // wave view's pause); it starts again after. A stream it did not
     // start (a host session, the wave view, inrush) is left alone.
     {
-        let want = app.ch2_want().filter(|_| !screenshot::busy() && !logger.host_active() && !fastlog::active());
+        let want = app.ch2_want().filter(|_| !screenshot::busy() && !logger.host_active() && !fastlog::active() && app.scope.lendable(recmem::Part::Ch2));
         let mine = app.ch2_live() && logger.active() && logger.wave();
         if app.ch2_live() && !mine {
             app.ch2_lost(now); // a DMM change, or taken over
@@ -35,7 +35,7 @@ pub fn poll(now: u64, app: &mut app::App, clk: &mut Clock, logger: &mut logger::
                 }
                 if app.dmm.ad2_scale().is_some() && logger::Logger::mode_ok(true, app.dmm.mode()) {
                     csvlog::catalog_warm(); // MMEM:CAT? while CH2 streams: from the cache
-                    logger.start_wave(app.dmm.mode(), app.dmm.range(), fs);
+                    logger.start_wave(app.dmm.mode(), app.dmm.range(), fs, app.scope.vacate(recmem::Part::Ch2));
                     app.ch2_started(fs, logger.nominal_mhz(), logger.begin_cyc());
                 } else {
                     app.ch2_stopped();
@@ -70,7 +70,7 @@ pub fn poll(now: u64, app: &mut app::App, clk: &mut Clock, logger: &mut logger::
             *wave_paused = false;
             if !logger.active() && app.dmm.ad2_scale().is_some() && logger::Logger::mode_ok(true, app.dmm.mode()) {
                 csvlog::catalog_warm(); // the job changed the disk: MMEM:CAT? from a cache while streaming
-                logger.start_wave(app.dmm.mode(), app.dmm.range(), app.scope.wave_fs());
+                logger.start_wave(app.dmm.mode(), app.dmm.range(), app.scope.wave_fs(), app.scope.vacate(recmem::Part::Ring));
                 app.wave_live();
             }
         }
@@ -108,7 +108,7 @@ pub fn poll(now: u64, app: &mut app::App, clk: &mut Clock, logger: &mut logger::
                     // (device c92b605: a scan in one pass at 76800
                     // dropped ~90 ms of the view's ring).
                     csvlog::catalog_warm();
-                    logger.start_wave(app.dmm.mode(), app.dmm.range(), app.scope.wave_fs());
+                    logger.start_wave(app.dmm.mode(), app.dmm.range(), app.scope.wave_fs(), app.scope.vacate(recmem::Part::Ring));
                     if hy3131::ad2_rate_mhz(logger.r26()) / 1000 != app.scope.wave_fs() {
                         // The rung was capped (76.8 kS/s with CPU frames,
                         // DBG:AD2:DMA 0, or a forced divider): the record's
@@ -146,7 +146,7 @@ pub fn poll(now: u64, app: &mut app::App, clk: &mut Clock, logger: &mut logger::
                 }
                 if app.dmm.ad2_scale().is_some() && logger::Logger::mode_ok(true, app.dmm.mode()) {
                     csvlog::catalog_warm(); // MMEM:CAT? while armed: from the cache
-                    logger.start_wave(app.dmm.mode(), app.dmm.range(), inrush::RATE_HZ);
+                    logger.start_wave(app.dmm.mode(), app.dmm.range(), inrush::RATE_HZ, app.scope.vacate(recmem::Part::Ring));
                     app.inrush_live(logger.nominal_mhz());
                 } else {
                     app.inrush_lost(clk, "Stopped: no AD2 row");

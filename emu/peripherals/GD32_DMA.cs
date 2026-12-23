@@ -74,6 +74,9 @@ namespace Antmicro.Renode.Peripherals.DMA
         /// Number of times the stream was enabled (acquisition generation).
         public ulong EnableCount(int stream) => streams[stream].enableCount;
         public bool Enabled(int stream) => streams[stream].enabled;
+        /// Units between two interrupts of a running circular stream that
+        /// raises them at each half (0: it raises none).
+        public uint HalfIrq(int stream) => streams[stream].enabled ? streams[stream].HalfIrq : 0;
 
         /// Called with the stream number before a stream register access (the
         /// scope feeder catches up the sample stream before NDTR is read and
@@ -359,6 +362,8 @@ namespace Antmicro.Renode.Peripherals.DMA
                 ((flags & TCIF) != 0 && (cr & (1 << 4)) != 0) ||
                 ((flags & HTIF) != 0 && (cr & (1 << 3)) != 0) ||
                 ((flags & TEIF) != 0 && (cr & (1 << 2)) != 0);
+
+            public uint HalfIrq => (cr & (1 << 8)) != 0 && (cr & (1 << 3)) != 0 ? count / 2 : 0;
 
             private int Dir => (int)((cr >> 6) & 3);
             private bool CurrentTarget => (cr & (1 << 19)) != 0;
