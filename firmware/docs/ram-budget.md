@@ -219,8 +219,10 @@ There are three modes:
   for its trigger: raw there. It loads and stores word by word, not `ldm` /
   `stm`: a burst holds its SRAM bank and the DMA that latches the ADC at
   50 MHz would come late. The interrupt checks on the cycle counter that the
-  DMA has not lapped it (then the capture restarts), and ends a capture the
-  main loop has not looked at for 2 s.
+  DMA has not lapped it (then the capture restarts, after three times in a
+  row as a raw one of 65 520 samples), and ends a capture the main loop has
+  not looked at for 2 s. `DBG:HWTRIG:STAT?` ends with the laps and the
+  packing's worst use of its time.
 - **fs <= 25 kS/s** and the DMM-input wave view: the coded ring
   ([`src/cring.rs`](../src/cring.rs)) in the record's own part. MCX: the
   DMA fills a 2048-sample raw staging ring at its top (82 ms at

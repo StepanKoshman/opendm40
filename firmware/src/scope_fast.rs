@@ -10,10 +10,10 @@
 //! The interrupt (DMA1 channel 4, IRQ 60, priority 2) runs below the AD2
 //! stream's (1) and never while another record is taken: `start` arms it,
 //! `halt` ends it. Its code is in region B. It checks that the DMA has not
-//! lapped it (`LOST`: the capture restarts at the next poll), and that the
-//! main loop still polls the scope: a capture nobody looks at for 2 s (the
-//! multimeter page with both rails on) ends the same way instead of costing
-//! CPU time for ever.
+//! lapped it (`lost`: the capture restarts at the next poll; after three
+//! laps in a row as a raw one, `usable`), and that the main loop still polls
+//! the scope: a capture nobody looks at for 2 s (the multimeter page with
+//! both rails on) ends the same way instead of costing CPU time for ever.
 
 use super::*;
 use crate::packring::PackRing;
@@ -54,6 +54,22 @@ static mut FAST: Fast = Fast { p: PackRing::NONE, s: 0, last: 0, seen: 0, span: 
 /// most of the time it has that an interrupt took to its end (%).
 static LAPS: AtomicU32 = AtomicU32::new(0);
 static WORST: AtomicU32 = AtomicU32::new(0);
+/// Laps in a row: from MAX_FAILS on the long records are raw ones (65 520
+/// samples) until the timebase changes (`retry`), so a CPU too busy for the
+/// packing does not restart a capture for ever.
+static FAILS: AtomicU32 = AtomicU32::new(0);
+const MAX_FAILS: u32 = 3;
+
+/// The packing keeps up (as far as known).
+#[inline(always)]
+pub(super) fn usable() -> bool {
+    FAILS.load(Relaxed) < MAX_FAILS
+}
+
+#[inline(always)]
+pub(super) fn retry() {
+    FAILS.store(0, Relaxed);
+}
 
 pub fn stats() -> [u32; 2] {
     [LAPS.load(Relaxed), WORST.load(Relaxed)]
@@ -124,6 +140,7 @@ pub unsafe extern "C" fn scope_dma_irq() {
     if lapped || c.wrapping_sub(f.seen) >= IDLE_CYC {
         f.lost = true;
         LAPS.store(LAPS.load(Relaxed) + lapped as u32, Relaxed);
+        FAILS.store(FAILS.load(Relaxed) + lapped as u32, Relaxed);
         cut();
     } else if f.p.full() {
         cut();
@@ -199,6 +216,7 @@ impl Scope {
         let f = f();
         if !f.lost {
             f.p.finish(wr(f.s));
+            retry();
         }
         unsafe {
             w32(HIFCR, 0x3D);

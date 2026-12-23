@@ -1234,6 +1234,9 @@ impl Scope {
         if s.range != o.range || s.vzoom != o.vzoom || s.tb != o.tb || s.ac != o.ac || s.rising != o.rising || s.mode != o.mode || s.ttype != o.ttype {
             self.hw.resume();
         }
+        if s.tb != o.tb {
+            scope_fast::retry();
+        }
         if self.wave {
             // No MCX hardware: the record's scale and coupling are the DMM
             // row's, the probe does not apply; a timebase in another rate
@@ -1526,7 +1529,7 @@ impl Scope {
             self.dpo_claim(at);
         }
         let top = if on { at } else { room };
-        let fast = long && !pk && fs <= scope_fast::FAST_FS;
+        let fast = long && !pk && fs <= scope_fast::FAST_FS && scope_fast::usable();
         let top = if pk {
             top.min(CAP)
         } else if fast {
