@@ -12,6 +12,11 @@
 //   sysbus.dwt ZeroedAt   (virtual s of the last CYCCNT write, -1 = none)
 //   sysbus.dwt FwUptime   (s, -1 before the first write)
 //
+// CYCCNT stands still while the core sleeps in WFI (SleepStops, the default:
+// it counts the core's clock), and opendm40 puts it right after each sleep
+// (firmware/src/idle.rs). A write of the value it would have had without the
+// sleeps (+- 20 us) is that, not a new zero: no marker, FwUptime goes on.
+//
 using Antmicro.Renode.Core;
 using Antmicro.Renode.Logging;
 using Antmicro.Renode.Peripherals.Bus;
@@ -39,10 +44,22 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         /// its last write, unwrapped); -1 before the first write.
         public double FwUptime => ZeroedAt < 0 ? -1 : Seconds() - ZeroedAt + (double)written / frequency;
 
+        /// CYCCNT stops in WFI. False: it counts on (a core that does).
+        public bool SleepStops { get; set; } = true;
+
+        /// CYCCNT against what it would be without the sleeps (cycles): the
+        /// error the firmware's clock has after putting it right.
+        public int Drift => (int)(offset - free);
+
+        /// Virtual time (s) spent in WFI, and how often.
+        public double Slept { get; private set; }
+        public int Sleeps { get; private set; }
+
         public void Reset()
         {
             ctrl = 0;
             offset = 0;
+            free = 0;
             ZeroedAt = -1;
         }
 
@@ -68,9 +85,21 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
         {
             switch(off)
             {
-            case 0x0: ctrl = value & 1; break;
+            case 0x0:
+                ctrl = value & 1;
+                if(!hooked && machine.SystemBus.TryGetCurrentCPU(out var c) && c is TranslationCPU cpu)
+                {
+                    hooked = true;
+                    cpu.AddHookAtWfiStateChange(OnWfi);
+                }
+                break;
             case 0x4:
                 offset = value - (uint)Cycles();
+                if(ZeroedAt >= 0 && offset - free + 4000 < 8000)
+                {
+                    break;
+                }
+                free = offset;
                 ZeroedAt = Seconds();
                 written = value;
                 // The harness's clock marker (emu/emusync.py): fw uptime =
@@ -78,6 +107,24 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
                 this.Log(LogLevel.Info, "CYCCNT write 0x{0:X8} at {1}", value,
                     ZeroedAt.ToString("F6", System.Globalization.CultureInfo.InvariantCulture));
                 break;
+            }
+        }
+
+        private void OnWfi(bool asleep)
+        {
+            var now = (uint)(machine.ElapsedVirtualTime.TimeElapsed.TotalSeconds * frequency);
+            if(asleep)
+            {
+                sleepFrom = now;
+            }
+            else
+            {
+                Slept += (double)(now - sleepFrom) / frequency;
+                Sleeps++;
+                if(SleepStops)
+                {
+                    offset -= now - sleepFrom;
+                }
             }
         }
 
@@ -98,6 +145,8 @@ namespace Antmicro.Renode.Peripherals.Miscellaneous
 
         private readonly IMachine machine;
         private readonly ulong frequency;
-        private uint ctrl, offset, written;
+        // free: the offset without the sleeps (of the last real write).
+        private uint ctrl, offset, written, free, sleepFrom;
+        private bool hooked;
     }
 }

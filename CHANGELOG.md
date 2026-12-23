@@ -9,6 +9,11 @@ section named after the tag as the release notes; how to cut a release:
 
 ### Added
 
+- **The core sleeps when it has nothing to do** (owner: longer on the
+  battery). On the multimeter page the main loop ran empty 66 000 times a
+  second; now it sleeps ~90 % of the time and wakes every millisecond or for
+  USB. By the chip's datasheet ~18 mA less. Awake as before on the scope
+  page, during streams, logs and disk jobs. `DBG:SLEEP ON|OFF`, `DBG:SLEEP?`.
 - **`DBG:MUX`** (owner): the scope's gain multiplexer at the two positions
   the stock never uses; `DBG:MUX?` measures them against x20.
 - **Fault record and an immediate restart** (owner: more stability). A fault

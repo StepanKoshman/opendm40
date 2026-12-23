@@ -24,6 +24,7 @@ mod hy3131;
 mod hy3131_tables;
 mod ident;
 mod hyspi;
+mod idle;
 mod lcd;
 mod logger;
 mod inrush;
@@ -384,6 +385,7 @@ fn run(mut clk: Clock, app: &'static mut app::App) -> ! {
     // for it (until it ends).
     let mut reply_stalled = false;
     let cyc = || unsafe { mmio::r32(0xE000_1004) };
+    idle::init();
 
     loop {
         let now = clk.now_ms();
@@ -1124,6 +1126,18 @@ fn run(mut clk: Clock, app: &'static mut app::App) -> ! {
             prof::exit(prof::DMM);
             mark(5, &mut ts);
         }
+        // Nothing that is polled at once: the scope's capture, a stream or a
+        // log, a transfer to the host, a job on the disk.
+        let free = !app.scope.powered()
+            && !logger.active()
+            && !fastlog::active()
+            && !tmc.sending()
+            && !msc.reading()
+            && !screenshot::busy()
+            && !csvlog::writing()
+            && !upload::busy()
+            && reset_at.is_none();
+        idle::nap(t, now, free);
     }
 }
 
