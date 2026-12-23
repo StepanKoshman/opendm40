@@ -198,9 +198,9 @@ struct Cache {
     fresh: bool,
 }
 
-// In SRAM (.dmabuf, NOLOAD) on the device (4.8 KB out of TCM); set up by
-// `sp_init`.
-#[cfg_attr(target_os = "none", link_section = ".dmabuf")]
+// In the TCM without a flash image (the CPU's own memory: no wait while
+// the DMA fills the record in SRAM); set up by `sp_init`.
+#[cfg_attr(target_os = "none", link_section = ".tcm_buf")]
 static mut CACHE: Cache = Cache {
     seg: [su::EMPTY; scope::COLS],
     gseg: [su::EMPTY; scope::COLS],

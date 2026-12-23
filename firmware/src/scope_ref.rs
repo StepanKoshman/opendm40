@@ -40,7 +40,6 @@ pub struct Ref {
     w_t0: u32,
 }
 
-#[cfg_attr(target_os = "none", link_section = ".sram_bss")]
 static mut R: Ref = Ref { on: false, ok: false, num: 0, n: 0, t0: 0.0, dt: 0.0, vk: 0.0, v: [0; N], w_off: 0, w_n: 0, w_fs: 0, w_t0: 0 };
 
 pub fn r() -> &'static mut Ref {

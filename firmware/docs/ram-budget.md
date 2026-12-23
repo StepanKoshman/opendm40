@@ -189,10 +189,10 @@ everything, passes up to ~25 ms), so only the main loop can pack. That
 sets two modes:
 
 - **fs > 25 kS/s** (faster than 100 ms/div): the DMA writes a raw ring of
-  `CAP` = 43 008 u16 (linear or circular as before). When the
+  `CAP` = 48 128 u16 (linear or circular as before). When the
   acquisition stops, the ring is packed in place (`pack_in_place`: group
   g's 5 bytes are written after its 8 raw bytes are read, so it never
-  overtakes unread samples; ~0.7 ms for 43 008 samples, inferred from the
+  overtakes unread samples; ~0.7 ms for 43 008 samples (then), inferred from the
   instruction count). Packing during
   the capture would need the CPU at 50 MS/s (4 cycles per sample at
   200 MHz), and with the comparator trigger the main loop learns of the
@@ -283,6 +283,22 @@ while a fast capture runs. An 8-bit capture (byte DMA) is not possible
 on this board: the 3PA1030's 10 bits are PB0..PB9, and a byte read of
 GPIOB gives PB0..PB7 or PB8..PB15, never the top 8 bits.
 
+## The stack's reserve and the TCM (2026-12-23)
+
+The TCM holds .data, .bss and the stack; no DMA reaches it. Until 0.4.30
+at least 20 KiB of it had to stay free over the static worst call path,
+and soaks of 13 000 random inputs never came within 20 KB of the end. The
+floor is 8 KiB now: an overflow is a recorded fault and a restart
+(`src/guard.rs`), and the static path (23.3 KB) agrees with the measured one.
+
+- `App::new` builds straight into its static and the start-up steps run
+  after it (`App::boot`): its frame went from 22.5 to 12.6 KB; it was the
+  deepest use.
+- `scope_page::CACHE` (7.9 KB, `.tcm_buf`: in .bss but with an initial value
+  its module writes), `scope_stat::V`, `scope_ref::R` and the decoder's `ANN`
+  moved from the SRAM into the TCM (13.2 KB).
+- `scope::CAP` 41 K -> 47 K samples with the SRAM they left.
+
 ## Every static of 1 KiB or more
 
 Sizes from `llvm-nm -S` of a native release ELF (default features) of
@@ -300,7 +316,7 @@ re-run to refresh). TCM = 0x1000xxxx (shared with the stack), SRAM = 0x200xxxxx.
 | APP (TCM) | 6 672 | always (the App) | | Keep. |
 | vdisk::TAB (SRAM) | 6 420 | while USB exports the generated volume (the table regenerates on sector reads) | everything | Keep. |
 | csvlog::CAT | 12 | the cached file catalog (`MMEM:CAT?` reply, `CAT_MAX` = `RSP_MAX`), warmed before a stream starts | everything | The reply is in `csvlog::FIFO_BUF` (SRAM audit). |
-| scope_page::CACHE (SRAM) | 4 824 | the scope page (persistence a/b, overlays) | GRAPH | Same as GRAPH. |
+| scope_page::CACHE (TCM) | 7 944 | the scope page (persistence a/b, overlays) | GRAPH | Same as GRAPH. |
 | scope_page::FFT (TCM) | 4 128 | the last spectrum | | Must survive a dropped job. Keep. |
 | csvlog::TAIL (USBHS RAM) | 4 096 | a CSV recording | FIFO_BUF | In the USBHS FIFO RAM ([native-boot.md, Extra RAM areas](native-boot.md#extra-ram-areas-2026-10-30-featsram-extra-areas)). |
 | gen::WAVE (SRAM) | 4 000 | while the generator outputs (DAC DMA, circular) | everything | Keep. |
@@ -309,7 +325,7 @@ re-run to refresh). TCM = 0x1000xxxx (shared with the stack), SRAM = 0x200xxxxx.
 | fastlog::JOB (SRAM) | 1 864 | a fast-log disk session | logger::RING | Keep. |
 | scope::ROLL_COLS (SRAM) | 1 600 | roll mode | | Keep. |
 | vwrite::W0 (SRAM) | 1 376 | the writable USB volume session | | Keep. |
-| scope_ui::dec::ANN (SRAM) | 1 236 | the decoder band's kept bytes / frames (positions in the record) | the scope record | Keep (TCM until 2026-10-30: stack headroom). |
+| scope_ui::dec::ANN (TCM) | 1 236 | the decoder band's kept bytes / frames (positions in the record) | the scope record | Keep. |
 | dmm::REC_COPY (TCM) | 1 024 | always: the RAM copy of the settings / calibration record (the record is in the slow flash bank) | | Keep. |
 | bt::RX (SRAM) | 1 024 | the DMA ring, while BT is powered | | Keep. |
 

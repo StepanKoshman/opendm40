@@ -57,8 +57,7 @@ section named after the tag as the release notes; how to cut a release:
 - **Scope reference trace (REF)** (owner): hold RUN (or the run badge)
   to stop, take the screen as REF and save the capture (SCOPnnn); MF >
   Display Trace Off / GEN / REF; the gallery shows scope captures and its
-  viewer's REF loads one. The RUN key acts on release in the scope. The
-  record is 1 K samples shorter (REF's memory).
+  viewer's REF loads one. The RUN key acts on release in the scope.
 - **Ohm Null: three cells** (owner): a tap on Null steps 1 → 2 → 3 →
   off, a long press stores the shorted leads' resistance in the active
   cell (off: cell 1). The cells and the active one are kept.
@@ -76,6 +75,10 @@ section named after the tag as the release notes; how to cut a release:
   clear) are assembler with load / store multiple and the DSP instructions
   (`src/arm.rs`). In the emulator at 200 us/div: 99 frames per second
   instead of 73, the main loop twice as often.
+- **Longer scope record: 48 128 samples** instead of 44 032 up to 5 ms/div
+  and in Single; with Persist DPO / HOT 33 792, on the slow timebases
+  50 772. The memory comes from the stack's reserve, of which 20 KB were
+  never used.
 - **18 KB of flash free again** (owner: more room), 13.6 KB of it in the
   fast half: a search by trial builds (`tools/size-search.py`) for functions
   the compiler copied into their callers at a loss, fonts by number instead

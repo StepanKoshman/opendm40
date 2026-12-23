@@ -10,7 +10,7 @@
 #   (memprobe, DBG:PEEK? / POKE / MTEST?, src/memprobe.rs: not built in
 #   this fork, below)
 # Each one is a full build.sh run (link asserts: TCM stack, SRAM, regions
-# A2 / B / C; stackdepth.py --check 20480; pack + whole 128-byte blocks) into
+# A2 / B / C; stackdepth.py --check 8192; pack + whole 128-byte blocks) into
 # its own DM40_TDIR / DM40_OUT under target/variants/, so firmware/target/native
 # and opendm40.bin (the image tools/reload.sh installs) are never
 # replaced. Not run on any device. One line per variant, then PASS / FAIL.

@@ -47,7 +47,6 @@ pub struct Stat {
 #[cfg_attr(target_os = "none", link_section = ".bkp_bss")]
 static mut S: Stat = Stat { len: 0, c: [Cell::OFF; CELLS] };
 
-#[cfg_attr(target_os = "none", link_section = ".sram_bss")]
 static mut V: [[f32; MAX]; CELLS] = [[0.0; MAX]; CELLS];
 
 pub fn st() -> &'static mut Stat {

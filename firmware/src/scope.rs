@@ -67,20 +67,18 @@ const WIN: usize = 800;
 const STREAM_FS: u32 = 1_250_000;
 /// Longest busy-wait inside a poll for the post-trigger samples (us).
 const STREAM_SPIN_US: u64 = 1000;
-/// Record buffer in SRAM0 (86 KB, the SRAM budget: docs/native-boot.md
+/// Record buffer in SRAM0 (94 KB, the SRAM budget: docs/native-boot.md
 /// "Memory budget"), as CAP u16: the raw ring of the fast acquisitions
 /// (fs > PK_FS), packed in place (pack10.rs) when it stops. Slow ones
 /// (fs <= PK_FS) and the wave view keep a packed ring of PCAP samples in
 /// its first RB bytes, filled each poll from a DMA staging ring of STG
 /// raw samples at its top (`pk_drain`). Every stored record is packed.
-/// 43 K next to 0.4.0's GEN / CH2 channels and the coded ring (release/0.4.0
-/// alone has 44 K, PR #200): the largest 1 K step that leaves the 8 KiB
-/// SRAM floor (docs/native-boot.md "SRAM audit"). Debug builds with RAM-hungry features (dbg-touch
-/// 1.9 KB, acdc-trace 1.8 KB, acdc-meth 0.5 KB) give up 1 K samples each
-/// to stay above the 8 KiB SRAM floor. 42 K since 0.4.31: the REF trace
-/// (scope_ref.rs, 2 KB) took 1 K (owner 2026-12-18); 41 K: the statistics'
-/// windows of every cell (scope_stat.rs, 2 KB; owner 2026-12-19).
-pub const CAP: usize = (41
+/// The largest 1 K step that leaves the 8 KiB SRAM floor. Debug builds with
+/// RAM-hungry features (dbg-touch 1.9 KB, acdc-trace 1.8 KB, acdc-meth
+/// 0.5 KB) give up 1 K samples each to stay above it. 47 K since
+/// 2026-12-23 (41 K before): the page's column cache, the statistics, REF
+/// and the decoder's notes moved into the TCM's unused stack reserve.
+pub const CAP: usize = (47
     - cfg!(feature = "dbg-touch") as usize
     - cfg!(feature = "acdc-trace") as usize
     - cfg!(feature = "acdc-meth") as usize)
@@ -88,7 +86,7 @@ pub const CAP: usize = (41
 /// The digital phosphor's counts (scope_dpo.rs, 27 230 B, 8-bit since
 /// 0.4.25) live in the last DPO_K samples of BUF, but only while the
 /// phosphor is shown (`dpo_eff`): the rings are then that much shorter
-/// (29 K raw, 44 220 packed). Roll,
+/// (33 K raw, 50 772 packed). Roll,
 /// the wave view, the decoder's log and Persist other than DPO / HOT have
 /// the whole record (owner 2026-11-12). The claim changes in `start` only,
 /// where the record before is given up anyway.

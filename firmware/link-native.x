@@ -631,6 +631,9 @@ SECTIONS
         . = ALIGN(4);
         __bss_start = .;
         *(.bss .bss.* COMMON);
+        /* CPU-only buffers whose initial value is not zero, set up by their
+         * module (no flash image, as .dmabuf). No DMA reaches the TCM. */
+        *(.tcm_buf .tcm_buf.*);
         . = ALIGN(4);
         __bss_end = .;
     } > TCM
@@ -705,12 +708,14 @@ ASSERT(0x080A0000 - __image_end >= 2560, "less than 2.5 KiB of region C (.cold) 
  * default) / without it: static worst stack path 21 760 / 21 396 B, stack
  * 46 620 / 46 688 B, SRAM free 12 856 / 13 040 B, region B free 24 508 /
  * 31 884 B).
- *   Stack = TCM above .bss. .data/.bss may not take it below 42 KiB (the
- *   worst path + the 20 KiB build.sh requires, with ~4 KiB for statics);
- *   build.sh also checks the static worst call path itself
- *   (tools/stack-depth/stackdepth.py --check 20480), which catches frame
- *   growth this assert cannot see. (Before: measured high-water 28 412 B,
- *   emulator 2026-10-21, + 16 KiB.)
+ *   Stack = TCM above .bss: build.sh checks the static worst call path
+ *   against it (tools/stack-depth/stackdepth.py --check 8192: 8 KiB over
+ *   the worst path stay free); this assert is the coarse one. The reserve
+ *   was 20 KiB until 2026-12-23. Since then an overflow is a recorded fault
+ *   and a restart (src/guard.rs: the first KiB above .bss is read-only),
+ *   the static path agrees with the measured one (soaks of 13 000 random
+ *   inputs: 24.8 KB at most, static 25.5 then), and 20 KiB never used were
+ *   worth more as scope record.
  *   SRAM: >= 8 KiB free above .sram_bss (the last SRAM section) for DMA
  *   descriptors / buffers still to come.
  *   Region C: >= 2.5 KiB free below 0x080A0000 (4 KiB until 2026-11-28, the
@@ -740,6 +745,6 @@ ASSERT(__bkp_record_end > __bkp_record_start, "persist.rs RECORD_SPACE missing: 
 ASSERT(__bkp_bss_start >= __bkp_record_end, ".bkp_bss starts inside the settings record");
 ASSERT(__bkp_bss_end <= 0x40024F80, ".bkp_bss reaches the fault record at 0x40024F80 (fault.rs): move a buffer out");
 ASSERT(__usbhs_bss_start >= 0x40060000 && __usbhs_bss_end <= 0x40061000, ".usbhs_bss outside the 4 KiB USBHS FIFO RAM");
-ASSERT(_stack_top - __bss_end >= 42K, "TCM stack below 42 KiB (worst path ~21.5 KiB + 20 KiB headroom): move CPU-only statics to .sram_bss");
+ASSERT(_stack_top - __bss_end >= 30K, "TCM stack below 30 KiB (worst path ~23 KiB + 8 KiB headroom): move CPU-only statics to .sram_bss");
 ASSERT(ORIGIN(SRAM) + LENGTH(SRAM) - __sram_bss_end >= 8K, "less than 8 KiB of SRAM free: overlay or shrink a buffer (docs/native-boot.md memory map)");
 ASSERT(0x08080000 - __b_end >= 6K, "less than 6 KiB of zero-wait flash (region B) free: move rarely run code to .cold");
