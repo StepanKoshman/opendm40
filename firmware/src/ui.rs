@@ -1052,7 +1052,7 @@ impl DmmView {
         // start at 40 and end at 400: the strips 12..40 (the HV lightning's
         // box, which the app redraws with the layout change, `hv_warning`)
         // and 400..402 are cleared.
-        let (x0, w, cells): (i16, i16, &[u8]) = if slot { (XT_X, XT_END - XT_X, &CELLS_X[f & 3]) } else { (45, 360, &CELLS[f]) };
+        let (x0, w, cells): (i16, i16, &[u8]) = if slot { (XT_X, XT_END - XT_X, &CELLS_X[f & 3]) } else { (50, 360, &CELLS[f]) };
         // The power meter's parts layout: PARTS_DY lower (0 elsewhere).
         let md = main_dy();
         if last_slot && !slot {
@@ -1327,6 +1327,7 @@ impl DmmView {
         // label shows it ("6V" -> "60V" repaints).
         let rk = if r.auto { 255 } else { r.mode.wrapping_mul(8).wrapping_add(r.range as u8) };
         let top = (rk, hold, r.auto_plus, r.alert, self.alt && alert_alternates(hold, r.alert));
+        let temp_visible = hold <= 1 && r.alert == crate::sentinel::Alert::None;
         // Temperature: the status-bar slot shows the range state like the
         // other functions (the sensor name is the chip above; the deg F second
         // readout that used to sit here is gone: one global unit, owner).
@@ -1334,6 +1335,9 @@ impl DmmView {
             self.last_top = Some(top);
             self.last_label = self.label;
             let s = range_text(r);
+            if !temp_visible {
+                lcd::fill_rect(T_X as u16, 1, T_W as u16, 32, BAR);
+            }
             // The slot first, then the range text.
             hold_label(hold, r.alert, self.alt);
             if let (Some(l), false) = (self.label, temp) {
@@ -1343,11 +1347,14 @@ impl DmmView {
             }
             self.last_t = None;
         }
-        // The HY3131 temperature in the left gutter beside the main readout.
+        // The HY3131 temperature in the former RUN / HOLD status slot. Alerts
+        // and AutoHold take precedence while their message is shown.
         let tv = bar_temp_key();
         if self.last_t != Some(tv) || value_changed {
             self.last_t = Some(tv);
-            bar_temp(tv);
+            if temp_visible {
+                bar_temp(tv);
+            }
         }
         // Power meter: the badge shares its slot with the AUTO coupling
         // label (ui::pw `coupling` draws whichever applies).
@@ -1637,14 +1644,15 @@ pub fn slot_alert(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
     alt && alert_alternates(hold, alert)
 }
 
-/// HOLD / RUN slot of the DMM status bar. Manual HOLD keeps the stock F21
-/// "HOLD"; AutoHold is a different face so the two cannot be confused:
+/// Hold / alert slot of the DMM status bar. RUN / HOLD use a play / pause
+/// mark in the former lock position; AutoHold stays a different face so the
+/// two cannot be confused:
 /// "A-HOLD" in TEXT22 (66 px, F21 would need 103), accent blue while it waits
 /// for a stable value, inverted (dark on orange) while it shows a captured
-/// one. Slot 119..190 (after the range label; uptime from 205).
+/// one. Slot 133..202 (after the range label; uptime from 205).
 ///
 /// With no HOLD / AutoHold the slot carries the wrong-connection alert
-/// (sentinel.rs) instead of "RUN", in the same TEXT22 face: "A-JACK" white
+/// (sentinel.rs) in the same TEXT22 face: "A-JACK" white
 /// on red (the HI / LO badge red), "V-JACK?" / "LIVE?" in the stock value
 /// amber on the bar; letter-spaced 1 px, so the alert box runs to x 201
 /// (3 px before the uptime at 205) and the other states clear 190..201.
@@ -1653,6 +1661,7 @@ pub fn slot_alert(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
 #[inline(never)] // size
 fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) {
     use crate::sentinel::Alert;
+    hold_mark(hold);
     let r = rect(HOLD_X, 1, HOLD_W, 32);
     if (hold == 0 && alert != Alert::None) || slot_alert(hold, alert, alt) {
         // The alert keeps the stock slot (x 119..202), before uptime.
@@ -1672,19 +1681,37 @@ fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) {
             lcd::fill_rect(HOLD_X as u16, 29, HOLD_W as u16, 4, BAR);
             sf::label(sf::TEXT22, rect(HOLD_X, 5, HOLD_W, 24), "A-HOLD", fg, bg, 8, 0);
         }
-        _ => sf::label(sf::F21, r, if hold == 1 { "HOLD" } else { "RUN" }, STATUS_FG, BAR, 8, 0),
+        _ => lcd::fill_rect(r.x as u16, r.y as u16, r.w as u16, r.h as u16, BAR),
     }
 }
 
-/// The range box and HOLD / RUN slot in the header; the HY3131 temperature
-/// is shown in the 39 px left gutter beside the large readout (x 5..44,
-/// y 126..146). The regular readout cells start at x 45.
+/// The range box and hold alert slot in the header; the HY3131 temperature
+/// uses the former RUN / HOLD text slot in the status bar.
 const RANGE_W: i16 = 92;
-const T_X: i16 = 5;
-const T_Y: i16 = 126;
-const T_W: i16 = 39;
+const T_X: i16 = 116;
+const T_Y: i16 = 8;
+const T_W: i16 = 65;
 const HOLD_X: i16 = 133;
 const HOLD_W: i16 = 69;
+const HOLD_MARK_X: i16 = 320;
+
+/// Green play / red pause mark at the former lock position in the DMM bar.
+fn hold_mark(hold: u8) {
+    let x = HOLD_MARK_X;
+    let y = 10i16;
+    let running = hold == 0 || hold == 2;
+    let c = if running { 0x07E0 } else { 0xF800 };
+    lcd::fill_rect(x as u16, 1, 14, 30, BAR);
+    if running {
+        for row in 0..14i16 {
+            let w = 1 + (2 * row.min(13 - row)).min(11);
+            lcd::fill_rect((x + 2) as u16, (y + row) as u16, w as u16, 1, c);
+        }
+    } else {
+        lcd::fill_rect((x + 2) as u16, y as u16, 3, 14, c);
+        lcd::fill_rect((x + 8) as u16, y as u16, 3, 14, c);
+    }
+}
 
 /// The HY3131 sensor's temperature for the DMM readout (App::tick:
 /// dmm t_cj, C; NaN = none yet) as f32 bits, and its flags (bit 0 grey:
@@ -1698,9 +1725,9 @@ pub fn set_bar_temp(c: f32, f: bool, grey: bool, off: bool) {
     BAR_TF.store(grey as u8 | (f as u8) << 1 | (off as u8) << 2, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// A tap near the temperature beside the main readout turns it on / off.
+/// A tap on the status-bar temperature turns it on / off.
 pub fn bar_temp_hit(x: u16, y: u16) -> bool {
-    (0..(T_X + T_W + 4) as u16).contains(&x) && (T_Y as u16 - 4..(T_Y + 20) as u16 + 4).contains(&y)
+    ((T_X - 4) as u16..(T_X + T_W + 4) as u16).contains(&x) && (T_Y as u16 - 4..(T_Y + 20) as u16 + 4).contains(&y)
 }
 
 /// The DMM readout temperature's key (`set_bar_temp`'s value and flags).
@@ -1708,7 +1735,7 @@ fn bar_temp_key() -> u64 {
     (BAR_T.load(core::sync::atomic::Ordering::Relaxed) as u64) << 8 | BAR_TF.load(core::sync::atomic::Ordering::Relaxed) as u64
 }
 
-/// The temperature box beside the DMM readout (`bar_temp_key`):
+/// The temperature box in the DMM status bar (`bar_temp_key`):
 /// "27.3\u{2103}" (37 px letter-spaced 1: the box), whole degrees below 0
 /// and from 100, grey when the function does not read the sensor (or 5 min
 /// old); turned off (a tap): only a grey degree sign.
@@ -1725,7 +1752,19 @@ fn bar_temp(key: u64) {
     // third digit leaves no room for the tenths).
     let dec = (0.0..99.95).contains(&v) as u8;
     let u = if v.is_nan() && key & 4 == 0 { "" } else { u };
-    small_num_bg(rect(T_X, T_Y, T_W, 20), "", v, dec, u, if key & 5 != 0 { DIM } else { STATUS_FG }, BG, 4);
+    let fg = if key & 5 != 0 { DIM } else { STATUS_FG };
+    let mut buf = [0u8; 16];
+    let num = if v.is_nan() { "" } else { crate::dmm::format(&mut buf, v, dec) };
+    let unit_w = if u.is_empty() { 0 } else { 12 };
+    let num_w = T_W - unit_w;
+    if sf::text_width(sf::F21, num, -1) <= num_w {
+        sf::label(sf::F21, rect(T_X, 1, num_w, 32), num, fg, BAR, 4, -1);
+        if unit_w != 0 {
+            sf::label(sf::F14, rect(T_X + num_w, 1, unit_w, 32), u, fg, BAR, 4, 0);
+        }
+    } else {
+        small_num_bg(rect(T_X, 1, T_W, 32), "", v, dec, u, fg, BAR, 4);
+    }
 }
 
 /// FR-06 verdict badge (meter::V_*): a pill between the digits and the
@@ -2453,9 +2492,9 @@ fn battery_glyph(b: &mut [u8; 4], bars: u8) -> &str {
     char::from_u32(0x22 + bars.min(5) as u32).unwrap_or('"').encode_utf8(b)
 }
 
-/// The USB symbol (SAVE_BT 0x22, tools/mkusbglyph.py) between the BT
-/// symbol and the battery while a USB host has the meter configured (not
-/// for a charger: no enumeration).
+/// The USB symbol (SAVE_BT 0x22, tools/mkusbglyph.py) between the lock and
+/// Bluetooth symbols while a USB host has the meter configured (not for a
+/// charger: no enumeration).
 fn usb_glyph(st: &Status) -> &'static str {
     if st.usb { "\u{22}" } else { "" }
 }
@@ -2467,12 +2506,12 @@ pub const REC_CSV: Color = 0xF800;
 
 /// The REC mark of the DMM / generator status bars (CSV recording): a red
 /// dot blinking with scope_ui::rec_blink and "REC" in the bar's text
-/// colour, as the scope top bar's (scope_ui::rec_mark), between the lock
-/// (box 327..350; 8 px left of the stock place to make room for the dot)
-/// and the BT icon (390..), "REC" where it was; `y` = the row of the label box
+/// colour, as the scope top bar's (scope_ui::rec_mark), between the play / pause
+/// mark (312..) and the lock (364..388), "REC" before the lock;
+/// `y` = the row of the label box
 /// (caps 2 rows below, the dot centred on them).
-const REC_DOT: sf::Rect = rect(354, 3, 7, 7);
-const REC_TXT_X: i16 = 364;
+const REC_DOT: sf::Rect = rect(337, 3, 7, 7);
+const REC_TXT_X: i16 = 347;
 
 fn rec_dot_at(y: i16) -> sf::Rect {
     rect(REC_DOT.x, y + REC_DOT.y, REC_DOT.w, REC_DOT.h)
@@ -2486,22 +2525,27 @@ fn status_rec(st: &Status, bg: Color, y: i16) {
 /// The REC dot's blink step (App::tick on a `rec_blink` change): only the
 /// dot's box of the DMM page's (`gen` false) or the generator bar.
 pub fn status_rec_blink(st: &Status, gen: bool) {
+    if !gen && !st.csv { return; }
     let (bg, y) = if gen { (G_BAR, 11) } else { (BAR, 10) };
     crate::scope_ui::rec_dot(rec_dot_at(y), bg, st.csv && !st.rec_dim);
 }
 
 /// Right part of the DMM page status bar (34 px, stock positions): uptime,
 /// REC (CSV recording; the MIN/MAX session has its own line in the chart
-/// column), lock, BT link, USB host, battery.
+/// column), lock, USB host, BT link, battery.
 pub fn status_right(st: &Status) {
     let mut t = [0u8; 8];
     let mut b = [0u8; 4];
     let bc = if st.charging { 0x04A9 } else { STATUS_FG };
-    sf::label(sf::F21, rect(205, 5, 112, 24), hms(&mut t, st.uptime_s), STATUS_FG, BAR, 1, -1);
-    status_rec(st, BAR, 10);
-    sf::label(sf::LOCK, rect(327, 7, 24, 20), if st.locked { "\u{20}" } else { "\u{21}" }, STATUS_FG, BAR, 8, 0);
-    sf::label(sf::SAVE_BT, rect(390, 0, 16, 32), if st.bt { "\u{21}" } else { "" }, STATUS_FG, BAR, 1, 0);
-    sf::label(sf::SAVE_BT, rect(412, 0, 16, 32), usb_glyph(st), STATUS_FG, BAR, 1, 0);
+    sf::label(sf::F21, rect(205, 5, 106, 24), hms(&mut t, st.uptime_s), STATUS_FG, BAR, 1, -1);
+    lcd::fill_rect(336, 0, 144, 34, BAR);
+    if st.csv { status_rec(st, BAR, 10); }
+    let lock_x = if st.csv { 367 } else { 344 };
+    sf::label(sf::LOCK, rect(lock_x, 7, 24, 20), if st.locked { "\u{20}" } else { "\u{21}" }, STATUS_FG, BAR, 8, 0);
+    let usb_x = if st.csv { 396 } else { 378 };
+    let bt_x = if st.csv { 415 } else { 404 };
+    sf::label(sf::SAVE_BT, rect(usb_x, 0, 14, 32), usb_glyph(st), STATUS_FG, BAR, 1, 0);
+    sf::label(sf::SAVE_BT, rect(bt_x, 0, 16, 32), if st.bt { "\u{21}" } else { "" }, STATUS_FG, BAR, 1, 0);
     sf::label(sf::BATTERY, rect(435, 9, 40, 16), battery_glyph(&mut b, st.bars), bc, BAR, 8, 0);
 }
 
@@ -3220,7 +3264,7 @@ pub fn gen_run_hit(x: u16, y: u16) -> bool {
 }
 
 /// Generator bar status (ui-review #9; stock: uptime (186,0,120,36), battery
-/// (430,8,40,18)): uptime, REC, lock, BT link, USB, battery, at the DMM bar's x
+/// (430,8,40,18)): uptime, REC, lock, USB, BT link, battery, at the DMM bar's x
 /// positions (`status_right`), centred in the 36 px bar.
 pub fn gen_status(st: &Status) {
     let mut t = [0u8; 8];
@@ -3228,10 +3272,10 @@ pub fn gen_status(st: &Status) {
     let bc = if st.charging { 0x04A9 } else { STATUS_FG };
     sf::label(sf::F21, rect(186, 6, 120, 24), hms(&mut t, st.uptime_s), STATUS_FG, G_BAR, 1, -1);
     status_rec(st, G_BAR, 11);
-    sf::label(sf::LOCK, rect(327, 8, 24, 20), if st.locked { "\u{20}" } else { "\u{21}" }, STATUS_FG, G_BAR, 8, 0);
-    sf::label(sf::SAVE_BT, rect(390, 2, 16, 32), if st.bt { "\u{21}" } else { "" }, STATUS_FG, G_BAR, 1, 0);
-    sf::label(sf::SAVE_BT, rect(412, 2, 16, 32), usb_glyph(st), STATUS_FG, G_BAR, 1, 0);
-    sf::label(sf::BATTERY, rect(435, 10, 40, 16), battery_glyph(&mut b, st.bars), bc, G_BAR, 8, 0);
+    sf::label(sf::LOCK, rect(364, 8, 24, 20), if st.locked { "\u{20}" } else { "\u{21}" }, STATUS_FG, G_BAR, 8, 0);
+    sf::label(sf::SAVE_BT, rect(392, 2, 14, 32), usb_glyph(st), STATUS_FG, G_BAR, 1, 0);
+    sf::label(sf::SAVE_BT, rect(410, 2, 14, 32), if st.bt { "\u{21}" } else { "" }, STATUS_FG, G_BAR, 1, 0);
+    sf::label(sf::BATTERY, rect(428, 10, 40, 16), battery_glyph(&mut b, st.bars), bc, G_BAR, 8, 0);
 }
 
 /// `gen_preview` in strips: the wave the table holds (its `sel` + 1, the
@@ -3538,11 +3582,6 @@ pub const TILES: [(i16, i16, &str, u32); 4] = [
     (244, 166, "Settings", 0x23),
 ];
 
-/// Pressed menu tile / row: the stock tile style's second colour
-/// (gui_v2_6.h, style 0x0806c754: bg 0x2146, pressed 0x4419; its role is
-/// the RE note's guess).
-const M_PRESSED: Color = 0x4419;
-
 pub fn main_menu(combo: &str) {
     lcd::fill_rect(0, 0, lcd::W, lcd::H, M_BG);
     for i in 0..6 {
@@ -3553,7 +3592,7 @@ pub fn main_menu(combo: &str) {
 /// Menu item `i` (as `main_menu_hit`: tiles 0..3, the combined-view row 4,
 /// the gallery row 5), normal or pressed (ui-review #11: from touch-down).
 pub fn menu_item(i: usize, combo: &str, pressed: bool) {
-    let bg = if pressed { M_PRESSED } else { M_TILE };
+    let bg = if pressed { accent_colour() } else { M_TILE };
     sf::rbox(menu_item_rect(i), 8, bg, M_BG);
     if let Some(&(x, y, name, icon)) = TILES.get(i) {
         let g = char::from_u32(icon).unwrap_or(' ');

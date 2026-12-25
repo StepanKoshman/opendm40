@@ -119,6 +119,8 @@ pub const C_LOW: Color = crate::ui::VALUE_LOW;
 pub const NPAL: usize = 10;
 pub const PALETTE: [Color; NPAL] = [0xf800, 0xfd20, 0xffe0, 0x0400, 0x001f, 0x8010, 0xa145, 0xfe19, 0xfea0, 0x07ff];
 pub const COLOUR_NAMES: [&str; NPAL] = ["red", "orange", "yellow", "green", "blue", "purple", "brown", "pink", "gold", "cyan"];
+/// CH2's chooser has the extra default magenta entry before the CH1 palette.
+const CH2_COLOURS: [Color; NPAL + 1] = [C_CH2_DEFAULT, PALETTE[0], PALETTE[1], PALETTE[2], PALETTE[3], PALETTE[4], PALETTE[5], PALETTE[6], PALETTE[7], PALETTE[8], PALETTE[9]];
 /// Text on a CH1-coloured fill (zoom buttons, CHA, V/div badge, the source
 /// badge's selected half), per PALETTE entry: the stock dark text, white
 /// where dark reads worse than the stock default math panel (white on
@@ -1179,7 +1181,7 @@ fn short_scale(t: &str) -> &str {
 }
 
 /// Panel target k (`panel_rect`): a block's title or magnifier button.
-/// Pressed (`Model::pressed`): the stock pressed grey.
+/// Pressed (`Model::pressed`) and open: the user-selected accent colour.
 pub fn panel_part(m: &Model, k: usize) {
     if wide() {
         return;
@@ -1192,10 +1194,11 @@ pub fn panel_part(m: &Model, k: usize) {
     let l = block_look(m, k / 3);
     let (mut fill, mut fg) = if l.on { (l.col, l.ink) } else { (blend565(l.col, C_BAR, 80), C_FRAME) };
     if k % 3 == PART_TITLE && l.open {
-        (fill, fg) = (C_DIS, if k / 3 == BLK_CH1 { C_FILL } else { C_WHITE });
+        (fill, fg) = (crate::ui::accent_colour(), C_WHITE);
     }
     if m.pressed as usize == k + 1 {
-        fill = C_DIS;
+        fill = crate::ui::accent_colour();
+        fg = C_WHITE;
     }
     if k % 3 != PART_TITLE {
         let plus = k % 3 == PART_IN;
@@ -3649,8 +3652,8 @@ fn option_hit(r: Rect, n: usize, item_w: i16, x: i16, y: i16) -> Option<u8> {
 }
 
 /// Spinner FUN_080274b2: 5 rows of 30 px, the current item in the band;
-/// `colours`: names drawn in their palette colour (text box 56 x 13).
-fn spinner(r: Rect, clip: Rect, items: &[&str], cur: usize, colours: bool) {
+/// `palette`: optional swatch colours for the names (text box 56 x 13).
+fn spinner(r: Rect, clip: Rect, items: &[&str], cur: usize, palette: Option<&[Color]>) {
     let rows = r.h / 30;
     let band = rect(r.x, r.y + (r.h - 30) / 2, r.w, 30);
     let mut ink = [Ink::none(); 5];
@@ -3663,8 +3666,14 @@ fn spinner(r: Rect, clip: Rect, items: &[&str], cur: usize, colours: bool) {
         }
         let y = r.y + k * 30;
         let in_band = y == band.y;
-        col[k as usize] = if colours { PALETTE[idx as usize % NPAL] } else if in_band { C_WHITE } else { C_POP_BG };
-        let tr = if colours { rect(r.x + (r.w - 56) / 2, y + (30 - 13) / 2, 56, 13) } else { rect(r.x, y, r.w, 30) };
+        col[k as usize] = if let Some(palette) = palette {
+            palette[idx as usize % palette.len()]
+        } else if in_band {
+            C_WHITE
+        } else {
+            C_POP_BG
+        };
+        let tr = if palette.is_some() { rect(r.x + (r.w - 56) / 2, y + (30 - 13) / 2, 56, 13) } else { rect(r.x, y, r.w, 30) };
         ink[k as usize] = Ink::new(sf::SC_F16, tr, items[idx as usize], 8, 0);
     }
     paint(isect(r, clip), &[(K_SHAPE, C_POP_BG), (K_TEXT, C_BAR)], |x, y| {
@@ -4153,14 +4162,14 @@ pub fn draw_ch1(tab: u8, v: &PopVals) {
         1 => {
             let r = rect(SX + 79, 50, 120, 20);
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "Scale", C_BAR, 8, 0);
-            spinner(rect(SX + 84, 70, 110, 150), pc, &PROBE_NAMES, v.probe as usize, false);
+            spinner(rect(SX + 84, 70, 110, 150), pc, &PROBE_NAMES, v.probe as usize, None);
             // Stock's "Type Vol / Cur" (owner 2026-11-04): Cur shows CH1's
             // values in amperes (the probe scale: A per volt at the input).
             let r = rect(SX + 79, 224, 120, 24);
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "Type", C_BAR, 8, 0);
             option_list(rect(SX + 94, 250, 90, 24), pc, &["Vol", "Cur"], 44, v.cur as usize);
         }
-        _ => spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.colour as usize, true),
+        _ => spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.colour as usize, Some(&PALETTE)),
     }
 }
 
@@ -4170,9 +4179,9 @@ pub fn draw_channel(is_gen: bool, tab: u8, v: &PopVals) {
     let pc = rect(SX + 79, 50, 120, 250);
     if tab == 1 {
         if is_gen {
-            spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.gen_colour as usize, true);
+            spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.gen_colour as usize, Some(&PALETTE));
         } else {
-            spinner(rect(SX + 84, 70, 110, 150), pc, &CH2_COLOUR_NAMES, v.ch2_colour as usize, true);
+            spinner(rect(SX + 84, 70, 110, 150), pc, &CH2_COLOUR_NAMES, v.ch2_colour as usize, Some(&CH2_COLOURS));
         }
     } else if is_gen {
         fill_text(rect(SX + 84, 53, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 53, 110, 18), "Trace", C_FILL, 1, 0);
@@ -4214,15 +4223,15 @@ pub fn draw_math(tab: u8, v: &PopVals) {
             // Stock: FFT selected unless the mode is ABS (also while math is off).
             option_list(rect(SX + 84, 135, 110, 24), pc, &["FFT", "ABS"], 54, (v.math_mode == 6) as usize);
         }
-        1 => spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.math_colour as usize, true),
+        1 => spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.math_colour as usize, Some(&PALETTE)),
         2 => {
             let o = [v.hz_opts[0].as_str(), v.hz_opts[1].as_str(), v.hz_opts[2].as_str(), v.hz_opts[3].as_str()];
-            spinner(rect(SX + 84, 70, 110, 150), pc, &o, v.fft_hz.min(3) as usize, false)
+            spinner(rect(SX + 84, 70, 110, 150), pc, &o, v.fft_hz.min(3) as usize, None)
         }
         3 => {
             let r = rect(SX + 79, 50, 120, 20);
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "Window", C_BAR, 8, 0);
-            spinner(rect(SX + 84, 70, 110, 150), pc, &WINDOWS, v.fft_win.min(5) as usize, false);
+            spinner(rect(SX + 84, 70, 110, 150), pc, &WINDOWS, v.fft_win.min(5) as usize, None);
             let r = rect(SX + 79, 224, 120, 24);
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "FFT Unit", C_BAR, 8, 0);
             option_list(rect(SX + 94, 250, 90, 24), pc, &["dB", "Vrms"], 44, v.fft_vrms as usize);
