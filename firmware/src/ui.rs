@@ -117,16 +117,15 @@ pub const BAR_H: u16 = 34;
 /// Left edge of the DMM status-bar items (the stock's range label box).
 const BAR_X: i16 = 4;
 /// Left edge of the main readout's cells in the extra-digit layout
-/// (`CELLS_X`, 12..402): 390 px do not fit in the stock 40..400, so the
+/// (`CELLS_X`, 17..402): 385 px do not fit in the stock 40..400, so the
 /// whole number starts further left, over the stock HV lightning's box
-/// (`hv_warning` draws it small in the aux row then). As far right as the
-/// unit and the limit badge allow (their boxes from 403 / 406; the digits'
-/// ink ends ~4 px before the cells' end): the stock-sized 5 digits end at
-/// 400, the 6 should not sit much further left.
-const XT_X: i16 = 12;
+/// (`hv_warning` draws it small in the aux row then). Five pixels right of
+/// the previous layout; the last cell is narrower to keep the limit badge
+/// and unit clear.
+const XT_X: i16 = 17;
 /// Right end of the extra-digit layout's cells (and its box: it also
 /// clears the stock cells' end, 400).
-const XT_END: i16 = XT_X + 390;
+const XT_END: i16 = 402;
 /// The aux-row box of the small HV lightning (extra-digit layout): the
 /// stock lightning at half size, its baseline just below the box.
 const HV_SMALL: sf::Rect = rect(8, 37, 20, 29);
@@ -206,15 +205,14 @@ const CELLS: [[u8; 7]; 6] = [
 /// OL): the 7 cells of the reading and the extra digit's cell, all full
 /// size. Sign 30, point 18 (F78 '-' / '.' are 29 / 17 px), digits 57 (F78
 /// digits are <= 56 px wide): centred, every glyph keeps >= 1 px to its
-/// neighbours = 390 px: XT_X..XT_END (402), the ink >= 5 px before the
-/// limit badge (403).
+/// neighbours = 385 px: XT_X..XT_END (402), the last cell is 52 px wide.
 /// The layout holds whenever the extra digit can appear (`DmmView::ext_slot`),
 /// with or without it, so the digit only fills or empties the last cell.
 const CELLS_X: [[u8; 8]; 4] = [
-    [30, 57, 18, 57, 57, 57, 57, 57],
-    [30, 57, 57, 18, 57, 57, 57, 57],
-    [30, 57, 57, 57, 18, 57, 57, 57],
-    [30, 57, 57, 57, 57, 18, 57, 57],
+    [30, 57, 18, 57, 57, 57, 57, 52],
+    [30, 57, 57, 18, 57, 57, 57, 52],
+    [30, 57, 57, 57, 18, 57, 57, 52],
+    [30, 57, 57, 57, 57, 18, 57, 52],
 ];
 /// AC+DC aux rows: aux1 = AC part, aux2 = DC part (AUX_TAG 0x05 AC / 0x04 DC).
 const AUX_TAGS: [&str; 2] = ["\u{5}", "\u{4}"];
@@ -330,10 +328,8 @@ pub struct DmmView {
     last_unit: &'static str,
     last_mode: u8,
     last_top: Option<(u8, u8, bool, crate::sentinel::Alert, bool)>,
-    /// The status bar's temperature as drawn (`set_bar_temp` code) and
-    /// whether an alert holds the slot over its box.
+    /// The DMM temperature indicator as last drawn (`set_bar_temp` code).
     last_t: Option<u64>,
-    alert_slot: bool,
     /// The sensor current as drawn (`sensor_i_label`: its key, NaN bits =
     /// none; a redrawn page starts with none, its box is clear).
     last_si: u32,
@@ -720,7 +716,6 @@ impl DmmView {
             last_mode: 255,
             last_top: None,
             last_t: None,
-            alert_slot: false,
             last_si: 0x7FC0_0000,
             last_aux: [false; 2],
             alt: false,
@@ -1039,6 +1034,7 @@ impl DmmView {
         let same_layout = self.last_fmt == f && self.last_slot == slot && !recolor;
         let prev_txt = self.last_txt;
         let prev = if same_layout { core::str::from_utf8(&prev_txt[..n]).unwrap_or("") } else { "" };
+        let value_changed = !same_layout || t != prev;
         self.last_txt[..8].copy_from_slice(&tb);
         self.last_fmt = f;
         let last_slot = core::mem::replace(&mut self.last_slot, slot);
@@ -1050,17 +1046,17 @@ impl DmmView {
             _ => 3,
         };
         let mkey = r.mode | (r.cpl_auto as u8) << 4 | (r.acdc as u8) << 7 | r.power.map_or(0, |p| pk(p.coup) << 5);
-        // Extra-digit layout: CELLS_X from XT_X (12..402), the digit in the
+        // Extra-digit layout: CELLS_X from XT_X (17..402), the digit in the
         // last cell at full size; its box runs past 400 so a full draw
         // clears the stock cells' end (40..400). Leaving it, the stock cells
         // start at 40 and end at 400: the strips 12..40 (the HV lightning's
         // box, which the app redraws with the layout change, `hv_warning`)
         // and 400..402 are cleared.
-        let (x0, w, cells): (i16, i16, &[u8]) = if slot { (XT_X, XT_END - XT_X, &CELLS_X[f & 3]) } else { (40, 360, &CELLS[f]) };
+        let (x0, w, cells): (i16, i16, &[u8]) = if slot { (XT_X, XT_END - XT_X, &CELLS_X[f & 3]) } else { (45, 360, &CELLS[f]) };
         // The power meter's parts layout: PARTS_DY lower (0 elsewhere).
         let md = main_dy();
         if last_slot && !slot {
-            lcd::fill_rect(XT_X as u16, (68 + md) as u16, (40 - XT_X) as u16, 80, BG);
+            lcd::fill_rect(XT_X as u16, (68 + md) as u16, (45 - XT_X) as u16, 80, BG);
             lcd::fill_rect(400, (68 + md) as u16, (XT_END - 400) as u16, 80, BG);
         }
         // The caption after the "0L" (`ol_word`): cleared before the cells
@@ -1338,22 +1334,18 @@ impl DmmView {
             self.last_top = Some(top);
             self.last_label = self.label;
             let s = range_text(r);
-            // The slot first: an alert clears the temperature's box, then
-            // the range text is drawn (a wide one over that box).
-            let alert = hold_label(hold, r.alert, self.alt);
-            let wide = if let (Some(l), false) = (self.label, temp) {
+            // The slot first, then the range text.
+            hold_label(hold, r.alert, self.alt);
+            if let (Some(l), false) = (self.label, temp) {
                 sf::label(sf::F14, rect(BAR_X, 1, RANGE_W, 32), l, STATUS_FG, BAR, 1, 1);
-                false
             } else {
-                range_status(s)
-            };
-            self.alert_slot = alert || wide;
+                range_status(s);
+            }
             self.last_t = None;
         }
-        // The HY3131 temperature between the range and RUN (not under an
-        // alert, which takes the stock slot over its box).
+        // The HY3131 temperature in the left gutter beside the main readout.
         let tv = bar_temp_key();
-        if !self.alert_slot && self.last_t != Some(tv) {
+        if self.last_t != Some(tv) || value_changed {
             self.last_t = Some(tv);
             bar_temp(tv);
         }
@@ -1659,19 +1651,17 @@ pub fn slot_alert(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
 /// With HOLD / A-HOLD, A-JACK and LIVE? take the slot every other second
 /// (`slot_alert`); each phase repaints the whole 119..201 box.
 #[inline(never)] // size
-fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
+fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) {
     use crate::sentinel::Alert;
     let r = rect(HOLD_X, 1, HOLD_W, 32);
     if (hold == 0 && alert != Alert::None) || slot_alert(hold, alert, alt) {
-        // The alert keeps the stock slot (x 119, 83 px: the uptime from
-        // 205), over the temperature's box, which is cleared.
+        // The alert keeps the stock slot (x 119..202), before uptime.
         let (fg, bg) = if alert.red() { (0xFFFF, alert.color()) } else { (alert.color(), BAR) };
-        lcd::fill_rect(T_X as u16, 1, (119 - T_X) as u16, 32, BAR);
         lcd::fill_rect(119, 1, 83, 4, BAR);
         lcd::fill_rect(119, 29, 83, 4, BAR);
         lcd::fill_rect(202, 1, 3, 32, BAR);
         sf::label(sf::TEXT22, rect(119, 5, 83, 24), alert.badge(), fg, bg, 8, 1);
-        return true;
+        return;
     }
     // (an alert's box before: 119..202)
     lcd::fill_rect((HOLD_X + HOLD_W) as u16, 1, (205 - HOLD_X - HOLD_W) as u16, 32, BAR);
@@ -1684,20 +1674,19 @@ fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
         }
         _ => sf::label(sf::F21, r, if hold == 1 { "HOLD" } else { "RUN" }, STATUS_FG, BAR, 8, 0),
     }
-    false
 }
 
-/// The range box's width (x 4..96), the HY3131 temperature's box (x
-/// 96..133, F14 right-aligned: "27.3\u{2103}" is 33 px) and the HOLD / RUN
-/// slot after it (x 133..202, "HOLD" is 69 px; 3 px to the uptime at 205). Owner 2026-11-28: the
-/// temperature between the range and RUN, RUN moved right for it.
+/// The range box and HOLD / RUN slot in the header; the HY3131 temperature
+/// is shown in the 39 px left gutter beside the large readout (x 5..44,
+/// y 126..146). The regular readout cells start at x 45.
 const RANGE_W: i16 = 92;
-const T_X: i16 = 96;
-const T_W: i16 = 37;
+const T_X: i16 = 5;
+const T_Y: i16 = 126;
+const T_W: i16 = 39;
 const HOLD_X: i16 = 133;
 const HOLD_W: i16 = 69;
 
-/// The HY3131 sensor's temperature for the DMM status bar (App::tick:
+/// The HY3131 sensor's temperature for the DMM readout (App::tick:
 /// dmm t_cj, C; NaN = none yet) as f32 bits, and its flags (bit 0 grey:
 /// not read in this function or 5 min old, bit 1 deg F, bit 2 turned off): plain stores, the formatting is `bar_temp`'s (region B is
 /// tight; tick runs every pass).
@@ -1709,18 +1698,17 @@ pub fn set_bar_temp(c: f32, f: bool, grey: bool, off: bool) {
     BAR_TF.store(grey as u8 | (f as u8) << 1 | (off as u8) << 2, core::sync::atomic::Ordering::Relaxed);
 }
 
-/// A tap at `x` (in the bar, y < 37) on the temperature's box (a few px
-/// around it): turns the status bar temperature on / off.
-pub fn bar_temp_hit(x: u16) -> bool {
-    (T_X as u16 - 4..(T_X + T_W) as u16).contains(&x)
+/// A tap near the temperature beside the main readout turns it on / off.
+pub fn bar_temp_hit(x: u16, y: u16) -> bool {
+    (0..(T_X + T_W + 4) as u16).contains(&x) && (T_Y as u16 - 4..(T_Y + 20) as u16 + 4).contains(&y)
 }
 
-/// The status bar temperature's key (`set_bar_temp`'s value and flags).
+/// The DMM readout temperature's key (`set_bar_temp`'s value and flags).
 fn bar_temp_key() -> u64 {
     (BAR_T.load(core::sync::atomic::Ordering::Relaxed) as u64) << 8 | BAR_TF.load(core::sync::atomic::Ordering::Relaxed) as u64
 }
 
-/// The temperature box of the DMM status bar (`bar_temp_key`):
+/// The temperature box beside the DMM readout (`bar_temp_key`):
 /// "27.3\u{2103}" (37 px letter-spaced 1: the box), whole degrees below 0
 /// and from 100, grey when the function does not read the sensor (or 5 min
 /// old); turned off (a tap): only a grey degree sign.
@@ -1737,7 +1725,7 @@ fn bar_temp(key: u64) {
     // third digit leaves no room for the tenths).
     let dec = (0.0..99.95).contains(&v) as u8;
     let u = if v.is_nan() && key & 4 == 0 { "" } else { u };
-    small_num_bg(rect(T_X, 1, T_W, 32), "", v, dec, u, if key & 5 != 0 { DIM } else { STATUS_FG }, BAR, 4);
+    small_num_bg(rect(T_X, T_Y, T_W, 20), "", v, dec, u, if key & 5 != 0 { DIM } else { STATUS_FG }, BG, 4);
 }
 
 /// FR-06 verdict badge (meter::V_*): a pill between the digits and the
@@ -1853,19 +1841,15 @@ pub fn range_text(r: &Reading) -> &'static str {
 
 /// The status bar's range text in the stock F21, left in a 92 px box (x
 /// 4..96; the stock's was 105 px, the ranges' widest text "600mV" is 91;
-/// a wider one, "60 000uF", takes the 105 px over the temperature) before
-/// the HY3131 temperature (`bar_temp`, x 96..133) and the HOLD slot (x
-/// 133). The stock letter-spaces it -1; ours closes up only the ranges
-/// that need it.
+/// a wider one, "60 000uF", uses 104 px). The stock letter-spaces it -1;
+/// ours closes up only the ranges that need it.
 #[inline(never)] // .cold (link-native.x): drawn on a change only
-fn range_status(s: &str) -> bool {
-    // A text wider than the box ("60 000uF") takes the stock 105 px box
-    // over the temperature's (true: the temperature stays hidden).
+fn range_status(s: &str) {
+    // A text wider than the box ("60 000uF") takes 104 px.
     let wide = sf::text_width(sf::F21, s, 0) > RANGE_W - 1;
     let w = if wide { 104 } else { RANGE_W - 1 };
     let sp = if sf::text_width(sf::F21, s, 0) <= w { 0 } else if sf::text_width(sf::F21, s, -1) <= w { -1 } else { -2 };
     sf::label(sf::F21, rect(BAR_X, 1, w + 1, 32), s, STATUS_FG, BAR, 1, sp);
-    wide
 }
 
 fn range_rect(i: usize) -> sf::Rect {

@@ -1168,7 +1168,7 @@ impl App {
         // The external NTC (power.rs, every 2 s; NaN without it).
         self.dmm.set_ntc(self.power.ntc_t, now);
         self.gen.watch();
-        // The DMM status bar's temperature (ui::bar_temp): the external NTC
+        // The DMM readout's temperature indicator (ui::bar_temp): the external NTC
         // while connected (live in every function, owner 2026-12-12), else
         // the HY3131 sensor (grey when this function does not read it or 5
         // min without a new value).

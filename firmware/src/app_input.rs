@@ -617,8 +617,8 @@ impl App {
             View::Tcor => self.tcor_tap(clk, x, y, false),
             View::Keypad | View::Range | View::Limits | View::Record | View::Settings | View::Gen => self.tap_page(clk, x, y),
             View::Dmm => {
-                if y < 37 && ui::bar_temp_hit(x) {
-                    // The status bar temperature on / off (owner
+                if ui::bar_temp_hit(x, y) {
+                    // The DMM temperature indicator on / off (owner
                     // 2026-11-29): off = no sensor read, no gap in the
                     // readings (unless the temperature correction is on).
                     self.dmm.bar_t = !self.dmm.bar_t;
