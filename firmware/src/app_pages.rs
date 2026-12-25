@@ -156,6 +156,7 @@ impl App {
         vals[ui::S_BURDEN as usize] = if self.dmm.burden_show { "ON (A, mA, uA)" } else { "OFF (stock)" };
         vals[ui::S_ACC as usize] = if self.dmm_view.acc_on { "ON" } else { "OFF" };
         vals[ui::S_ACCENT as usize] = ui::accent_name();
+        vals[ui::S_DMM_VALUE_ACCENT as usize] = if ui::dmm_value_accent() { "Accent" } else { "Standard" };
         vals[ui::S_OHM_NEG as usize] = if self.dmm.ohm_neg { "ON" } else { "OFF (stock)" };
         vals[ui::S_TCOR as usize] = if self.dmm.tc_on { "ON" } else { "OFF" };
         vals[ui::S_REMEMBER as usize] = if self.mode_remember { "ON" } else { "OFF" };
@@ -783,6 +784,7 @@ impl App {
                         self.press_shown = None;
                         self.redraw = true;
                     }
+                    ui::S_DMM_VALUE_ACCENT => ui::set_dmm_value_accent(!ui::dmm_value_accent()),
                     ui::S_OHM_NEG => {
                         // Negative ohm: from the next reading on.
                         self.dmm.ohm_neg = !self.dmm.ohm_neg;

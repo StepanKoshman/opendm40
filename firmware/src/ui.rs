@@ -37,6 +37,7 @@ const ACCENT_COLOURS: [Color; ACCENT_NAMES.len()] = [
     0x0419, 0xB000, 0xB3A0, 0xB580, 0x02C0, 0x700E, 0x8924, 0xB452, 0xB4A0, 0x0596, 0x7BEF,
 ];
 static ACCENT_INDEX: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(ACCENT_DEFAULT);
+static DMM_VALUE_ACCENT: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(0);
 
 pub fn accent_index() -> u8 {
     ACCENT_INDEX.load(core::sync::atomic::Ordering::Relaxed).min(ACCENT_NAMES.len() as u8 - 1)
@@ -52,6 +53,18 @@ pub fn accent_colour() -> Color {
 
 pub fn accent_name() -> &'static str {
     ACCENT_NAMES[accent_index() as usize]
+}
+
+pub fn dmm_value_accent() -> bool {
+    DMM_VALUE_ACCENT.load(core::sync::atomic::Ordering::Relaxed) != 0
+}
+
+pub fn set_dmm_value_accent(on: bool) {
+    DMM_VALUE_ACCENT.store(on as u8, core::sync::atomic::Ordering::Relaxed);
+}
+
+fn dmm_value_colour() -> Color {
+    if dmm_value_accent() { accent_colour() } else { VALUE }
 }
 /// DMM readings (main value, extra digit, unit, mode glyph, aux values,
 /// meter strip): the stock value colour GUI_C_VALUE 0xFC40 (RGB 248,136,0;
@@ -223,7 +236,7 @@ const BURDEN_CAP: &str = "Burden";
 fn caption_value(cx: i16, end: i16, cap: &str, txt: &str, vcol: Color) {
     let te = (end - sf::text_width(sf::LETTERS, txt, 0) - 6).max(cx + sf::text_width(sf::F14, cap, 1) + 1);
     sf::label(sf::LETTERS, rect(te, 36, end - te, 30), txt, vcol, BG, 4, 0);
-    sf::label(sf::F14, rect(cx, 36, te - cx, 30), cap, VALUE, BG, 4, 1);
+    sf::label(sf::F14, rect(cx, 36, te - cx, 30), cap, vcol, BG, 4, 1);
 }
 
 /// Power meter, "At load" on (doc 3.16): the mark after the compensated V's
@@ -357,6 +370,8 @@ pub struct DmmView {
     pub hv_red: bool,
     /// The main digits' colour as last drawn (VALUE / VALUE_HV / VALUE_PROV).
     last_col: Color,
+    /// The main readout's smaller labels / auxiliary values' colour.
+    last_vcol: Color,
     /// Power meter shown (set by the app before `draw_static`): the
     /// history row holds the power boxes, never the bargraph.
     pub power: bool,
@@ -721,6 +736,7 @@ impl DmmView {
             bar_ol: None,
             hv_red: false,
             last_col: VALUE,
+            last_vcol: VALUE,
             power: false,
             pwc: pw::PwCache::new(),
             ohm_on: false,
@@ -990,11 +1006,16 @@ impl DmmView {
         } else if self.hv_red {
             VALUE_HV
         } else {
-            VALUE
+            dmm_value_colour()
         };
         let recolor = self.last_col != color;
         self.last_col = color;
-        let vcol = if r.prov { VALUE_PROV } else { VALUE };
+        let vcol = if r.prov { VALUE_PROV } else { dmm_value_colour() };
+        let small_recolor = self.last_vcol != vcol;
+        if small_recolor {
+            self.aux_val = [None; 2];
+            self.aux_unit = [None; 2];
+        }
         // The digits below the uncertainty (doc dmm-accuracy.md section 5):
         // grey from cell `grey` on (7: the extra digit only, 8: none).
         let ulps = if self.power { None } else { self.acc.and_then(|a| acc_ulps(r, a)) };
@@ -1055,9 +1076,10 @@ impl DmmView {
             ol_word(ow, color);
             self.ol_word = true;
         }
-        if self.last_unit != r.main.unit || self.last_mode != mkey {
+        if self.last_unit != r.main.unit || self.last_mode != mkey || small_recolor {
             self.last_unit = r.main.unit;
             self.last_mode = mkey;
+            self.last_vcol = vcol;
             // The aux row layout follows the mode (AC+DC tags, loop caption).
             self.aux_val = [None; 2];
             self.aux_unit = [None; 2];
@@ -1087,7 +1109,7 @@ impl DmmView {
                 }
             }
             lcd::fill_rect(403, (114 + md) as u16, 3, 32, BG);
-            sf::label(uf, rect(406, 114 + md, 70, 32), unit, VALUE, BG, 4, sp);
+            sf::label(uf, rect(406, 114 + md, 70, 32), unit, vcol, BG, 4, sp);
             // Stock box (437,76,32,32) align 7, widened 3 px right so the
             // 35 px AC glyph is not clipped (ends at 471, 3 px after the
             // limit badge 403..433).
@@ -1097,7 +1119,7 @@ impl DmmView {
                 Some(p) if self.power => pw_glyph(p.coup),
                 _ => mode_glyph(r.mode, r.acdc || r.power.is_some()),
             };
-            sf::label(sf::MODE, rect(437, 76 + md, 35, 32), g, VALUE, BG, 7, 0);
+            sf::label(sf::MODE, rect(437, 76 + md, 35, 32), g, vcol, BG, 7, 0);
             // The power meter's "@load" mark slot (ui::pw `coupling` redraws
             // it with the next reading; no other function paints there).
             let m = pw::LOAD_MARK;
@@ -1230,7 +1252,7 @@ impl DmmView {
                         // of the text (both labels repaint their bg).
                         let end = vx - 30 + 137;
                         let te = (end - sf::text_width(sf::LETTERS, txt, 0) - 4).max(AUX_TAG_X[i] + 24);
-                        sf::label(sf::AUX_TAG, rect(AUX_TAG_X[i], 36, te - AUX_TAG_X[i], 30), AUX_TAGS[i], VALUE, BG, 4, 0);
+                        sf::label(sf::AUX_TAG, rect(AUX_TAG_X[i], 36, te - AUX_TAG_X[i], 30), AUX_TAGS[i], vcol, BG, 4, 0);
                         sf::label(sf::LETTERS, rect(te, 36, end - te, 30), txt, vcol, BG, 4, 0);
                     } else if v.ol && !r.main.ol {
                         // "0L" with "Overflow" (F14) before it, unless the
@@ -1266,10 +1288,10 @@ impl DmmView {
                         let ut = sf::unit_text(v.unit, &mut u);
                         let sp = if hh == 1 && sf::text_width(sf::LETTERS, ut, 2) <= uw - 3 { 2 } else { 0 };
                         lcd::fill_rect((ux + 3) as u16, 36, (uw - 3) as u16, 1, BG);
-                        sf::label(sf::LETTERS, rect(ux + 3, 36 + hh, uw - 3, 30 - hh), ut, VALUE, BG, 1, sp);
+                        sf::label(sf::LETTERS, rect(ux + 3, 36 + hh, uw - 3, 30 - hh), ut, vcol, BG, 1, sp);
                         if lm {
                             let mx = ux + 3 + sf::text_width(sf::LETTERS, ut, sp) + 6;
-                            sf::label(sf::F14, rect(mx, 36, ux + uw - mx, 30), LOAD_CAP, VALUE, BG, 1, 1);
+                            sf::label(sf::F14, rect(mx, 36, ux + uw - mx, 30), LOAD_CAP, vcol, BG, 1, 1);
                         }
                     }
                     self.last_aux[i] = true;
@@ -3651,27 +3673,29 @@ pub const S_REMEMBER: u8 = 23;
 pub const S_CONT: u8 = 24;
 /// The colour used for selected controls and UI accent values.
 pub const S_ACCENT: u8 = 25;
+/// Use the selected Accent colour for the large DMM reading.
+pub const S_DMM_VALUE_ACCENT: u8 = 26;
 /// Number of settings (the value array's length).
-pub const SET_N: usize = 26;
+pub const SET_N: usize = 27;
 
 /// Row labels by id. In the Scope section without the "Scope" prefix.
 pub const SET_NAMES: [&str; SET_N] = [
     "Dim screen", "Shutdown", "Backlight", "Key/alert volume", "Bluetooth", "Start page", "Analog power",
     "DMM rate", "Smoothing", "DMM row", "Temp unit", "Swipe", "Press effect", "Tap step", "Temp correction", "Jack alerts",
     "Danger alarm", "USB disk", "Burden voltage", "Device info", "", "Accuracy", "Negative ohm",
-    "Mode Remember", "Continuity beep", "Accent",
+    "Mode Remember", "Continuity beep", "Accent", "DMM value colour",
 ];
 
 /// The sections: tab name, rows (ids, top to bottom; at most SET_ROWS_MAX).
 /// "Other" as the stock's Other Settings (USB, Bluetooth, Mode Remember
 /// there) with its Device section.
 pub const SET_TABS: [(&str, &[u8]); 6] = [
-    ("Display", &[S_BACKLIGHT, S_DIM, S_START, S_DMM_ROW, S_ACC, S_ACCENT]),
+    ("Display", &[S_BACKLIGHT, S_DIM, S_START, S_DMM_ROW, S_ACC]),
     ("Alerts", &[S_VOLUME, S_CONT, S_ALARM, S_JACK]),
     ("Power", &[S_SHUTDOWN, S_RAILS, S_REMEMBER]),
     ("Multimeter", &[S_RATE, S_SMOOTH, S_TEMP_UNIT, S_BURDEN, S_OHM_NEG, S_TCOR]),
     ("Scope", &[S_SWIPE, S_PRESS, S_TAP_STEP]),
-    ("Other", &[S_BT, S_USB, S_DEVICE]),
+    ("Other", &[S_BT, S_USB, S_ACCENT, S_DMM_VALUE_ACCENT, S_DEVICE]),
 ];
 /// The section of the USB disk row (its value follows the bus), the
 /// Device row (its page returns to it).
