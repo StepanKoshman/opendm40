@@ -21,8 +21,8 @@
 use crate::lcd::{self, Color};
 use crate::stockfont::{self as sf, rect};
 
-/// Stock dialog colours (gui_v2_6.h: title 0x04fc, body 0x10a3).
-pub const TITLE_BG: Color = 0x04FC;
+/// Dialog title follows Settings > Display > Accent.
+pub fn title_bg() -> Color { crate::ui::accent_colour() }
 const BODY_BG: Color = 0x10A3;
 const FG: Color = 0xF79E;
 const BTN: Color = 0x2966;
@@ -122,7 +122,7 @@ fn button(r: (u16, u16, u16, u16), label: &str, bg: Color) {
 /// Draw the power-off confirm.
 pub fn power_off() {
     let b = BOX;
-    centred((b.0, b.1, b.2, 40), "Power off?", FG, TITLE_BG);
+    centred((b.0, b.1, b.2, 40), "Power off?", FG, title_bg());
     centred((b.0, b.1 + 40, b.2, 60), "Cancels in 3 s", FG, BODY_BG);
     lcd::fill_rect(b.0, b.1 + 100, b.2, b.3 - 100, BODY_BG);
     frame(b, FRAME);
@@ -134,7 +134,7 @@ pub fn power_off() {
 /// readout / the side column); hit test = `power_off_hit`.
 pub fn energy_reset() {
     let b = BOX;
-    centred((b.0, b.1, b.2, 40), "Reset energy?", FG, TITLE_BG);
+    centred((b.0, b.1, b.2, 40), "Reset energy?", FG, title_bg());
     centred((b.0, b.1 + 40, b.2, 60), "Wh, VAh and the time", FG, BODY_BG);
     lcd::fill_rect(b.0, b.1 + 100, b.2, b.3 - 100, BODY_BG);
     frame(b, FRAME);
@@ -155,7 +155,7 @@ pub const FW_BAD: &str = "Not a DM40 update file";
 /// with a valid overlay) instead of deleting it.
 pub fn fw_install(keep: bool) {
     let b = BOX;
-    centred((b.0, b.1, b.2, 40), FW_TITLE, FG, TITLE_BG);
+    centred((b.0, b.1, b.2, 40), FW_TITLE, FG, title_bg());
     centred((b.0, b.1 + 40, b.2, 60), FW_BODY, FG, BODY_BG);
     lcd::fill_rect(b.0, b.1 + 100, b.2, b.3 - 100, BODY_BG);
     frame(b, FRAME);

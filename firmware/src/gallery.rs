@@ -90,7 +90,6 @@ const BAR: Color = 0x2966;
 const FG: Color = 0xF7BE;
 const M_BG: Color = 0x10A3;
 const M_TILE: Color = 0x2146;
-const ACCENT: Color = 0x04FC;
 const DIM: Color = 0x94D3;
 /// Thumbnail / viewer background, CSV panel, chart trace (ui::VALUE).
 const IMG_BG: Color = 0x0000;
@@ -98,7 +97,6 @@ const PANEL: Color = 0x0883;
 const GRID: Color = 0x2966;
 const TRACE: Color = 0xFC40;
 /// dialog.rs colours.
-const D_TITLE: Color = 0x04FC;
 const D_BODY: Color = 0x10A3;
 const D_FG: Color = 0xF79E;
 const D_BTN: Color = 0x2966;
@@ -1213,7 +1211,7 @@ fn inside(r: (u16, u16, u16, u16), x: u16, y: u16) -> bool {
 fn dialog_box(title: &str, body: &str, yes: Option<&str>) {
     let b = crate::dialog::BOX;
     let lab = |r: (u16, u16, u16, u16), s: &str, bg: Color| sf::label(sf::ASCII26, r4(r), s, D_FG, bg, 8, 1);
-    lab((b.0, b.1, b.2, 40), title, D_TITLE);
+    lab((b.0, b.1, b.2, 40), title, crate::ui::accent_colour());
     lab((b.0, b.1 + 40, b.2, 60), body, D_BODY);
     lcd::fill_rect(b.0, b.1 + 100, b.2, b.3 - 100, D_BODY);
     frame(b, D_FRAME);
@@ -2239,7 +2237,7 @@ impl Gallery {
                     let mut s = Tb::new();
                     s.s(lab);
                     val_txt(&mut s, *v, unit, true);
-                    small(rect(8, 62, 464, 16), s.str(), ACCENT, M_BG, [1, 6, 3][k]);
+                    small(rect(8, 62, 464, 16), s.str(), crate::ui::accent_colour(), M_BG, [1, 6, 3][k]);
                 }
                 sf::rbox(rect(CHART.0, CHART.1, CHART.2, CHART.3), 6, PANEL, M_BG);
                 let (px, py, pw, ph) = PLOT;

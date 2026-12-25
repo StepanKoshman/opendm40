@@ -11,7 +11,7 @@ use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use crate::lcd;
 use crate::stockfont::{self as sf, rect};
-use crate::ui::{BG, DIM, FG, SEL};
+use crate::ui::{accent_colour, BG, DIM, FG};
 
 /// Top of "opendm40"; the version, "Loading...", the bar and the note
 /// below it at fixed offsets: the block without the note sits a little
@@ -76,7 +76,7 @@ pub fn step() {
     let (x, y, w, h) = BAR;
     let inner = w - 4;
     let fill = inner * n as i16 / STEPS as i16;
-    lcd::fill_rect(x as u16 + 2, y as u16 + 2, fill as u16, h as u16 - 4, SEL);
+    lcd::fill_rect(x as u16 + 2, y as u16 + 2, fill as u16, h as u16 - 4, accent_colour());
 }
 
 /// Under the bar, once while the splash is up: why this start is slow.

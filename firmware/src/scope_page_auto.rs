@@ -320,7 +320,7 @@ impl App {
     }
 
     /// Extension words (persist::W_SCOPE_EXT..): [0] math flags / indices,
-    /// [1] math offsets, [2] FFT centre (f32 bits); 0 = defaults
+    /// [1] math offsets, [2] FFT centre (f32 bits), [6] UI accent; 0 = defaults
     /// everywhere (fields stored XOR their default).
     pub(crate) fn sp_persist_ext(&self, p: &mut [u32]) {
         let m = &self.sp.math;
@@ -382,12 +382,31 @@ impl App {
         p[5] |= (self.scope.fcnt.want as u32) << 27;
         // [5] bit 28: the CUR tab is hidden (0 = shown, including older records).
         p[5] |= (self.sp.cur_hide as u32) << 28;
+        // [6]: Settings > Display > Accent index; [7]: encoding marker for
+        // migration from the previous XOR-blue-default encoding.
+        p[6] = ui::accent_index() as u32;
+        p[7] = 0xA7CC_0001;
     }
 
     /// Preferences kept through a power-off regardless of Mode Remember:
-    /// the CH2 / GEN / math colours and whether the CUR tab is hidden.
+    /// the CH2 / GEN / math colours, UI accent, and whether the CUR tab is hidden.
     pub(crate) fn sp_restore_preferences(&mut self, p: &[u32]) {
         self.sp.cur_hide = p[5] >> 28 & 1 != 0;
+        let accent = if p[7] == 0xA7CC_0001 {
+            (p[6] & 0xF) as u8
+        } else {
+            // Before the marker, p[6] stored index XOR 4 (Blue). Translate
+            // that palette order to the new Blue-first order.
+            match ((p[6] & 0xF) as u8) ^ 4 {
+                0 => 1,
+                1 => 2,
+                2 => 3,
+                3 => 4,
+                4 => 0,
+                i => i,
+            }
+        };
+        ui::set_accent_index(accent.min(ui::ACCENT_NAMES.len() as u8 - 1));
         self.sp.math.colour = ((p[0] >> 2 & 0xF) as u8 ^ Math::DEFAULT.colour).min(su::NPAL as u8 - 1);
         su::set_ch2_colour(((p[5] >> 16 & 0xF) as u8).min(su::NPAL as u8));
         su::set_gen_colour(((p[5] >> 20 & 0xF) as u8 ^ su::GEN_COLOUR_DEFAULT).min(su::NPAL as u8 - 1));

@@ -155,6 +155,7 @@ impl App {
         vals[ui::S_USB as usize] = ui::usb_disk_name(self.usb_ro_drawn.0, self.usb_ro_drawn.1);
         vals[ui::S_BURDEN as usize] = if self.dmm.burden_show { "ON (A, mA, uA)" } else { "OFF (stock)" };
         vals[ui::S_ACC as usize] = if self.dmm_view.acc_on { "ON" } else { "OFF" };
+        vals[ui::S_ACCENT as usize] = ui::accent_name();
         vals[ui::S_OHM_NEG as usize] = if self.dmm.ohm_neg { "ON" } else { "OFF (stock)" };
         vals[ui::S_TCOR as usize] = if self.dmm.tc_on { "ON" } else { "OFF" };
         vals[ui::S_REMEMBER as usize] = if self.mode_remember { "ON" } else { "OFF" };
@@ -774,6 +775,14 @@ impl App {
                         // next reading on.
                         self.dmm_view.acc_on = !self.dmm_view.acc_on;
                     }
+                    ui::S_ACCENT => {
+                        ui::set_accent_index((ui::accent_index() + 1) % ui::ACCENT_NAMES.len() as u8);
+                        // Every screen uses this colour, so redraw the whole
+                        // current page after the setting row's press feedback.
+                        self.pressed = None;
+                        self.press_shown = None;
+                        self.redraw = true;
+                    }
                     ui::S_OHM_NEG => {
                         // Negative ohm: from the next reading on.
                         self.dmm.ohm_neg = !self.dmm.ohm_neg;
@@ -798,11 +807,15 @@ impl App {
                 // item): only that row again, with its new value, as its
                 // release (app_press.rs; drawn even when the press was too
                 // short to show). Else the page.
-                match self.pressed {
-                    Some((View::Settings, t)) if t.part == 0 && t.row & 0x80 == 0 && ui::settings_id(self.set_tab, t.row as usize) == Some(id) => {
-                        self.press_shown = self.pressed;
+                if id == ui::S_ACCENT {
+                    self.redraw = true;
+                } else {
+                    match self.pressed {
+                        Some((View::Settings, t)) if t.part == 0 && t.row & 0x80 == 0 && ui::settings_id(self.set_tab, t.row as usize) == Some(id) => {
+                            self.press_shown = self.pressed;
+                        }
+                        _ => self.redraw = true,
                     }
-                    _ => self.redraw = true,
                 }
             }
             _ => {}

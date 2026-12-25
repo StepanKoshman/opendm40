@@ -47,7 +47,6 @@ pub const C_GREEN: Color = 0x07e0; // battery bar while charging
 pub const C_DIS: Color = 0x7bef; // label button while its popup is open / pressed
 pub const C_POP_BG: Color = 0xd679; // popup page / selected tab
 pub const C_POP_TAB: Color = 0x5acb; // unselected tab / header
-pub const C_SEL: Color = 0x059e; // list selection, spinner band, slider fill
 pub const C_YELLOW: Color = 0xffe0;
 /// The extra channels' traces (opendm40, docs/scope-gen-channel.md): the
 /// generator (computed) and the DMM's CH2.
@@ -3617,14 +3616,14 @@ fn rbox_text(r: Rect, clip: Rect, radius: i16, fill: Color, outside: Color, font
 }
 
 /// Option list FUN_08026cc8: frame fill, items 1 px inset at x = 1 + i *
-/// item_w, the last item fills the rest; selected 0x059e / white text.
+/// item_w, the last item fills the rest; selected accent / white text.
 fn option_list(r: Rect, clip: Rect, items: &[&str], item_w: i16, sel: usize) {
     fill_c(r, clip, C_BAR);
     for (i, t) in items.iter().enumerate() {
         let x = 1 + i as i16 * item_w;
         let w = if i + 1 == items.len() { r.w - x - 1 } else { item_w };
         let ir = rect(r.x + x, r.y + 1, w, r.h - 2);
-        let (bg, fg) = if i == sel { (C_SEL, C_WHITE) } else { (C_POP_BG, C_BAR) };
+        let (bg, fg) = if i == sel { (crate::ui::accent_colour(), C_WHITE) } else { (C_POP_BG, C_BAR) };
         fill_text_on(ir, clip, bg, C_BAR, sf::SC_F16, ir, t, fg, 8, 0);
     }
 }
@@ -3644,6 +3643,7 @@ fn spinner(r: Rect, clip: Rect, items: &[&str], cur: usize, colours: bool) {
     let band = rect(r.x, r.y + (r.h - 30) / 2, r.w, 30);
     let mut ink = [Ink::none(); 5];
     let mut col = [0u16; 5];
+    let accent = crate::ui::accent_colour();
     for k in 0..rows.min(5) {
         let idx = cur as i16 - rows / 2 + k;
         if idx < 0 || idx >= items.len() as i16 {
@@ -3662,7 +3662,7 @@ fn spinner(r: Rect, clip: Rect, items: &[&str], cur: usize, colours: bool) {
             }
         }
         if band.has(x, y) {
-            (C_SEL, tag(1, 0))
+            (accent, tag(1, 0))
         } else if in_rbox(r, 8, 0x0f, x, y) {
             (C_BAR, tag(1, 0))
         } else {
@@ -3680,7 +3680,7 @@ fn spinner_hit(r: Rect, n: usize, cur: usize, x: i16, y: i16) -> Option<u8> {
     if idx < 0 || idx >= n as i16 { None } else { Some(idx as u8) }
 }
 
-/// Slider FUN_0802639a: track r5 0x2124 border, filled 0x059e left of the
+/// Slider FUN_0802639a: track r5 0x2124 border, filled with the accent left of the
 /// knob / 0xd679 right, knob 10 x 24 with a white 8 x 22 inner; pos =
 /// int(130 * value).
 fn slider(r: Rect, clip: Rect, pos: i16) {
@@ -3689,13 +3689,14 @@ fn slider(r: Rect, clip: Rect, pos: i16) {
     let split = r.x + pos + 5;
     let knob = rect(r.x + pos, r.y + (r.h - 24) / 2, 10, 24);
     let ki = knob.inset(1);
+    let accent = crate::ui::accent_colour();
     paint(isect(r, clip), &[(K_SHAPE, C_POP_BG)], |x, y| {
         let c = if ki.has(x, y) {
             C_WHITE
         } else if knob.has(x, y) {
             C_FILL
         } else if in_rbox(inner, 5, 0x0f, x, y) {
-            if x < split { C_SEL } else { C_POP_BG }
+            if x < split { accent } else { C_POP_BG }
         } else if in_rbox(track, 5, 0x0f, x, y) {
             C_FILL
         } else {
@@ -4338,7 +4339,8 @@ pub fn draw_tb(cur: u8) {
         };
         ink[k as usize] = Ink::new(sf::SC_F16, rect(r.x, y, TB_TIME_W, 30), TB_LABELS[idx as usize], 4, 0);
     }
-    let layers = [(K_SHAPE, C_FRAME), (K_TEXT, C_BAR), (K_TEXT, C_BAR), (K_TEXT, C_SEL), (K_TEXT, C_BAR), (K_TEXT, C_BAR)];
+    let accent = crate::ui::accent_colour();
+    let layers = [(K_SHAPE, C_FRAME), (K_TEXT, C_BAR), (K_TEXT, C_BAR), (K_TEXT, accent), (K_TEXT, C_BAR), (K_TEXT, C_BAR)];
     paint(isect(r, screen), &layers, |x, y| {
         for k in 0..5 {
             if let Some(g) = ink[k].at(x, y) {
@@ -4346,7 +4348,7 @@ pub fn draw_tb(cur: u8) {
             }
         }
         if band.has(x, y) {
-            (C_SEL, tag(1, 0))
+            (accent, tag(1, 0))
         } else if in_rbox(r, 8, 0x0f, x, y) {
             (C_BAR, tag(1, 0))
         } else {
@@ -4379,7 +4381,7 @@ fn tb_rates(cur: usize, lo: usize, hi: usize) {
         }
         let mut b = Buf::new();
         fmt_srate(&mut b, crate::scope::tb_rate(idx, lo != crate::scope::TB_MIN));
-        let (bg, fg) = if k == 2 { (C_SEL, C_POP_BG) } else { (C_BAR, C_DIS) };
+        let (bg, fg) = if k == 2 { (crate::ui::accent_colour(), C_POP_BG) } else { (C_BAR, C_DIS) };
         let r = tb_rate_rect(TB_SPIN.y + k as i16 * 30);
         fill_text_on(r, r, bg, bg, sf::SC_F12, r, b.as_str(), fg, 1, 1);
     }

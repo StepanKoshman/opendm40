@@ -29,7 +29,30 @@ pub const DIM: Color = 0x94D3; // (144, 152, 152) grid / frames
 const CHART_FRAME: Color = 0x630C;
 const CHART_GRID: Color = 0x4208;
 pub const BTN: Color = 0x2966; // (40, 44, 48) buttons / boxes
-pub const SEL: Color = 0x0419; // (0, 128, 200) selected button
+/// Settings > Display > Accent: the default blue, the other oscilloscope
+/// channel colours darkened (Purple / Brown lighter), plus grey.
+pub const ACCENT_NAMES: [&str; 11] = ["Blue", "Red", "Orange", "Yellow", "Green", "Purple", "Brown", "Pink", "Gold", "Cyan", "Gray"];
+pub const ACCENT_DEFAULT: u8 = 0;
+const ACCENT_COLOURS: [Color; ACCENT_NAMES.len()] = [
+    0x0419, 0xB000, 0xB3A0, 0xB580, 0x02C0, 0x700E, 0x8924, 0xB452, 0xB4A0, 0x0596, 0x7BEF,
+];
+static ACCENT_INDEX: core::sync::atomic::AtomicU8 = core::sync::atomic::AtomicU8::new(ACCENT_DEFAULT);
+
+pub fn accent_index() -> u8 {
+    ACCENT_INDEX.load(core::sync::atomic::Ordering::Relaxed).min(ACCENT_NAMES.len() as u8 - 1)
+}
+
+pub fn set_accent_index(index: u8) {
+    ACCENT_INDEX.store(index.min(ACCENT_NAMES.len() as u8 - 1), core::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn accent_colour() -> Color {
+    ACCENT_COLOURS[accent_index() as usize]
+}
+
+pub fn accent_name() -> &'static str {
+    ACCENT_NAMES[accent_index() as usize]
+}
 /// DMM readings (main value, extra digit, unit, mode glyph, aux values,
 /// meter strip): the stock value colour GUI_C_VALUE 0xFC40 (RGB 248,136,0;
 /// stock/re/analysis/gui_v2_6.h:157/169/243, every DMM value label of the
@@ -561,7 +584,7 @@ fn btn_pair(x: i16, y: i16, h: i16, c: Color, a: (sf::Font, &str, i16), b: (sf::
 /// "W" in the LETTERS face (our W of that face, stockfont_w.rs).
 #[inline(never)]
 fn dmm_button(i: usize, x: i16, y: i16, h: i16, outside: Color, selected: bool, mode: u8, acdc: bool, ohm_on: bool) {
-    let c = if selected { SEL } else { BTN };
+    let c = if selected { accent_colour() } else { BTN };
     sf::rbox(rect(x, y, BTN_W, h), 8, c, outside);
     let mem = SUB_MEM.load(core::sync::atomic::Ordering::Relaxed);
     match i {
@@ -1632,7 +1655,7 @@ fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) -> bool {
     lcd::fill_rect((HOLD_X + HOLD_W) as u16, 1, (205 - HOLD_X - HOLD_W) as u16, 32, BAR);
     match hold {
         2 | 3 => {
-            let (fg, bg) = if hold == 3 { (BG, VALUE) } else { (0x04FC, BAR) };
+            let (fg, bg) = if hold == 3 { (BG, VALUE) } else { (accent_colour(), BAR) };
             lcd::fill_rect(HOLD_X as u16, 1, HOLD_W as u16, 4, BAR);
             lcd::fill_rect(HOLD_X as u16, 29, HOLD_W as u16, 4, BAR);
             sf::label(sf::TEXT22, rect(HOLD_X, 5, HOLD_W, 24), "A-HOLD", fg, bg, 8, 0);
@@ -1878,7 +1901,7 @@ pub fn range_page(b: Button, sel: Option<usize>, sub: u8, note: Option<(&str, bo
     lcd::fill_rect(0, 40, lcd::W, lcd::H - 40, BG);
     sf::glyphs(sf::TEXT22, rect(0, 0, 480, 40), title, STATUS_FG, 0x2966, 8, 0);
     for (i, (name, _)) in range_items(b).iter().enumerate() {
-        let c = if Some(i) == sel { SEL } else { 0x2966 };
+        let c = if Some(i) == sel { accent_colour() } else { 0x2966 };
         sf::rbox(range_rect(i), 6, c, BG);
         sf::glyphs(sf::TEXT22, range_rect(i), name, STATUS_FG, c, 8, 0);
     }
@@ -1895,7 +1918,7 @@ pub fn range_page(b: Button, sel: Option<usize>, sub: u8, note: Option<(&str, bo
         // current for in-circuit measurements; then OCOMP, a toggle.
         // `sub` = Dmm::ohm_sub here (variant, OCOMP << 1).
         for (i, name) in OHM_BTNS.iter().enumerate() {
-            let c = if ohm_btn_on(i, sub) { SEL } else { 0x2966 };
+            let c = if ohm_btn_on(i, sub) { accent_colour() } else { 0x2966 };
             let r = ohm_btn_rect(i);
             sf::rbox(r, 6, c, BG);
             sf::glyphs(sf::TEXT22, r, name, STATUS_FG, c, 8, 0);
@@ -1906,7 +1929,7 @@ pub fn range_page(b: Button, sel: Option<usize>, sub: u8, note: Option<(&str, bo
         // opendm40 adds the AUTO coupling ("AC/DC": AUTO is the range button
         // above), so four on the range grid's columns (`cpl_rect`).
         for (i, name) in CPL_NAMES.iter().enumerate() {
-            let c = if i as u8 == sub { SEL } else { 0x2966 };
+            let c = if i as u8 == sub { accent_colour() } else { 0x2966 };
             let r = cpl_rect(i);
             sf::rbox(r, 6, c, BG);
             sf::glyphs(sf::TEXT22, r, name, STATUS_FG, c, 8, 0);
@@ -1946,7 +1969,7 @@ pub fn ohm_null_button((cells, sel): ([f32; 3], u8)) {
         } else {
             t.push("-");
         }
-        SEL
+        accent_colour()
     } else {
         t.push("off");
         0x2966
@@ -1990,8 +2013,8 @@ pub fn fuse_screen(stage: u8, res: crate::sentinel::FuseRes, buf: &mut [u8; 32])
         _ => "",
     };
     match (stage, res) {
-        (0, _) => crate::dialog::fuse_check("Fuse check", crate::dialog::TITLE_BG, "Lead from V/ohm jack to A", "nothing else connected", Some("Cancel"), Some("Start")),
-        (1, _) | (_, F::Busy | F::Idle) => crate::dialog::fuse_check("Fuse check", crate::dialog::TITLE_BG, "Measuring ...", "expect ~48 \u{3a9}", Some("Cancel"), None),
+        (0, _) => crate::dialog::fuse_check("Fuse check", crate::dialog::title_bg(), "Lead from V/ohm jack to A", "nothing else connected", Some("Cancel"), Some("Start")),
+        (1, _) | (_, F::Busy | F::Idle) => crate::dialog::fuse_check("Fuse check", crate::dialog::title_bg(), "Measuring ...", "expect ~48 \u{3a9}", Some("Cancel"), None),
         (_, F::Ok(_)) => crate::dialog::fuse_check("Fuse OK", crate::dialog::FUSE_OK_BG, ohm, "A input path intact", Some("Again"), Some("OK")),
         (_, F::Open) => crate::dialog::fuse_check("Fuse open", crate::dialog::FUSE_BAD_BG, "OL: no path from V to A", "Replace: 10 A ceramic fuse", Some("Again"), Some("OK")),
         (_, F::Odd(_)) => crate::dialog::fuse_check("Check leads", crate::dialog::FUSE_ODD_BG, ohm, "One lead V/ohm to A only", Some("Again"), Some("OK")),
@@ -2052,7 +2075,7 @@ pub fn set_rec_on(on: bool) {
 #[inline(never)]
 pub fn record_button(r: sf::Rect, pressed: bool) {
     let c = if pressed {
-        K_SEL
+        accent_colour()
     } else if REC_ON.load(core::sync::atomic::Ordering::Relaxed) {
         REC_CSV
     } else {
@@ -2112,7 +2135,7 @@ pub const RP_INRUSH: u8 = 121;
 pub fn range_press(b: Button, t: u8, sel: Option<usize>, sub: u8, on: bool) {
     let Some((r, item)) = range_press_item(b, t, sel, sub) else { return };
     let Some((name, selected)) = item else { return record_button(r, on) };
-    let c = if on { K_SEL } else if selected { SEL } else { 0x2966 };
+    let c = if on { accent_colour() } else if selected { accent_colour() } else { 0x2966 };
     sf::rbox(r, 6, c, BG);
     sf::glyphs(sf::TEXT22, r, name, STATUS_FG, c, 8, 0);
 }
@@ -2269,7 +2292,7 @@ pub fn temp_key(p: &TempPage, code: u8, pressed: bool) {
         return record_button(r, pressed);
     }
     let sel = code < 7 && code == p.sensor;
-    let c = if pressed { K_SEL } else if sel { SEL } else { 0x2966 };
+    let c = if pressed { accent_colour() } else if sel { accent_colour() } else { 0x2966 };
     let mut b = [0u8; 24];
     let mut t = [0u8; 16];
     let txt: &str = match code {
@@ -2292,7 +2315,7 @@ pub fn temp_key(p: &TempPage, code: u8, pressed: bool) {
     };
     if code == TK_OFFS {
         // The value field: darker than the keys, the value in orange.
-        let c = if pressed { K_SEL } else { BAR };
+        let c = if pressed { accent_colour() } else { BAR };
         sf::rbox(r, 6, c, BG);
         sf::glyphs(sf::TEXT22, r, txt, VALUE, c, 8, 0);
     } else {
@@ -3114,13 +3137,13 @@ pub fn gen_box_hit(x: u16, y: u16) -> Option<usize> {
 
 /// Value / unit row of generator box `k` (the frequency keypad types into
 /// box 0's). `letters`: the value in LETTERS (digits), else TEXT22 ("auto").
-/// `bg`: the box's colour (G_BOX; K_SEL pressed).
+/// `bg`: the box's colour (G_BOX; accent while pressed).
 fn gen_box_value(k: usize, v: &str, letters: bool, unit: &str, fg: Color, bg: Color) {
     gen_box_value_bg(k, v, letters, unit, fg, bg, bg);
 }
 
 /// `gen_box_value` with the value field's background `vbg` (the keypad's
-/// selected prefill: K_SEL).
+/// selected prefill: accent).
 fn gen_box_value_bg(k: usize, v: &str, letters: bool, unit: &str, fg: Color, vbg: Color, bg: Color) {
     let y = GEN_BOX_Y[k];
     sf::label(if letters { sf::LETTERS } else { sf::TEXT22 }, rect(262, y + 33, 150, 30), v, fg, vbg, 4, 0);
@@ -3132,10 +3155,10 @@ fn gen_box_note(k: usize, note: &str, fg: Color, bg: Color) {
     sf::label(sf::F14, rect(360, GEN_BOX_Y[k] + 3, 112, 26), note, fg, bg, 4, 1);
 }
 
-/// Box `k` (0..3; 4 = the wave drop-down) normal or pressed (K_SEL, the
+/// Box `k` (0..3; 4 = the wave drop-down) normal or pressed (accent, the
 /// keypads' pressed colour; ui-review #11: feedback from touch-down).
 pub fn gen_press(g: &gen::Gen, k: usize, pressed: bool) {
-    let bg = if pressed { K_SEL } else { G_BOX };
+    let bg = if pressed { accent_colour() } else { G_BOX };
     if k == 5 {
         gen_mod_box(g, bg);
         return;
@@ -3444,7 +3467,7 @@ pub fn keypad(kind: u8, title: &str, input: &str, unit: &str, sel: bool) {
     }
 }
 
-/// Keypad key `code` normal or pressed (stock pressed colour 0x04FC;
+/// Keypad key `code` normal or pressed (the selected accent colour;
 /// ui-review #11: feedback at touch-down).
 /// The box of keypad key `code` (`keypad_key`).
 pub fn keypad_key_rect(kind: u8, code: u8) -> Option<sf::Rect> {
@@ -3453,7 +3476,7 @@ pub fn keypad_key_rect(kind: u8, code: u8) -> Option<sf::Rect> {
 
 pub fn keypad_key(kind: u8, code: u8, pressed: bool) {
     if let Some(&(r, l, c)) = keypad_keys(kind).iter().find(|k| k.2 == code && code != 0) {
-        let bg = if pressed { K_SEL } else { K_KEY };
+        let bg = if pressed { accent_colour() } else { K_KEY };
         sf::rbox(r, 4, bg, K_PANEL);
         sf::glyphs(if l.len() > 1 || c == b'<' { sf::TEXT22 } else { K_FONT }, r, l, STATUS_FG, bg, 8, 0);
     }
@@ -3461,21 +3484,20 @@ pub fn keypad_key(kind: u8, code: u8, pressed: bool) {
 
 /// Selected keypad text (the prefilled current value): the stock pressed-key
 /// colour as the field background.
-const K_SEL: Color = 0x04FC;
 
 /// The typed text: in the page's frequency field, or the popup's value box.
 /// `sel`: the prefilled value, selected (see `keypad`).
 pub fn keypad_input(freq: bool, input: &str, unit: &str, sel: bool) {
     if freq {
         if sel {
-            gen_box_value_bg(0, input, true, unit, STATUS_FG, K_SEL, G_BOX);
+            gen_box_value_bg(0, input, true, unit, STATUS_FG, accent_colour(), G_BOX);
         } else {
-            gen_box_value(0, input, true, unit, K_SEL, G_BOX);
+            gen_box_value(0, input, true, unit, accent_colour(), G_BOX);
         }
         gen_box_note(0, "", G_DIM, G_BOX);
     } else {
         // 300..439: room for "-12.345" (112 px); titles end before 300.
-        let (fg, bg) = if sel { (STATUS_FG, K_SEL) } else { (0x0000, K_PANEL) };
+        let (fg, bg) = if sel { (STATUS_FG, accent_colour()) } else { (0x0000, K_PANEL) };
         sf::label(sf::LETTERS, rect(300, 104, 139, 34), input, fg, bg, 4, 0);
         sf::label(sf::TEXT22, rect(446, 110, 30, 22), unit, 0x0000, K_PANEL, 1, 0);
     }
@@ -3501,7 +3523,6 @@ pub fn keypad_hit(kind: u8, x: u16, y: u16) -> Option<u8> {
 
 const M_BG: Color = 0x10A3;
 const M_TILE: Color = 0x2146;
-const M_ACCENT: Color = 0x04FC;
 const ICONS: sf::Font = sf::Font::stock(0x0805_592C);
 
 pub const TILES: [(i16, i16, &str, u32); 4] = [
@@ -3628,22 +3649,24 @@ pub const S_REMEMBER: u8 = 23;
 /// The continuity / diode beeper: Always (owner 2026-11-03, the default:
 /// heard at 0 % volume too) or with the key / alert volume (0 % = silent).
 pub const S_CONT: u8 = 24;
+/// The colour used for selected controls and UI accent values.
+pub const S_ACCENT: u8 = 25;
 /// Number of settings (the value array's length).
-pub const SET_N: usize = 25;
+pub const SET_N: usize = 26;
 
 /// Row labels by id. In the Scope section without the "Scope" prefix.
 pub const SET_NAMES: [&str; SET_N] = [
     "Dim screen", "Shutdown", "Backlight", "Key/alert volume", "Bluetooth", "Start page", "Analog power",
     "DMM rate", "Smoothing", "DMM row", "Temp unit", "Swipe", "Press effect", "Tap step", "Temp correction", "Jack alerts",
     "Danger alarm", "USB disk", "Burden voltage", "Device info", "", "Accuracy", "Negative ohm",
-    "Mode Remember", "Continuity beep",
+    "Mode Remember", "Continuity beep", "Accent",
 ];
 
 /// The sections: tab name, rows (ids, top to bottom; at most SET_ROWS_MAX).
 /// "Other" as the stock's Other Settings (USB, Bluetooth, Mode Remember
 /// there) with its Device section.
 pub const SET_TABS: [(&str, &[u8]); 6] = [
-    ("Display", &[S_BACKLIGHT, S_DIM, S_START, S_DMM_ROW, S_ACC]),
+    ("Display", &[S_BACKLIGHT, S_DIM, S_START, S_DMM_ROW, S_ACC, S_ACCENT]),
     ("Alerts", &[S_VOLUME, S_CONT, S_ALARM, S_JACK]),
     ("Power", &[S_SHUTDOWN, S_RAILS, S_REMEMBER]),
     ("Multimeter", &[S_RATE, S_SMOOTH, S_TEMP_UNIT, S_BURDEN, S_OHM_NEG, S_TCOR]),
@@ -3833,7 +3856,7 @@ pub fn settings(tab: u8, vals: &[&str]) {
             Some(p) if p.row == 0x80 | i as u8 => p.on,
             Some(_) => continue,
         };
-        let bg = if pressed { K_SEL } else if i == tab { SEL } else { M_TILE };
+        let bg = if pressed { accent_colour() } else if i == tab { accent_colour() } else { M_TILE };
         let r = st_tab(i);
         sf::rbox(r, 6, bg, M_BG);
         // Left-aligned, 5 px in: "Multimeter" (110 px in the stock
@@ -3848,8 +3871,8 @@ pub fn settings(tab: u8, vals: &[&str]) {
             continue;
         }
         let (bg, vfg) = match only {
-            None => (M_TILE, M_ACCENT),
-            Some(p) if p.row as usize == i && p.part == 0 => if p.on { (K_SEL, STATUS_FG) } else { (M_TILE, M_ACCENT) },
+            None => (M_TILE, accent_colour()),
+            Some(p) if p.row as usize == i && p.part == 0 => if p.on { (accent_colour(), STATUS_FG) } else { (M_TILE, accent_colour()) },
             Some(_) => continue,
         };
         sf::rbox(r, 6, bg, M_BG);
@@ -3875,12 +3898,12 @@ fn st_stepper(i: usize, id: u8, val: &str, only: Option<RowPress>) {
         let name = SET_NAMES[id as usize];
         sf::glyphs(sf::TEXT22, rect(ST_TXT_X, r.y, ST_MINUS_X - 4 - ST_TXT_X, r.h), name, STATUS_FG, M_TILE, 1, 0);
         let vx = ST_MINUS_X + ST_KEY_W + 4;
-        sf::glyphs(sf::TEXT22, rect(vx, r.y, ST_PLUS_X - 4 - vx, r.h), val, M_ACCENT, M_TILE, 8, 0);
+        sf::glyphs(sf::TEXT22, rect(vx, r.y, ST_PLUS_X - 4 - vx, r.h), val, accent_colour(), M_TILE, 8, 0);
     }
     for (d, x, t) in [(-1, ST_MINUS_X, "-"), (1, ST_PLUS_X, "+")] {
         let bg = match only {
-            None => M_ACCENT,
-            Some(p) if p.part == d => if p.on { KEY_PRESSED } else { M_ACCENT },
+            None => accent_colour(),
+            Some(p) if p.part == d => if p.on { KEY_PRESSED } else { accent_colour() },
             Some(_) => continue,
         };
         let k = rect(x, r.y + 4, ST_KEY_W, r.h - 8);
@@ -3955,8 +3978,8 @@ pub fn list_page(title: &str, names: &[&str], vals: &[&str]) {
     for (i, name) in names.iter().enumerate().take(SET_ROWS) {
         // Pressed: the keypads' pressed colour, the value white on it.
         let (bg, vfg) = match only {
-            None => (M_TILE, M_ACCENT),
-            Some(p) if p.row as usize == i && p.part == 0 => if p.on { (K_SEL, STATUS_FG) } else { (M_TILE, M_ACCENT) },
+            None => (M_TILE, accent_colour()),
+            Some(p) if p.row as usize == i && p.part == 0 => if p.on { (accent_colour(), STATUS_FG) } else { (M_TILE, accent_colour()) },
             Some(_) => continue,
         };
         let r = set_row(i);
@@ -3978,8 +4001,8 @@ fn set_stepper(i: usize, val: &str, minus_x: i16) {
     let r = set_row(i);
     for (d, x) in [(-1, minus_x), (1, STEP_PLUS_X)] {
         let bg = match only {
-            None => M_ACCENT,
-            Some(p) if p.part == d => if p.on { KEY_PRESSED } else { M_ACCENT },
+            None => accent_colour(),
+            Some(p) if p.part == d => if p.on { KEY_PRESSED } else { accent_colour() },
             Some(_) => continue,
         };
         let k = rect(x, r.y + 3, STEP_KEY_W, r.h - 6);
@@ -3996,7 +4019,7 @@ fn set_stepper(i: usize, val: &str, minus_x: i16) {
         return;
     }
     let vx = minus_x + STEP_KEY_W + 6;
-    sf::glyphs(sf::TEXT22, rect(vx, r.y, step_value_w(minus_x), r.h), val, M_ACCENT, M_TILE, 8, 0);
+    sf::glyphs(sf::TEXT22, rect(vx, r.y, step_value_w(minus_x), r.h), val, accent_colour(), M_TILE, 8, 0);
 }
 
 /// Width of a stepper's value box between the "-" key at `minus_x` and "+".
@@ -4099,7 +4122,7 @@ pub fn record_page(vals: [&str; 3], free: &str, recording: bool) {
         return;
     }
     let r = set_row(REC_START_ROW);
-    let (t, bg) = if recording { ("Stop recording", 0xF800) } else { ("Start recording", M_ACCENT) };
+    let (t, bg) = if recording { ("Stop recording", 0xF800) } else { ("Start recording", accent_colour()) };
     let bg = if only.is_some_and(|p| p.on) { KEY_PRESSED } else { bg };
     sf::rbox(r, 6, bg, M_BG);
     sf::glyphs(sf::TEXT22, r, t, STATUS_FG, bg, 8, 0);
@@ -4164,6 +4187,6 @@ pub fn device_page(lines: &[(&str, &str)]) {
         let y = 48 + i as i16 * 34;
         sf::rbox(rect(8, y, 464, 30), 6, M_TILE, M_BG);
         sf::glyphs(sf::TEXT22, rect(20, y, 180, 30), label, STATUS_FG, M_TILE, 1, 0);
-        sf::glyphs(sf::TEXT22, rect(200, y, DEVICE_VALUE_W, 30), value, M_ACCENT, M_TILE, 1, 0);
+        sf::glyphs(sf::TEXT22, rect(200, y, DEVICE_VALUE_W, 30), value, accent_colour(), M_TILE, 1, 0);
     }
 }

@@ -41,11 +41,10 @@ const RCOL_R: i16 = 476;
 const RCOL_Y: [i16; 4] = [176, 190, 245, 259];
 /// Shaded background of the 100 ms window and the t = 0 line.
 const WIN_BG: Color = 0x1967;
-const T0: Color = SEL;
 /// Trace colour (the DMM chart's).
 const TRACE: Color = 0xFC40;
 /// State line colours.
-pub const C_ARMED: Color = 0x04FC;
+pub fn armed_colour() -> Color { crate::ui::accent_colour() }
 pub const C_TRIG: Color = VALUE;
 pub const C_OK: Color = 0x07E0;
 pub const C_WARN: Color = 0xFD20;
@@ -96,7 +95,7 @@ pub fn page(v: &Vals) {
 
 /// The threshold value between the stepper keys.
 pub fn thr(t: &str) {
-    sf::label(sf::TEXT22, THR_VAL, t, C_ARMED, BG, 8, 0);
+    sf::label(sf::TEXT22, THR_VAL, t, armed_colour(), BG, 8, 0);
 }
 
 /// Value + unit of the two result boxes ("" = none: "---").
@@ -205,7 +204,7 @@ pub fn trace(t: Option<&[u16]>, zf: f32, b: f32) {
             } else if edge {
                 DIM
             } else if x == x0 {
-                T0
+                crate::ui::accent_colour()
             } else if grid {
                 DIM
             } else {
