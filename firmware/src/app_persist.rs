@@ -189,6 +189,7 @@ impl App {
         self.scope.roll = self.roll;
         self.rails_both = p[11] & 1 != 0;
         self.sp_restore(p[1], p[11]);
+        self.sp_restore_preferences(&p[crate::persist::W_SCOPE_EXT..]);
         if cont {
             self.sp_restore_ext(&p[crate::persist::W_SCOPE_EXT..]);
         }

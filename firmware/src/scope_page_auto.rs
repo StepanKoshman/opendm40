@@ -380,6 +380,17 @@ impl App {
             << 24;
         // [5] bit 27: Trigger > Counter.
         p[5] |= (self.scope.fcnt.want as u32) << 27;
+        // [5] bit 28: the CUR tab is hidden (0 = shown, including older records).
+        p[5] |= (self.sp.cur_hide as u32) << 28;
+    }
+
+    /// Preferences kept through a power-off regardless of Mode Remember:
+    /// the CH2 / GEN / math colours and whether the CUR tab is hidden.
+    pub(crate) fn sp_restore_preferences(&mut self, p: &[u32]) {
+        self.sp.cur_hide = p[5] >> 28 & 1 != 0;
+        self.sp.math.colour = ((p[0] >> 2 & 0xF) as u8 ^ Math::DEFAULT.colour).min(su::NPAL as u8 - 1);
+        su::set_ch2_colour(((p[5] >> 16 & 0xF) as u8).min(su::NPAL as u8));
+        su::set_gen_colour(((p[5] >> 20 & 0xF) as u8 ^ su::GEN_COLOUR_DEFAULT).min(su::NPAL as u8 - 1));
     }
 
     pub(crate) fn sp_restore_ext(&mut self, p: &[u32]) {
@@ -420,8 +431,6 @@ impl App {
         }
         self.scope.fcnt.want = p[5] >> 27 & 1 != 0;
         self.ch2.pos = (p[5] as u16 as i16).clamp(-392, 392);
-        su::set_ch2_colour(((p[5] >> 16 & 0xF) as u8).min(su::NPAL as u8));
-        su::set_gen_colour(((p[5] >> 20 & 0xF) as u8 ^ su::GEN_COLOUR_DEFAULT).min(su::NPAL as u8 - 1));
         self.scope.ch2_pos = self.ch2.pos;
         self.scope.ch2_on = self.ch2.on;
         st.runt_row = dd.runt_row + (p[3] >> 16) as u16 as i16 as i32;
