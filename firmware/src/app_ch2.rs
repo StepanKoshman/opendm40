@@ -248,6 +248,31 @@ impl App {
         self.last_raw = None;
     }
 
+    /// DMM channel menu: select the DC or AC voltage row used by CH2.
+    #[inline(never)]
+    pub(super) fn ch2_coupling(&mut self, clk: &mut Clock, ac: bool) {
+        let now = clk.now_ms();
+        if self.scope.wave_on() {
+            self.toast(now, "CH2: not in the Wave view", false);
+            return;
+        }
+        if self.dmm.button() != Button::Volt || self.dmm.pw.on {
+            self.toast(now, "Coupling: V function only", false);
+            return;
+        }
+        if crate::csvlog::active() || (crate::hy3131::streaming() && !self.ch2.live) {
+            self.toast(now, "DMM: recording runs", false);
+            return;
+        }
+        let sub = ac as u8;
+        if self.dmm.sub() != sub {
+            self.dmm.set_sub(clk, sub);
+            self.ch2.quick = self.ch2.live;
+            self.func_changed();
+            self.last_raw = None;
+        }
+    }
+
     /// MF > Display CH2 V/div - / +: the next `scope::wave_steps` value
     /// (screen only: the DMM range stays).
     pub(super) fn ch2_step(&mut self, up: bool, now: u64) {

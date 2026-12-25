@@ -3520,12 +3520,14 @@ pub struct PopVals {
     pub ac: bool,
     pub probe: u8,
     pub colour: u8,
+    pub ch1_on: bool,
     pub math_colour: u8,
     /// Measure grid cell under the finger (0x7bef while pressed).
     pub pressed_cell: Option<u8>,
     /// Math popup: mode (5 FFT, 6 ABS), Hz/div choice 0..3 and its four
     /// labels (ascending), FFT window, FFT unit Vrms.
     pub math_mode: u8,
+    pub math_mode_on: bool,
     pub fft_hz: u8,
     pub hz_opts: [Txt; 4],
     pub fft_win: u8,
@@ -3552,6 +3554,14 @@ pub struct PopVals {
     /// The multimeter's function as CH2's unit: 0 V, 1 A, 2 another one
     /// (neither shown selected).
     pub ch2_func: u8,
+    /// Current DMM (CH2) and GEN colour indices.
+    pub ch2_colour: u8,
+    pub gen_colour: u8,
+    pub ch2_ac: bool,
+    pub gen_output: bool,
+    pub gen_wave: crate::gen::Wave,
+    pub gen_freq: Txt,
+    pub gen_amp: Txt,
     /// MF > Measure: the next picked item measures CH2 (the Source cell).
     pub meas_src2: bool,
     /// MF > Measure: the next inter-channel item is CH1 to REF (else to
@@ -3568,6 +3578,8 @@ pub enum Popup {
     Mf(u8),
     Ch1(u8),
     Math(u8),
+    Dmm(u8),
+    Gen(u8),
     /// opendm40 timebase list (tap on the timebase badge): the timebase index
     /// in the list's centre band.
     Tb(u8),
@@ -3722,7 +3734,7 @@ const MF_PAGE_H: [i16; 5] = [185, 200, 225, 55, dec::PAGE_H];
 pub fn popup_box(p: Popup) -> Option<Rect> {
     match p {
         Popup::Mf(t) => Some(rect(13, 20, 401, 40 + MF_PAGE_H[t.min(4) as usize])),
-        Popup::Ch1(_) | Popup::Math(_) => Some(rect(SX, 20, 200, 281)),
+        Popup::Ch1(_) | Popup::Math(_) | Popup::Dmm(_) | Popup::Gen(_) => Some(rect(SX, 20, 200, 281)),
         _ => None,
     }
 }
@@ -3817,19 +3829,10 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
             // opendm40: the computed generator trace.
             fill_c(rect(14, 161, 399, 50), pc, C_POP_BG);
             fill_text(GT_LABEL, pc, C_POP_BG, sf::SC_F16, GT_LABEL, "Trace (GEN / REF):", C_FILL, 1, 0);
-            let mut gb = Buf::new();
-            gb.push("Color: ").push(COLOUR_NAMES[gen_colour_idx() as usize % NPAL]);
-            rbox_text(GT_COLOUR, pc, 8, c_gen(), C_POP_BG, sf::SC_F16, gb.as_str(), CH1_INK[gen_colour_idx() as usize % NPAL]);
             // Off / the computed GEN trace / REF (scope_ref.rs) in its place.
-            option_list(GT_LIST, pc, &["Off", "GEN", "REF"], 44, if v.gen_trace { 1 } else if v.ref_on { 2 } else { 0 });
-            // opendm40: the DMM as CH2 and its V/div.
+            option_list(GT_LIST, pc, &["Off", "REF"], 44, v.ref_on as usize);
+            // DMM V/div remains adjustable from Display.
             fill_c(rect(14, 211, 399, 49), pc, C_POP_BG);
-            fill_text(C2_LABEL, pc, C_POP_BG, sf::SC_F16, C2_LABEL, "CH2 (DMM):", C_FILL, 1, 0);
-            let mut cb = Buf::new();
-            cb.push("Color: ").push(CH2_COLOUR_NAMES[ch2_colour_idx() as usize % (NPAL + 1)]);
-            rbox_text(C2_COLOUR, pc, 8, c_ch2(), C_POP_BG, sf::SC_F16, cb.as_str(), c_ch2_ink());
-            option_list(C2_LIST, pc, &["On", "Off"], 44, if v.ch2_on { 0 } else { 1 });
-            option_list(C2_UNIT, pc, &["V", "A"], 44, v.ch2_func as usize);
             if v.ch2_on {
                 rbox_text(C2_MINUS, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "-", C_WHITE);
                 rbox_text(C2_PLUS, pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "+", C_WHITE);
@@ -3846,6 +3849,12 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
             fill_c(rect(14, 116, 399, 70), pc, C_POP_BG);
             fill_text(TT_LABEL, pc, C_POP_BG, sf::SC_F16, TT_LABEL, "Type:", C_FILL, 1, 0);
             option_list(TT_LIST, pc, &crate::trigsoft::TYPE_NAMES, 60, v.ttype.min(2) as usize);
+            fill_text(CT_LABEL, pc, C_POP_BG, sf::SC_F16, CT_LABEL, "Counter:", C_FILL, 1, 0);
+            option_list(CT_LIST, pc, &["Off", "On"], 60, v.ctr as usize);
+            // Source and trigger-specific settings share the lower two-column area.
+            fill_c(rect(14, 186, 399, 100), pc, C_POP_BG);
+            fill_text(TS_LABEL, pc, C_POP_BG, sf::SC_F16, TS_LABEL, "Source:", C_FILL, 1, 0);
+            option_list(TS_LIST, pc, &crate::scope::TSRC_NAMES, 60, v.tsrc.min(2) as usize);
             match v.ttype {
                 crate::trigsoft::PULSE => {
                     fill_text(TP_LABEL, pc, C_POP_BG, sf::SC_F16, TP_LABEL, "Width:", C_FILL, 1, 0);
@@ -3863,18 +3872,12 @@ pub fn draw_mf(tab: u8, v: &PopVals) {
                     fill_text(TP_COND, pc, C_POP_BG, sf::SC_F16, TP_COND, b.as_str(), C_ORANGE, 1, 0);
                     fill_text(TR_HINT, pc, C_POP_BG, sf::SC_F16, TR_HINT, "drag orange T", C_FILL, 1, 0);
                 }
-                _ => {}
+                _ => match v.tsrc {
+                    crate::scope::TSRC_GEN => fill_text(TS_NOTE, pc, C_POP_BG, sf::SC_F16, TS_NOTE, "edge, computed", C_FILL, 1, 0),
+                    crate::scope::TSRC_CH2 => fill_text(TS_NOTE, pc, C_POP_BG, sf::SC_F16, TS_NOTE, "edge, CH2 scale", C_FILL, 1, 0),
+                    _ => {}
+                },
             }
-            // opendm40: the trigger source (the generator computed, edge only).
-            fill_c(rect(14, 186, 399, 50), pc, C_POP_BG);
-            fill_text(TS_LABEL, pc, C_POP_BG, sf::SC_F16, TS_LABEL, "Source:", C_FILL, 1, 0);
-            option_list(TS_LIST, pc, &crate::scope::TSRC_NAMES, 60, v.tsrc.min(2) as usize);
-            match v.tsrc {
-                crate::scope::TSRC_GEN => fill_text(TS_NOTE, pc, C_POP_BG, sf::SC_F16, TS_NOTE, "edge, computed", C_FILL, 1, 0),
-                crate::scope::TSRC_CH2 => fill_text(TS_NOTE, pc, C_POP_BG, sf::SC_F16, TS_NOTE, "edge, CH2 scale", C_FILL, 1, 0),
-                _ => {}
-            }
-            ctr_row(pc, v.ctr);
         }
         3 => {
             fill_c(rect(14, 61, 399, 55), pc, C_POP_BG);
@@ -3902,25 +3905,17 @@ pub const SN_MINUS: Rect = rect(294, 78, 28, 30);
 pub const SN_VALUE: Rect = rect(324, 78, 52, 30);
 pub const SN_PLUS: Rect = rect(378, 78, 28, 30);
 /// Trigger > Counter (opendm40): off / on and what it counts.
-#[inline(never)] // .cold (link-native.x): the MF popup's Trigger tab
-fn ctr_row(pc: Rect, on: bool) {
-    fill_c(rect(14, 236, 399, 50), pc, C_POP_BG);
-    fill_text(CT_LABEL, pc, C_POP_BG, sf::SC_F16, CT_LABEL, "Counter:", C_FILL, 1, 0);
-    option_list(CT_LIST, pc, &["Off", "On"], 60, on as usize);
-    fill_text(CT_NOTE, pc, C_POP_BG, sf::SC_F16, CT_NOTE, "CH1, trigger level", C_FILL, 1, 0);
-}
-pub const CT_LABEL: Rect = rect(24, 238, 180, 20);
-pub const CT_LIST: Rect = rect(24, 258, 120, 24);
-pub const CT_NOTE: Rect = rect(214, 258, 189, 24);
+pub const CT_LABEL: Rect = rect(214, 116, 180, 20);
+pub const CT_LIST: Rect = rect(214, 136, 120, 24);
 // Trigger tab rows (opendm40, UF-13).
 pub const TT_LABEL: Rect = rect(24, 116, 180, 20);
 pub const TT_LIST: Rect = rect(24, 136, 180, 24);
-pub const TP_LABEL: Rect = rect(214, 116, 189, 20);
-pub const TP_COND: Rect = rect(214, 136, 92, 24);
-pub const TP_MINUS: Rect = rect(214, 164, 36, 18);
-pub const TP_VALUE: Rect = rect(254, 164, 104, 18);
-pub const TP_PLUS: Rect = rect(362, 164, 36, 18);
-pub const TR_HINT: Rect = rect(214, 164, 189, 18);
+pub const TP_LABEL: Rect = rect(214, 188, 189, 20);
+pub const TP_COND: Rect = rect(214, 208, 92, 24);
+pub const TP_MINUS: Rect = rect(214, 236, 36, 18);
+pub const TP_VALUE: Rect = rect(254, 236, 104, 18);
+pub const TP_PLUS: Rect = rect(362, 236, 36, 18);
+pub const TR_HINT: Rect = rect(214, 236, 189, 18);
 // Trigger source row, Display tab GEN trace row (opendm40).
 pub const TS_LABEL: Rect = rect(24, 188, 180, 20);
 pub const TS_LIST: Rect = rect(24, 208, 180, 24);
@@ -3931,18 +3926,9 @@ pub const DK_MINUS: Rect = rect(98, 106, 30, 18);
 pub const DK_VALUE: Rect = rect(130, 106, 40, 18);
 pub const DK_PLUS: Rect = rect(172, 106, 30, 18);
 pub const GT_LIST: Rect = rect(24, 183, 132, 24);
-pub const C2_LABEL: Rect = rect(24, 213, 180, 20);
-pub const C2_LIST: Rect = rect(24, 233, 88, 24);
-/// MF > Display: CH2's unit V / A (the multimeter's function), right of
-/// its On / Off.
-pub const C2_UNIT: Rect = rect(120, 233, 88, 24);
 pub const C2_MINUS: Rect = rect(214, 235, 36, 20);
 pub const C2_VALUE: Rect = rect(254, 235, 104, 20);
 pub const C2_PLUS: Rect = rect(362, 235, 36, 20);
-/// MF > Display: the CH2 colour (a tap: the next one), right of its label.
-pub const C2_COLOUR: Rect = rect(214, 210, 184, 22);
-/// MF > Display: the GEN trace's colour, right of its label.
-pub const GT_COLOUR: Rect = rect(214, 164, 184, 21);
 /// "500ns", "20us", "1ms", "2s": a 1-2-5 time (integer in its unit).
 pub fn fmt_s125(out: &mut Buf, s: f32) {
     let (x, u) = if s >= 0.999 {
@@ -4003,15 +3989,8 @@ pub enum MfHit {
     Trace(u8),
     /// Trigger > Counter off / on (opendm40).
     Ctr(bool),
-    /// The DMM CH2 on, its V/div step (true = up).
-    Ch2(bool),
+    /// The DMM CH2 V/div step (true = up).
     Ch2Step(bool),
-    /// MF > Display: CH2's unit, true = A (the multimeter follows).
-    Ch2Func(bool),
-    /// MF > Display: the next CH2 colour.
-    Ch2Colour,
-    /// MF > Display: the next GEN trace colour.
-    GenColour,
     PriScr,
     SaveCsv,
     /// Save tab: the zero calibration (opendm40).
@@ -4079,20 +4058,12 @@ pub fn mf_hit(tab: u8, v: &PopVals, x: i16, y: i16) -> MfHit {
                 MfHit::Bright
             } else if rect(204, 119, 210, 36).has(x, y) {
                 MfHit::Grid
-            } else if let Some(i) = option_hit(GT_LIST, 3, 44, x, y) {
-                MfHit::Trace(i as u8)
-            } else if let Some(i) = option_hit(C2_LIST, 2, 44, x, y) {
-                MfHit::Ch2(i == 0)
-            } else if let Some(i) = option_hit(C2_UNIT, 2, 44, x, y) {
-                MfHit::Ch2Func(i == 1)
+            } else if let Some(i) = option_hit(GT_LIST, 2, 44, x, y) {
+                MfHit::Trace(if i == 1 { 2 } else { 0 })
             } else if v.ch2_on && near(C2_MINUS) {
                 MfHit::Ch2Step(false)
             } else if v.ch2_on && near(C2_PLUS) {
                 MfHit::Ch2Step(true)
-            } else if rect(C2_COLOUR.x - 2, C2_COLOUR.y - 2, C2_COLOUR.w + 4, C2_COLOUR.h + 3).has(x, y) {
-                MfHit::Ch2Colour
-            } else if rect(GT_COLOUR.x - 2, GT_COLOUR.y - 2, GT_COLOUR.w + 4, GT_COLOUR.h + 4).has(x, y) {
-                MfHit::GenColour
             } else {
                 MfHit::Inside
             }
@@ -4170,10 +4141,15 @@ fn side_popup(title: &str, tabs: &[&str], tab: u8) {
 
 pub fn draw_ch1(tab: u8, v: &PopVals) {
     let tab = tab.min(2);
-    side_popup("CH1", &["Coupling", "Probe", "Color"], tab);
+    side_popup("CH1", &["Control", "Probe", "Color"], tab);
     let pc = rect(SX + 79, 50, 120, 250);
     match tab {
-        0 => option_list(rect(SX + 94, 71, 90, 24), pc, &["DC", "AC"], 44, v.ac as usize),
+        0 => {
+            fill_text(rect(SX + 84, 56, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 56, 110, 18), "CH1", C_FILL, 1, 0);
+            option_list(rect(SX + 84, 75, 110, 24), pc, &["Off", "On"], 54, v.ch1_on as usize);
+            fill_text(rect(SX + 84, 116, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 116, 110, 18), "Coupling", C_FILL, 1, 0);
+            option_list(rect(SX + 84, 135, 110, 24), pc, &["DC", "AC"], 54, v.ac as usize);
+        }
         1 => {
             let r = rect(SX + 79, 50, 120, 20);
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "Scale", C_BAR, 8, 0);
@@ -4188,6 +4164,42 @@ pub fn draw_ch1(tab: u8, v: &PopVals) {
     }
 }
 
+/// DMM and GEN channel menus.
+pub fn draw_channel(is_gen: bool, tab: u8, v: &PopVals) {
+    side_popup(if is_gen { "GEN" } else { "DMM" }, &["Control", "Color"], tab.min(1));
+    let pc = rect(SX + 79, 50, 120, 250);
+    if tab == 1 {
+        if is_gen {
+            spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.gen_colour as usize, true);
+        } else {
+            spinner(rect(SX + 84, 70, 110, 150), pc, &CH2_COLOUR_NAMES, v.ch2_colour as usize, true);
+        }
+    } else if is_gen {
+        fill_text(rect(SX + 84, 53, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 53, 110, 18), "Trace", C_FILL, 1, 0);
+        option_list(rect(SX + 84, 72, 110, 24), pc, &["Off", "On"], 54, v.gen_trace as usize);
+        fill_text(rect(SX + 84, 98, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 98, 110, 18), "Output", C_FILL, 1, 0);
+        option_list(rect(SX + 84, 117, 110, 24), pc, &["Off", "On"], 54, v.gen_output as usize);
+        fill_text(rect(SX + 84, 143, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 143, 110, 18), "Wave", C_FILL, 1, 0);
+        rbox_text(rect(SX + 84, 162, 110, 27), pc, 8, C_BAR, C_POP_BG, sf::SC_F16, v.gen_wave.name(), C_WHITE);
+        fill_text(rect(SX + 84, 191, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 191, 110, 18), "Frequency", C_FILL, 1, 0);
+        rbox_text(rect(SX + 84, 210, 28, 26), pc, 6, C_BAR, C_POP_BG, sf::SC_F16, "-", C_WHITE);
+        fill_text(rect(SX + 113, 210, 52, 26), pc, C_POP_BG, sf::SC_F16, rect(SX + 113, 210, 52, 26), v.gen_freq.as_str(), C_FILL, 1, 0);
+        rbox_text(rect(SX + 166, 210, 28, 26), pc, 6, C_BAR, C_POP_BG, sf::SC_F16, "+", C_WHITE);
+        fill_text(rect(SX + 84, 238, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 238, 110, 18), "Vpp", C_FILL, 1, 0);
+        rbox_text(rect(SX + 84, 257, 28, 26), pc, 6, C_BAR, C_POP_BG, sf::SC_F16, "-", C_WHITE);
+        fill_text(rect(SX + 113, 257, 52, 26), pc, C_POP_BG, sf::SC_F16, rect(SX + 113, 257, 52, 26), v.gen_amp.as_str(), C_FILL, 1, 0);
+        rbox_text(rect(SX + 166, 257, 28, 26), pc, 6, C_BAR, C_POP_BG, sf::SC_F16, "+", C_WHITE);
+    } else {
+        fill_text(rect(SX + 84, 59, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 59, 110, 18), "DMM channel", C_FILL, 1, 0);
+        option_list(rect(SX + 84, 79, 110, 28), pc, &["Off", "On"], 54, v.ch2_on as usize);
+        fill_text(rect(SX + 84, 111, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 111, 110, 18), "Function", C_FILL, 1, 0);
+        option_list(rect(SX + 84, 131, 110, 28), pc, &["V", "A"], 54, (v.ch2_func == 1) as usize);
+        fill_text(rect(SX + 84, 163, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 163, 110, 18), "Coupling", C_FILL, 1, 0);
+        option_list(rect(SX + 84, 183, 110, 28), pc, &["DC", "AC"], 54, v.ch2_ac as usize);
+        rbox_text(rect(SX + 84, 235, 110, 32), pc, 8, C_BAR, C_POP_BG, sf::SC_F16, "To CH1", C_WHITE);
+    }
+}
+
 /// Math popup (stock layout): Mode FFT / ABS, Color, Hz/Div (four values
 /// from the current FFT span), Other (window, unit).
 pub fn draw_math(tab: u8, v: &PopVals) {
@@ -4195,14 +4207,19 @@ pub fn draw_math(tab: u8, v: &PopVals) {
     side_popup("MATH", &["Mode", "Color", "Hz/Div", "Other"], tab);
     let pc = rect(SX + 79, 50, 120, 250);
     match tab {
-        // Stock: FFT selected unless the mode is ABS (also while math is off).
-        0 => option_list(rect(SX + 94, 71, 90, 24), pc, &["FFT", "ABS"], 44, (v.math_mode == 6) as usize),
+        0 => {
+            fill_text(rect(SX + 84, 56, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 56, 110, 18), "MATH / FFT", C_FILL, 1, 0);
+            option_list(rect(SX + 84, 75, 110, 24), pc, &["Off", "On"], 54, v.math_mode_on as usize);
+            fill_text(rect(SX + 84, 116, 110, 18), pc, C_POP_BG, sf::SC_F16, rect(SX + 84, 116, 110, 18), "Mode", C_FILL, 1, 0);
+            // Stock: FFT selected unless the mode is ABS (also while math is off).
+            option_list(rect(SX + 84, 135, 110, 24), pc, &["FFT", "ABS"], 54, (v.math_mode == 6) as usize);
+        }
         1 => spinner(rect(SX + 84, 70, 110, 150), pc, &COLOUR_NAMES, v.math_colour as usize, true),
         2 => {
             let o = [v.hz_opts[0].as_str(), v.hz_opts[1].as_str(), v.hz_opts[2].as_str(), v.hz_opts[3].as_str()];
             spinner(rect(SX + 84, 70, 110, 150), pc, &o, v.fft_hz.min(3) as usize, false)
         }
-        _ => {
+        3 => {
             let r = rect(SX + 79, 50, 120, 20);
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "Window", C_BAR, 8, 0);
             spinner(rect(SX + 84, 70, 110, 150), pc, &WINDOWS, v.fft_win.min(5) as usize, false);
@@ -4210,6 +4227,7 @@ pub fn draw_math(tab: u8, v: &PopVals) {
             fill_text(r, pc, C_POP_BG, sf::SC_F16, r, "FFT Unit", C_BAR, 8, 0);
             option_list(rect(SX + 94, 250, 90, 24), pc, &["dB", "Vrms"], 44, v.fft_vrms as usize);
         }
+        _ => {}
     }
 }
 
@@ -4227,12 +4245,62 @@ pub enum SideHit {
     /// (1 = Vrms).
     MathMode(u8),
     MathColour(u8),
+    ChannelColour(u8),
+    ChannelOn(bool),
+    ChannelFunc(bool),
+    ChannelCoupling(bool),
+    ChannelToCh1,
+    Ch1On(bool),
+    MathOn(bool),
+    GenOutput(bool),
+    GenWave,
+    GenFreq(bool),
+    GenAmp(bool),
     HzDiv(u8),
     Window(u8),
     Unit(u8),
     Inside,
     /// Outside the box: closes.
     Close,
+}
+
+pub fn channel_hit(is_gen: bool, tab: u8, v: &PopVals, x: i16, y: i16) -> SideHit {
+    if !rect(SX, 20, 200, 281).has(x, y) { return SideHit::Close; }
+    if x < SX + 79 && y >= 50 {
+        let t = (y - 50) / 41;
+        return if t < 2 { SideHit::Tab(t as u8) } else { SideHit::Inside };
+    }
+    if tab == 1 {
+        let (n, i) = if is_gen { (NPAL, v.gen_colour as usize) } else { (NPAL + 1, v.ch2_colour as usize) };
+        return spinner_hit(rect(SX + 84, 70, 110, 150), n, i, x, y).map_or(SideHit::Inside, SideHit::ChannelColour);
+    }
+    if is_gen {
+        if let Some(i) = option_hit(rect(SX + 84, 72, 110, 24), 2, 54, x, y) {
+            SideHit::ChannelOn(i == 1)
+        } else if let Some(i) = option_hit(rect(SX + 84, 117, 110, 24), 2, 54, x, y) {
+            SideHit::GenOutput(i == 1)
+        } else if rect(SX + 84, 162, 110, 27).has(x, y) {
+            SideHit::GenWave
+        } else if rect(SX + 84, 210, 28, 26).has(x, y) {
+            SideHit::GenFreq(false)
+        } else if rect(SX + 166, 210, 28, 26).has(x, y) {
+            SideHit::GenFreq(true)
+        } else if rect(SX + 84, 257, 28, 26).has(x, y) {
+            SideHit::GenAmp(false)
+        } else if rect(SX + 166, 257, 28, 26).has(x, y) {
+            SideHit::GenAmp(true)
+        } else { SideHit::Inside }
+    } else if let Some(i) = option_hit(rect(SX + 84, 79, 110, 28), 2, 54, x, y) {
+        SideHit::ChannelOn(i == 1)
+    } else if let Some(i) = option_hit(rect(SX + 84, 131, 110, 28), 2, 54, x, y) {
+        SideHit::ChannelFunc(i == 1)
+    } else if let Some(i) = option_hit(rect(SX + 84, 183, 110, 28), 2, 54, x, y) {
+        SideHit::ChannelCoupling(i == 1)
+    } else if rect(SX + 84, 235, 110, 32).has(x, y) {
+        SideHit::ChannelToCh1
+    } else {
+        SideHit::Inside
+    }
 }
 
 pub fn side_hit(math: bool, tab: u8, v: &PopVals, x: i16, y: i16) -> SideHit {
@@ -4246,20 +4314,33 @@ pub fn side_hit(math: bool, tab: u8, v: &PopVals, x: i16, y: i16) -> SideHit {
     }
     if math {
         return match tab {
-            0 => option_hit(rect(SX + 94, 71, 90, 24), 2, 44, x, y).map_or(SideHit::Inside, |i| SideHit::MathMode(5 + i)),
+            0 => {
+                if let Some(i) = option_hit(rect(SX + 84, 75, 110, 24), 2, 54, x, y) {
+                    SideHit::MathOn(i == 1)
+                } else {
+                    option_hit(rect(SX + 84, 135, 110, 24), 2, 54, x, y).map_or(SideHit::Inside, |i| SideHit::MathMode(5 + i))
+                }
+            }
             1 => spinner_hit(rect(SX + 84, 70, 110, 150), NPAL, v.math_colour as usize, x, y).map_or(SideHit::Inside, SideHit::MathColour),
             2 => spinner_hit(rect(SX + 84, 70, 110, 150), 4, v.fft_hz.min(3) as usize, x, y).map_or(SideHit::Inside, SideHit::HzDiv),
-            _ => {
+            3 => {
                 if let Some(i) = spinner_hit(rect(SX + 84, 70, 110, 150), WINDOWS.len(), v.fft_win.min(5) as usize, x, y) {
                     SideHit::Window(i)
                 } else {
                     option_hit(rect(SX + 94, 250, 90, 24), 2, 44, x, y).map_or(SideHit::Inside, SideHit::Unit)
                 }
             }
+            _ => SideHit::Inside,
         };
     }
     match tab {
-        0 => option_hit(rect(SX + 94, 71, 90, 24), 2, 44, x, y).map_or(SideHit::Inside, SideHit::Coupling),
+        0 => {
+            if let Some(i) = option_hit(rect(SX + 84, 75, 110, 24), 2, 54, x, y) {
+                SideHit::Ch1On(i == 1)
+            } else {
+                option_hit(rect(SX + 84, 135, 110, 24), 2, 54, x, y).map_or(SideHit::Inside, SideHit::Coupling)
+            }
+        }
         1 => match spinner_hit(rect(SX + 84, 70, 110, 150), 13, v.probe as usize, x, y) {
             Some(i) => SideHit::Probe(i),
             None => option_hit(rect(SX + 94, 250, 90, 24), 2, 44, x, y).map_or(SideHit::Inside, SideHit::Type),
@@ -4275,6 +4356,8 @@ pub fn draw_popup(p: Popup, v: &PopVals) {
         Popup::Mf(t) => draw_mf(t, v),
         Popup::Ch1(t) => draw_ch1(t, v),
         Popup::Math(t) => draw_math(t, v),
+        Popup::Dmm(t) => draw_channel(false, t, v),
+        Popup::Gen(t) => draw_channel(true, t, v),
         Popup::Tb(i) => draw_tb(i),
 
     }

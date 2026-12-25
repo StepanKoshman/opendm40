@@ -3,6 +3,27 @@
 
 use super::*;
 
+fn gen_freq_step(freq: u32, up: bool) -> u32 {
+    let mut decade = 1u32;
+    while decade <= freq / 10 && decade < gen::F_MAX {
+        decade *= 10;
+    }
+    let next = if up {
+        if freq < decade.saturating_mul(2) { decade.saturating_mul(2) }
+        else if freq < decade.saturating_mul(5) { decade.saturating_mul(5) }
+        else { decade.saturating_mul(10) }
+    } else if freq <= decade {
+        if decade >= 10 { decade / 2 * 5 } else { gen::F_MIN }
+    } else if freq <= decade.saturating_mul(2) {
+        decade
+    } else if freq <= decade.saturating_mul(5) {
+        decade.saturating_mul(2)
+    } else {
+        decade.saturating_mul(5)
+    };
+    next.clamp(gen::F_MIN, gen::F_MAX)
+}
+
 impl App {
     // ------------------------------------------------------------ panel, keys
 
@@ -17,29 +38,17 @@ impl App {
                 // The wave view: CH1 = the coupling note.
                 su::BLK_CH1 if wave => self.wave_coupling_note(now),
                 su::BLK_CH1 => {
-                    // As the math label: CH1 off -> on with its popup.
-                    if self.sp.ch1_off {
-                        self.sp_ch1_show(true);
-                    }
                     self.sp_popup_open(su::Popup::Ch1(0))
                 }
                 // The wave view: back to the OSC (MCX) input.
                 su::BLK_DMM if wave => self.wave_badge_close(clk),
                 su::BLK_DMM => {
-                    let on = !self.ch2.on;
-                    self.ch2_set(clk, on);
+                    self.sp_popup_open(su::Popup::Dmm(0))
                 }
                 su::BLK_GEN => {
-                    let on = !self.scope.gen_trace;
-                    self.gen_trace_set(on, now);
+                    self.sp_popup_open(su::Popup::Gen(0))
                 }
                 _ => {
-                    // Stock: the math label turns math on and opens the popup
-                    // (a second tap on it, popup open, turns math off).
-                    if !self.sp.math.on {
-                        self.sp.math.on = true;
-                        self.sp_math_changed(true);
-                    }
                     self.sp_popup_open(su::Popup::Math(0));
                 }
             }
@@ -265,6 +274,12 @@ impl App {
 
     pub(super) fn sp_popvals(&self) -> su::PopVals {
         let s = &self.scope.s;
+        let mut gen_freq = su::Buf::new();
+        su::fmt_s125(&mut gen_freq, self.gen.s.freq_hz as f32);
+        let mut gen_amp = [0u8; 16];
+        let gen_amp = crate::dmm::format(&mut gen_amp, self.gen.s.amp_v, 1);
+        let mut gen_amp_txt = su::Buf::new();
+        gen_amp_txt.push(gen_amp).push("V");
         su::PopVals {
             meas: self.meas_sel,
             meas_n: self.meas_n as u8,
@@ -284,7 +299,9 @@ impl App {
             ac: s.ac,
             probe: probe_idx(s.probe) as u8,
             colour: self.sp.colour,
+            ch1_on: !self.sp.ch1_off || self.scope.wave_on(),
             math_colour: self.sp.math.colour,
+            math_mode_on: self.sp.math.on,
             pressed_cell: self.sp.pressed_cell,
             math_mode: self.sp.math.mode,
             fft_hz: self.sp.math.hz,
@@ -311,6 +328,13 @@ impl App {
             ch2_on: self.ch2.on,
             ch2_vdiv: self.ch2_label(),
             ch2_func: self.ch2_func_idx(),
+            ch2_colour: su::ch2_colour_idx(),
+            gen_colour: su::gen_colour_idx(),
+            ch2_ac: self.dmm.sub() == 1,
+            gen_output: self.gen.s.on,
+            gen_wave: self.gen.s.wave,
+            gen_freq: su::Txt::new(gen_freq.as_str()),
+            gen_amp: su::Txt::new(gen_amp_txt.as_str()),
             meas_src2: self.meas_src2,
             meas_bref: self.sp.meas_bref,
             stat_len: crate::scope_stat::len(),
@@ -452,27 +476,67 @@ impl App {
                         self.sp_mf_tap(clk, t, su::mf_hit(t, &v, x, y), now);
                         self.sp_toast_release(now);
                     }
-                    su::Popup::Ch1(_) if su::panel_hit(p.x, p.y) == Some(3 * su::BLK_CH1) && !self.scope.wave_on() => {
-                        // As the math label: the CH1 label with its popup
-                        // open = CH1 hidden.
-                        self.sp_ch1_show(false);
-                        self.sp_popup_close();
-                    }
                     su::Popup::Ch1(t) => {
                         self.toast_hold = true;
                         self.sp_side_tap(false, t, su::side_hit(false, t, &v, x, y), now);
                         self.sp_toast_release(now);
                     }
-                    su::Popup::Math(_) if su::panel_hit(p.x, p.y) == Some(3 * su::BLK_MATH) => {
-                        // Stock: the math label with its popup open = math off.
-                        self.sp.math.on = false;
-                        self.sp_math_changed(false);
-                        self.sp_popup_close();
-                    }
                     su::Popup::Math(t) => {
                         self.toast_hold = true;
                         self.sp_side_tap(true, t, su::side_hit(true, t, &v, x, y), now);
                         self.sp_toast_release(now);
+                    }
+                    su::Popup::Dmm(t) | su::Popup::Gen(t) => {
+                        let is_gen = matches!(self.sp.popup, su::Popup::Gen(_));
+                        match su::channel_hit(is_gen, t, &v, x, y) {
+                            su::SideHit::Tab(i) => self.sp.popup = if is_gen { su::Popup::Gen(i) } else { su::Popup::Dmm(i) },
+                            su::SideHit::Close => self.sp_popup_close(),
+                            su::SideHit::ChannelColour(i) => {
+                                if is_gen { su::set_gen_colour(i); } else { su::set_ch2_colour(i); }
+                                self.sp_settings_changed();
+                                self.redraw = true;
+                            }
+                            su::SideHit::ChannelOn(on) => {
+                                if is_gen {
+                                    if on { self.sp_trace_set(clk, 1, now); } else { self.gen_trace_set(false, now); }
+                                } else {
+                                    self.ch2_set(clk, on);
+                                }
+                            }
+                            su::SideHit::ChannelFunc(amps) => self.ch2_func(clk, amps),
+                            su::SideHit::ChannelCoupling(ac) => self.ch2_coupling(clk, ac),
+                            su::SideHit::ChannelToCh1 => {
+                                self.sp_popup_close();
+                                self.wave_open(clk);
+                            }
+                            su::SideHit::GenOutput(on) => {
+                                let mut s = self.gen.s;
+                                s.on = on;
+                                self.gen_set(s);
+                                self.redraw = true;
+                            }
+                            su::SideHit::GenWave => {
+                                let mut s = self.gen.s;
+                                let i = gen::Wave::ALL.iter().position(|&w| w == s.wave).unwrap_or(0);
+                                s.wave = gen::Wave::ALL[(i + 1) % gen::Wave::ALL.len()];
+                                self.gen_set(s);
+                                self.redraw = true;
+                            }
+                            su::SideHit::GenFreq(up) => {
+                                let mut s = self.gen.s;
+                                s.freq_hz = gen_freq_step(s.freq_hz, up);
+                                self.gen_set(s);
+                                self.redraw = true;
+                            }
+                            su::SideHit::GenAmp(up) => {
+                                let mut s = self.gen.s;
+                                let i = (s.amp_v * 10.0 + 0.5) as i32;
+                                s = s.with_amp((i + if up { 1 } else { -1 }).clamp(0, 30) as f32 / 10.0);
+                                self.gen_set(s);
+                                self.redraw = true;
+                            }
+                            _ => {}
+                        }
                     }
                     su::Popup::Tb(i) => match su::tb_hit(i, x, y) {
                         su::TbHit::Close => self.sp_popup_close(),
@@ -483,6 +547,16 @@ impl App {
                     su::Popup::None => {}
                 }
                 if had_press && self.sp.popup != su::Popup::None && !self.redraw {
+                    self.sp_popup_draw();
+                }
+                // DMM / GEN controls change the values shown by both the
+                // modal menu and the exposed right-panel blocks. Tab taps
+                // also need an immediate draw; unlike CH1 / MATH they do
+                // not go through `sp_side_tap`'s repaint path.
+                if matches!(self.sp.popup, su::Popup::Dmm(_) | su::Popup::Gen(_)) && !self.redraw {
+                    let m = self.sp_model(now);
+                    su::panel_part(&m, 3 * su::BLK_DMM);
+                    su::panel_part(&m, 3 * su::BLK_GEN);
                     self.sp_popup_draw();
                 }
             }
@@ -698,25 +772,8 @@ impl App {
                     self.scope_set(st, now);
                 }
             }
-            su::MfHit::Ch2(on) => {
-                self.ch2_set(clk, on);
-            }
             su::MfHit::Ch2Step(up) => {
                 self.ch2_step(up, now);
-            }
-            su::MfHit::Ch2Func(amps) => self.ch2_func(clk, amps),
-            su::MfHit::GenColour => {
-                // The next GEN colour: the whole page again (as CH2's).
-                su::set_gen_colour(su::gen_colour_idx() + 1);
-                self.sp_settings_changed();
-                self.redraw = true;
-            }
-            su::MfHit::Ch2Colour => {
-                // The next CH2 colour: the whole page again (trace, marker,
-                // DMM block, CH2 cells; the popup over it).
-                su::set_ch2_colour(su::ch2_colour_idx() + 1);
-                self.sp_settings_changed();
-                self.redraw = true;
             }
             su::MfHit::Trace(i) => self.sp_trace_set(clk, i, now),
             su::MfHit::Ctr(on) => {
@@ -804,6 +861,25 @@ impl App {
                 }
             }
             su::SideHit::MathColour(i) => self.sp.math.colour = i.min(su::NPAL as u8 - 1),
+            su::SideHit::Ch1On(on) => {
+                if on == self.sp.ch1_off {
+                    self.sp_ch1_show(on);
+                    let m = self.sp_model(now);
+                    su::panel_part(&m, 3 * su::BLK_CH1);
+                }
+            }
+            su::SideHit::MathOn(on) => {
+                if on != self.sp.math.on {
+                    self.sp.math.on = on;
+                    self.sp_math_changed(true);
+                    self.sp_settings_changed();
+                    let m = self.sp_model(now);
+                    su::panel_part(&m, 3 * su::BLK_MATH);
+                }
+            }
+            su::SideHit::ChannelColour(_) | su::SideHit::ChannelOn(_) | su::SideHit::ChannelFunc(_)
+            | su::SideHit::ChannelCoupling(_) | su::SideHit::ChannelToCh1 => return,
+            su::SideHit::GenOutput(_) | su::SideHit::GenWave | su::SideHit::GenFreq(_) | su::SideHit::GenAmp(_) => return,
             su::SideHit::HzDiv(i) => {
                 self.sp.math.hz = i.min(3);
                 self.sp_math();
