@@ -55,7 +55,9 @@ pub struct Idle {
     pub fix: u32,
 }
 
-static mut S: Idle = Idle { on: true, k: 0, writes: 0, disk_t: 0, n: 0, cyc: 0, t0: 0, shown: (0, 0), fix: 0 };
+// Keep WFI opt-in until its CYCCNT/SysTick correction is confirmed on the
+// instrument. A wrong correction makes every UI timer jump after wake.
+static mut S: Idle = Idle { on: false, k: 0, writes: 0, disk_t: 0, n: 0, cyc: 0, t0: 0, shown: (0, 0), fix: 0 };
 
 pub fn st() -> &'static mut Idle {
     // Main loop only.
@@ -121,7 +123,9 @@ pub fn nap(t: u32, now: u64, free: bool) {
         let c1 = c0.wrapping_add(tick().wrapping_add(s.k).wrapping_sub(c0) & M24);
         let off = c1.wrapping_sub(c);
         // (The two reads are a few cycles apart.)
-        if off.wrapping_add(64) > 128 {
+        // Only move CYCCNT forward. A backward write would look like a full
+        // 32-bit wrap to Clock::now_ms and add about 21.5 s at once.
+        if (off as i32) > 128 {
             w32(DWT_CYCCNT, c1);
             s.fix = s.fix.max(off);
         }
