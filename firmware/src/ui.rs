@@ -1052,7 +1052,7 @@ impl DmmView {
         // start at 40 and end at 400: the strips 12..40 (the HV lightning's
         // box, which the app redraws with the layout change, `hv_warning`)
         // and 400..402 are cleared.
-        let (x0, w, cells): (i16, i16, &[u8]) = if slot { (XT_X, XT_END - XT_X, &CELLS_X[f & 3]) } else { (50, 360, &CELLS[f]) };
+        let (x0, w, cells): (i16, i16, &[u8]) = if slot { (XT_X, XT_END - XT_X, &CELLS_X[f & 3]) } else { (45, 360, &CELLS[f]) };
         // The power meter's parts layout: PARTS_DY lower (0 elsewhere).
         let md = main_dy();
         if last_slot && !slot {
@@ -1688,9 +1688,9 @@ fn hold_label(hold: u8, alert: crate::sentinel::Alert, alt: bool) {
 /// The range box and hold alert slot in the header; the HY3131 temperature
 /// uses the former RUN / HOLD text slot in the status bar.
 const RANGE_W: i16 = 92;
-const T_X: i16 = 116;
+const T_X: i16 = 113;
 const T_Y: i16 = 8;
-const T_W: i16 = 65;
+const T_W: i16 = 68;
 const HOLD_X: i16 = 133;
 const HOLD_W: i16 = 69;
 const HOLD_MARK_X: i16 = 320;
@@ -1756,14 +1756,18 @@ fn bar_temp(key: u64) {
     let mut buf = [0u8; 16];
     let num = if v.is_nan() { "" } else { crate::dmm::format(&mut buf, v, dec) };
     let unit_w = if u.is_empty() { 0 } else { 12 };
-    let num_w = T_W - unit_w;
+    let gap = if !num.is_empty() && unit_w != 0 { 3 } else { 0 };
+    let num_w = T_W - unit_w - gap;
     if sf::text_width(sf::F21, num, -1) <= num_w {
         sf::label(sf::F21, rect(T_X, 1, num_w, 32), num, fg, BAR, 4, -1);
-        if unit_w != 0 {
-            sf::label(sf::F14, rect(T_X + num_w, 1, unit_w, 32), u, fg, BAR, 4, 0);
-        }
     } else {
-        small_num_bg(rect(T_X, 1, T_W, 32), "", v, dec, u, fg, BAR, 4);
+        sf::label(sf::F14, rect(T_X, 1, num_w, 32), num, fg, BAR, 4, 1);
+    }
+    if gap != 0 {
+        lcd::fill_rect((T_X + num_w) as u16, 1, gap as u16, 32, BAR);
+    }
+    if unit_w != 0 {
+        sf::label(sf::F14, rect(T_X + num_w + gap, 1, unit_w, 32), u, fg, BAR, 4, 0);
     }
 }
 
