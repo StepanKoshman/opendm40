@@ -32,8 +32,15 @@ impl Clock {
 
     pub fn now_ms(&mut self) -> u64 {
         let c = unsafe { r32(DWT_CYCCNT) };
-        self.acc += c.wrapping_sub(self.last);
+        let d = c.wrapping_sub(self.last);
         self.last = c;
+        // A backward CYCCNT correction is not a 32-bit wrap. Treating it as
+        // one adds ~21.5 s to the clock. The main loop samples often enough
+        // that a real forward interval is always below half the counter.
+        if d > i32::MAX as u32 {
+            return self.ms;
+        }
+        self.acc += d;
         self.ms += (self.acc / CYC_PER_MS) as u64;
         self.acc %= CYC_PER_MS;
         self.ms

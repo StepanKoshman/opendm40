@@ -4095,7 +4095,7 @@ fn main() {
     //     threshold) drawn over a page equal a fresh page with those texts.
     {
         use inrush::{LEN, PRE};
-        use ui::inr::{Vals, C_ARMED, C_OK, C_PLAIN, C_WARN};
+        use ui::inr::{Vals, C_OK, C_PLAIN, C_WARN};
         let b = 125.0f32 / 262_144.0 * 8.0;
         let mk = |f: &dyn Fn(usize) -> f32| -> Vec<u16> { (0..LEN).map(|k| inrush::code_of((f(k) / b * 8.0) as i32) as u16).collect() };
         let dc = mk(&|k| if k < PRE { 0.05 } else { 0.8 + 11.0 * (-((k - PRE) as f32) / 900.0).exp() });
@@ -4116,11 +4116,11 @@ fn main() {
             btn_bg: btn.1,
             enabled: btn.2,
         };
-        let arm = ("Arm", ui::SEL, true);
+        let arm = ("Arm", ui::accent_colour(), true);
         let cancel = ("Cancel", 0xF800u16, true);
         let saving = ("Saving ...", ui::BTN, false);
         let cases: Vec<(&str, Vals, Option<&Vec<u16>>)> = vec![
-            ("i01-inrush-armed", v("+1.0 A", "", "", "Armed: 0.123 A now", C_ARMED, "", "", cancel), None),
+            ("i01-inrush-armed", v("+1.0 A", "", "", "Armed: 0.123 A now", ui::inr::armed_colour(), "", "", cancel), None),
             ("i02-inrush-dc", v("+1.0 A", "7.912", "11.786", "Saved LOGS/FAST003.DLG", C_OK, "0.050", "FAST003", arm), Some(&dc)),
             ("i03-inrush-ac", v("+0.20 A", "31.25", "-45.31", "Captured: saving ..., lost 12345", C_OK, "0.000", "", saving), Some(&ac)),
             ("i04-inrush-ol", v("+10.0 A", "124.99", "OL", "Captured, not saved: disk error", C_WARN, "88.888", "FAST999", arm), Some(&ol)),

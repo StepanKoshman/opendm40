@@ -19,7 +19,6 @@ use crate::stockfont::{self as sf, rect, Rect};
 
 const BG: Color = 0x10A3;
 const TILE: Color = 0x2146;
-const ACC: Color = 0x04FC;
 const FG: Color = 0xF7BE;
 const DIM: Color = 0x9CF3;
 
@@ -96,7 +95,7 @@ pub fn draw(d: &crate::dmm::Dmm, now: u64) {
 #[inline(never)] // region D
 pub fn top(d: &crate::dmm::Dmm, now: u64) {
     let on = d.tc_on;
-    let c = if on { ACC } else { TILE };
+    let c = if on { crate::ui::accent_colour() } else { TILE };
     sf::rbox(ON_BTN, 6, c, BG);
     sf::glyphs(sf::TEXT22, ON_BTN, if on { crate::ovl_str!("ON") } else { crate::ovl_str!("OFF") }, FG, c, 8, 0);
     let mut b = crate::scope_ui::Txt::new(crate::ovl_str!("T "));

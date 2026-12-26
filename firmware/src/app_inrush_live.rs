@@ -71,8 +71,8 @@ impl App {
         let s = inr::ses();
         let mut t = [0u8; 16];
         match s.cap.phase {
-            Phase::Arming => ("Arming ...", ui::inr::C_ARMED),
-            Phase::Armed => (cat(b, &["Armed: ", ui::inr::amps(&mut t, self.inrush_live_a()), " A now"]), ui::inr::C_ARMED),
+            Phase::Arming => ("Arming ...", ui::inr::armed_colour()),
+            Phase::Armed => (cat(b, &["Armed: ", ui::inr::amps(&mut t, self.inrush_live_a()), " A now"]), ui::inr::armed_colour()),
             Phase::Post => ("Triggered: recording 2 s ...", ui::inr::C_TRIG),
             _ => self.inrush_info_idle(b),
         }
@@ -86,7 +86,7 @@ impl App {
         } else if s.saving() {
             ("Saving ...", ui::BTN, false)
         } else {
-            ("Arm", ui::SEL, true)
+            ("Arm", ui::accent_colour(), true)
         }
     }
 

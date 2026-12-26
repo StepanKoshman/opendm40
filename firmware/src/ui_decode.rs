@@ -140,7 +140,7 @@ pub fn band_rect(dec: u8) -> Rect {
 
 const C_ERR: Color = 0xf800;
 const C_BOX: Color = C_FRAME;
-const C_FBOX: Color = C_SEL;
+fn c_fbox() -> Color { crate::ui::accent_colour() }
 const C_BG: Color = 0x31a6;
 
 fn txt(b: &[u8]) -> &str {
@@ -269,7 +269,7 @@ pub fn band(dec: u8, blank: bool) {
             dc::dali_text(&mut s, &fr, true);
             let (ln, sn) = (l.n, s.n);
             let t = pick(&[txt(&lb[..ln]), txt(&sb[..sn]), ".."], w);
-            let (edge, fg) = if fr.flags != 0 { (C_ERR, C_ERR) } else { (C_FBOX, C_YELLOW) };
+            let (edge, fg) = if fr.flags != 0 { (C_ERR, C_ERR) } else { (c_fbox(), C_YELLOW) };
             draw_box(BYTE_Y, x0, x1, edge, t, fg);
         }
         return;
@@ -312,7 +312,7 @@ pub fn band(dec: u8, blank: bool) {
                 _ => "?",
             });
             s.c(b' ').hex(head[0]);
-            (C_FBOX, if kind == dc::K_EXC { C_ORANGE } else { C_YELLOW })
+            (c_fbox(), if kind == dc::K_EXC { C_ORANGE } else { C_YELLOW })
         };
         let (ln, sn) = (l.n, s.n);
         let short = txt(&sb[..sn]);

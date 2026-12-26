@@ -434,7 +434,6 @@ pub fn side_box_hit(x: u16, y: u16) -> bool {
 pub const DLG: (i16, i16, i16, i16) = (10, 8, 460, 304);
 pub const DLG_CANCEL: sf::Rect = rect(30, 262, 190, 40);
 pub const DLG_OK: sf::Rect = rect(260, 262, 190, 40);
-const DLG_TITLE: Color = 0x04FC;
 const DLG_BODY: Color = 0x10A3;
 const WIRE: Color = 0xFC40;
 
@@ -601,8 +600,8 @@ pub fn entry_anim(ph: u32) {
 /// `i_cont` / `t_lim`: the continuous-current limit setting.
 pub fn entry_dialog(i_cont: f32, t_lim: u16) {
     let (x, y, w, h) = DLG;
-    lcd::fill_rect(x as u16, y as u16, w as u16, 34, DLG_TITLE);
-    sf::glyphs(sf::TEXT22, rect(x, y, w, 34), "Power meter: wiring", STATUS_FG, DLG_TITLE, 8, 0);
+    lcd::fill_rect(x as u16, y as u16, w as u16, 34, accent_colour());
+    sf::glyphs(sf::TEXT22, rect(x, y, w, 34), "Power meter: wiring", STATUS_FG, accent_colour(), 8, 0);
     lcd::fill_rect(x as u16, (y + 34) as u16, w as u16, (h - 34) as u16, DLG_BODY);
     // Source and load: rounded boxes with + / - terminals (wires at the
     // top / bottom edge centre).
@@ -645,7 +644,7 @@ pub fn entry_dialog(i_cont: f32, t_lim: u16) {
     }
     sf::label(sf::F14, rect(x + 16, 222, w - 32, 14), "COM carries the load current; P > 0: I into A", STATUS_FG, DLG_BODY, 8, 1);
     sf::label(sf::F14, rect(x + 16, 240, w - 32, 14), t.s(), VALUE, DLG_BODY, 8, 1);
-    for (r, l, c) in [(DLG_CANCEL, "Cancel", BTN), (DLG_OK, "OK", SEL)] {
+    for (r, l, c) in [(DLG_CANCEL, "Cancel", BTN), (DLG_OK, "OK", accent_colour())] {
         sf::rbox(r, 6, c, DLG_BODY);
         sf::glyphs(sf::TEXT22, r, l, STATUS_FG, c, 8, 0);
     }
@@ -707,7 +706,7 @@ fn ps_cell(row: i16, col: i16) -> sf::Rect {
 const PS_ROW4: [i16; 3] = [8, 162, 319];
 
 fn ps_button(r: sf::Rect, t: &str, sel: bool) {
-    let c = if sel { SEL } else { 0x2966 };
+    let c = if sel { accent_colour() } else { 0x2966 };
     sf::rbox(r, 6, c, BG);
     sf::glyphs(sf::TEXT22, r, t, STATUS_FG, c, 8, 0);
 }
@@ -757,7 +756,7 @@ pub fn settings_page(pv: &PowerVals) {
 pub fn settings_press(pv: &PowerVals, c: u8, on: bool) {
     let Some((r, item)) = press_item(pv, c) else { return };
     let Some((t, sel)) = item else { return super::record_button(r, on) };
-    let bg = if on { super::K_SEL } else if sel { SEL } else { 0x2966 };
+    let bg = if on || sel { accent_colour() } else { 0x2966 };
     sf::rbox(r, 6, bg, BG);
     sf::glyphs(sf::TEXT22, r, t, STATUS_FG, bg, 8, 0);
 }
@@ -802,7 +801,7 @@ pub fn job_dialog(job: u8) {
     } else {
         ("V cal of this V range", "Steady V, 10-70 % of range", "Gain vs DC V / AC V, 8 s")
     };
-    crate::dialog::fuse_check(title, crate::dialog::TITLE_BG, l1, l2, Some("Cancel"), Some("Start"));
+    crate::dialog::fuse_check(title, crate::dialog::title_bg(), l1, l2, Some("Cancel"), Some("Start"));
 }
 
 /// Settings page hit (PS_* codes).

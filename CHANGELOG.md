@@ -48,6 +48,12 @@ section named after the tag as the release notes; how to cut a release:
   reading centred.
 - **Scope and combined view: hide the CUR tab** (owner): a drag down from
   it; a swipe up from the measurement bar brings it back.
+- **Scope preferences survive a power-off**: the DMM (CH2), generator and
+  math / FFT colours, and whether the CUR tab is hidden, are restored after
+  restart even when Mode Remember is off.
+- **Stable measurement time after the scope's DMM channel**: the core stays
+  awake by default because cycle-counter corrections after idle sleep could
+  disturb the multimeter timers. `DBG:SLEEP ON` remains available for testing.
 - **SCPI `TCOR:NTC?`**: the external NTC's temperature (+9.9E37 without
   one), for Pult's charts.
 - **Temperature correction page** (owner): Settings > Multimeter > Temp

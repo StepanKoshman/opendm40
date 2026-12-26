@@ -15,7 +15,8 @@ impl App {
             | (self.start_page as u32) << 8
             | (self.bt_on as u32) << 12
             | (crate::scpi::idn_emul() as u32 & 1) << 14
-            | (self.dmm.sub_mem() as u32) << 16;
+            | (self.dmm.sub_mem() as u32) << 16
+            | (ui::dmm_value_accent() as u32) << 22;
         // (p[0] bit 13 was the old "both rails" flag, default 1: retired so
         // units upgraded from it start in the new Auto default.) Bit 14: SCPI
         // *IDN? emulation (SYST:IDN:EMUL 34401A; never used before, 0 = OFF).
@@ -188,7 +189,9 @@ impl App {
         self.roll = p[1] >> 16 & 1 != 0;
         self.scope.roll = self.roll;
         self.rails_both = p[11] & 1 != 0;
+        ui::set_dmm_value_accent(p[0] >> 22 & 1 != 0);
         self.sp_restore(p[1], p[11]);
+        self.sp_restore_preferences(&p[crate::persist::W_SCOPE_EXT..]);
         if cont {
             self.sp_restore_ext(&p[crate::persist::W_SCOPE_EXT..]);
         }
